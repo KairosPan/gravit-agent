@@ -8,12 +8,12 @@ import { parseHash, toHash } from '../../client/js/router.js';
 import { reducers } from '../../client/js/reducers/index.js';
 import { emptyState } from '../../client/js/data/empty.js';
 import { wantedAnalog } from '../../client/js/host/analog.js';
-import { marketHref } from '../../client/js/host/event-table.js';
+import { marketHref, eventTableOf } from '../../client/js/host/event-table.js';
 import { nyDay, windowAsk, eventWindowOf, windowPath, marksOf } from '../../client/js/host/event-window.js';
-import { eventOf, eventHistoryHtml } from '../../client/js/render/event-window.js';
+import { eventOf, eventHistoryHtml, eventBannerHtml } from '../../client/js/render/event-window.js';
 import { withTable } from '../../client/js/i18n/words.js';
 import { ZH } from '../../client/js/i18n/zh.js';
-import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_WITH_B, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW } from './helpers/event-view.js';
+import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_WITH_B, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW, dealsListView, dealCloserView, presentBothView } from './helpers/event-view.js';
 
 const DAY = 86_400_000;
 // weekday daily bars from a Monday, each starting at 14:30 UTC (09:30 in New York in winter, 10:30 in summer: the same day)
@@ -255,4 +255,53 @@ test('a mark is labelled by its stage, and the other side\'s anchors are found b
   assert.deepEqual(marksOf(view, 's1', window).map(m => [m.label, m.kind]), [['proposal public', 'day0'], ['withdrawn', 'other']]);
   assert.deepEqual(marksOf(view, 'q2-1', { ...window, day0: 1 }).map(m => [m.label, m.kind]), [['committees', 'day0']]);
   assert.deepEqual(marksOf(view, 'd1', window).map(m => m.label), ['D']);
+});
+
+// ---- event analogs for deals (Task 8, fix round 1): the page finds a deal's line and the other side's anchor
+
+const GONE = /no longer keeps this event/;
+const dealPage = (view, symbol, at, caseId) => eventOf(stateAt(parseHash(`#/markets/stock:${symbol}?at=${at}&view=${EVENT_VIEW_V2_ID}&case=${caseId}`),
+  { [EVENT_VIEW_V2_ID]: { status: 'loaded', view } }, {}), `stock:${symbol}`);
+
+test('the page at a line of a deal\'s block finds the line, its group and the case', () => {
+  const view = dealCloserView();
+  const ev = dealPage(view, 'DDD', '2022-10-17', 's2');
+  const block = eventTableOf(EVENT_VIEW_V2_ID, view).groups.find(g => g.name === 'G').blocks[0];
+  assert.deepEqual(ev.row, { row: block.lines.find(l => l.id === 's2'), group: 'G', blockNote: block.note });
+  assert.equal(ev.raw, view.cases.find(c => c.id === 's2'));
+  const banner = eventBannerHtml(ev);
+  assert.match(banner, /<div class="ew-label">D<\/div>/);
+  assert.match(banner, /class="et-chips"/);
+  assert.doesNotMatch(banner, GONE);
+  // the words a case not in the view gets: what the line no longer gets
+  assert.match(eventBannerHtml(dealPage(view, 'DDD', '2022-10-17', 'nope')), GONE);
+});
+
+test('a line whose note was lifted to its block shows that note once', () => {
+  const ev = dealPage(dealsListView(), 'AAA', '2016-06-22', 'a1');
+  assert.equal(ev.row.row.note, null);
+  const banner = eventBannerHtml(ev);
+  assert.equal([...banner.matchAll(/one holder led both/g)].length, 1);
+  assert.match(banner, /<div class="et-note">one holder led both<\/div>/);
+});
+
+test('the other side\'s anchor on its own page: the anchor as it came and its line', () => {
+  const view = presentBothView();
+  const ev = dealPage(view, 'SPCX', '2026-06-01', 'q2-1');
+  assert.equal(ev.raw, view.query.also.anchors[0]);
+  const line = eventTableOf(EVENT_VIEW_V2_ID, view).presentBlocks[0].lines.find(l => l.id === 'q2-1');
+  assert.deepEqual(ev.row.row, line);
+  assert.equal(ev.row.group, null);
+  const banner = eventBannerHtml(ev);
+  assert.match(banner, /<div class="ew-label">committees disclosed<\/div>/);
+  assert.doesNotMatch(banner, /et-chips/);
+  assert.doesNotMatch(banner, GONE);
+});
+
+test('a view of today\'s kind: the row a group holds, with no block note, and its banner', () => {
+  const ev = dealPage(EVENT_VIEW_V2, 'SPLB', '2019-05-10', SPLB);
+  const g = eventTableOf(EVENT_VIEW_V2_ID, EVENT_VIEW_V2).groups.find(x => x.rows.some(r => r.id === SPLB));
+  assert.deepEqual(ev.row, { row: g.rows.find(r => r.id === SPLB), group: g.name });
+  assert.equal(ev.raw, EVENT_VIEW_V2.cases.find(c => c.id === SPLB));
+  assert.doesNotMatch(eventBannerHtml(ev), GONE);
 });
