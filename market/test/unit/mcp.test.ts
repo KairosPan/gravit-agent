@@ -187,6 +187,8 @@ describe("market:mcp", () => {
     // the estimate rule names the measure, never the source: southbound is Eastmoney's too, and it is the exchanges' net buying
     expect(d).toContain("The `estimate` measure (Eastmoney's) is a model of order sizes");
     expect(d).not.toContain("Eastmoney's figure");
+    // the two tables that are not rankings keep their own order, so the rows are not always sorted
+    expect(d).toContain("Korea's and Hong Kong's `market` tables keep their own order");
     // the brief's points, in its order: each region's measure, then the rules, then where the full table is
     const points = ["State Street", "level-one industry", "southbound", "TWSE", "KOSPI", "stablecoins", "`method`", "call it an estimate", "never compared", "`read.missing`", "never a forecast", "three columns", "Markets › Flows"];
     const at = points.map((p) => d.indexOf(p));

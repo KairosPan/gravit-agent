@@ -11,8 +11,9 @@
  * outside it, at most 6 h; State Street's files SSGA_KEEP_MS (SSGA_PARTIAL_KEEP_MS, an hour, when some fund was not read);
  * Naver's 60 s in Korea's session, 30 minutes outside; DefiLlama's 30 minutes. Taiwan's two reads are kept in its own module, by the day
  * table's date. A stock table is kept by its window, sort and limit; any other table is one kept part, ordered as asked when the table is
- * made. An ask waits FLOWS_WAIT_MS at most: a part not in by then is said and lands in the keep for the next ask. A refusal is the part's,
- * unchanged, but Eastmoney's bare "not answering" names what cannot be read; a refusal's venue is the source's word, never a venue id. */
+ * made, but Korea's and the southbound legs in the part's own order, answering sort "in" whatever was asked. An ask waits FLOWS_WAIT_MS
+ * at most: a part not in by then is said and lands in the keep for the next ask. A refusal is the part's, unchanged, but Eastmoney's bare
+ * "not answering" names what cannot be read; a refusal's venue is the source's word, never a venue id. */
 import { isRefusal, type Refusal } from "../core/errors.ts";
 import { no } from "../refuse.ts";
 import { cnKeeper } from "./china.ts";
@@ -153,7 +154,7 @@ export function flowsSource(deps: {
     try { got = await wait.by(t.keep ? parts.ask(key, read, isPart) : read()); } finally { wait.stop(); }
     if (got === LATE) return notInTime(t.by);
     if (isRefusal(got)) return worded(got, t);
-    // a table in its part's own order answers "in" whatever was asked, so it never reads as sorted
+    // a table in its part's own order (not a ranking) keeps the part's rows and answers sort "in" whatever was asked
     const rows = t.ordered ? got.rows : sortRows(got.rows, t.measure, window, ask.sort);
     return tableOf(ask, window, t.ordered ? "in" : ask.sort, [measureOf(t.measure, got.asOf)], rows, got, []);
   }

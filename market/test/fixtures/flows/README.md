@@ -14,7 +14,7 @@ Each reply was read once from its source, without a key, on 2026-12-05 (a Saturd
 | `tw-day-all.json` | TWSE `openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL` | nothing |
 | `tw-companies.json` | TWSE `openapi.twse.com.tw/v1/opendata/t187ap03_L` | every row kept, only the keys `公司代號`, `公司簡稱`, `產業別` |
 | `kr-kospi-trend.json` | Naver `m.stock.naver.com/api/index/KOSPI/trend` | nothing |
-| `us-ssga-xlc.xlsx` | State Street `www.ssga.com/us/en/intermediary/library-content/products/fund-data/etfs/us/navhist-us-en-xlc.xlsx` | nothing (the whole file) |
+| `us-ssga-xlc.xlsx` | State Street `www.ssga.com/library-content/products/fund-data/etfs/us/navhist-us-en-xlc.xlsx` (the `/us/en/intermediary/library-content/…` form answers 301 to it) | nothing (the whole file) |
 | `crypto-stablecoins.json` | DefiLlama `stablecoins.llama.fi/stablecoins?includePrices=false` | the 40 largest `peggedUSD` assets and two `peggedVAR` ones; of each, `symbol`, `pegType`, `chainCirculating` |
 
 ## What the reads settled
@@ -26,10 +26,13 @@ Each reply was read once from its source, without a key, on 2026-12-05 (a Saturd
 建筑材料 BK1208 · 建筑装饰 BK1209 · 电力设备 BK1200 · 国防军工 BK1204 · 计算机 BK1207 · 传媒 BK0486 · 通信 BK1215 · 银行 BK1283 ·
 非银金融 BK1203 · 汽车 BK1211 · 机械设备 BK1205 · 煤炭 BK0437 · 石油石化 BK0464 · 环保 BK0728 · 美容护理 BK1035
 
-**Hong Kong's windows: `1d` alone.** The two stock pages asked with `f164` and `f174` (China A's and Hong Kong's) answered 502 three
-times on 2026-12-05 and were not asked again, so those two fields are not confirmed for a share. `em-hk-flow.json` (the earlier
-probe, without them) is the Hong Kong stock fixture. There is no China A stock fixture: its parser is the same `clist` row, and
-its test builds on `em-hk-flow.json`'s shape and on the URL asked.
+**Hong Kong's windows: `1d` alone.** Nothing has confirmed `f164` and `f174` (the 5- and 10-day figures) for a Hong Kong
+share, so its table carries `1d` alone; they are not known to fail. The two stock pages asked with them (China A's and Hong
+Kong's) answered 502 three times on 2026-12-05, but later that day Eastmoney's `clist` endpoint answered 502 to every ask: the
+same list without those two fields, and the plain list by turnover that the Markets region tables use, while `ulist.np` on the
+same host answered. The 502s were the endpoint's, not the fields'. A live check of `f164` and `f174` for a Hong Kong share is
+owed on a day `clist` answers. `em-hk-flow.json` (the earlier probe, without them) is the Hong Kong stock fixture. There is no
+China A stock fixture: its parser is the same `clist` row, and its test builds on `em-hk-flow.json`'s shape and on the URL asked.
 
 **`hk/market` ships.** `em-southbound.json`'s `netBuyAmt` is in ten-thousands of Hong Kong dollars: for 2026-12-04 it gives
 371,090.82 (Shanghai leg) and 7,007.01 (Shenzhen leg), and HKEX's own daily statistics for that day

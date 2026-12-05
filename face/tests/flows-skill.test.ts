@@ -69,6 +69,19 @@ test("the flows guide carries the rules: method and as-of date, an estimate call
   }
 });
 
+test("the flows guide says which figures are counted and which estimated, where a sum is the Market's, how long a session's figure is kept", () => {
+  const body = flat();
+  // Taiwan: TWSE publishes the shares; the industry totals are the Market's sums of them
+  for (const phrase of ["TWSE publishes", "summed here"]) assert.ok(body.includes(phrase), phrase);
+  // southbound is Eastmoney's data centre's, but counted, never the estimate
+  assert.ok(body.includes("counted by the exchanges, not an estimate"), "southbound is counted");
+  // Naver's and southbound's in-session keep, said as a keep and not as a read each minute
+  assert.equal(body.split("ept at most a minute in the session").length - 1, 2, "Korea's and southbound's keep");
+  assert.equal(/read again/i.test(body), false, "no figure is said to be read again each minute");
+  // the two tables that are not rankings
+  assert.ok(body.includes("keep their own order"), "Korea's types and the southbound legs keep their own order");
+});
+
 test("the flows guide says what a longer piece may add and may not, and how an answer reads", () => {
   const body = flat();
   for (const phrase of ["several windows side by side", "its own index", "a cross-market total", "main force", "three columns"]) {

@@ -86,6 +86,9 @@ test("sector-flows: the market row's flows read, no role, the flows guide, the w
   /* Eastmoney's figure is called an estimate wherever it is worded (the flows plan's Global Constraints). */
   assert.ok(ability.about.includes("estimate"), "the about calls Eastmoney's figure an estimate");
   assert.ok((ability.zh.about ?? "").includes("估算"), "the zh about calls it 估算");
+  /* The estimate is the A shares' and Hong Kong's shares' alone: Hong Kong's southbound figure is counted by the exchanges. */
+  assert.equal(ability.limits[1], "The A-share and Hong Kong share figures are a vendor's estimate from order sizes, not money counted in or out");
+  assert.equal(ability.zh.limits?.[1], "A 股和港股个股的数是数据商按单子大小估算的，不是实际进出的钱");
 });
 
 for (const [id, folder] of Object.entries(FOLDERS)) {

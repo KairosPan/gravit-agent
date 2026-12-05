@@ -254,13 +254,13 @@ describe("flowsSource: the one-measure tables", () => {
     expect(kr).toMatchObject({ currency: "KRW", measures: [{ id: "investors", source: "Naver" }], read: { rows: 3, of: 3 } });
   });
 
-  it("hk/market asked out answers sort in: its order is the part's, so the answer never reads as sorted", async () => {
+  it("hk/market asked out answers sort in, its legs in the part's order: an unranked table answers \"in\" whatever was asked", async () => {
     const hk = table(await fake().source.table(ask({ region: "hk", unit: "market", sort: "out" })));
     expect(hk.sort).toBe("in");
     expect(hk.rows.map((r) => r.id)).toEqual(["southbound-sh", "southbound-sz"]);
   });
 
-  it("kr/market asked out answers sort in: its order is the part's, so the answer never reads as sorted", async () => {
+  it("kr/market asked out answers sort in, its types in the part's order: an unranked table answers \"in\" whatever was asked", async () => {
     const kr = table(await fake().source.table(ask({ region: "kr", unit: "market", sort: "out" })));
     expect(kr.sort).toBe("in");
     expect(kr.rows.map((r) => r.id)).toEqual(["individuals", "foreigners", "institutions"]);

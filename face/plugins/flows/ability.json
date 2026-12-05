@@ -12,7 +12,7 @@
   ],
   "limits": [
     "A reading of what happened, not a forecast and not a basis for a trade",
-    "The A-share and Hong Kong figures are a vendor's estimate from order sizes, not money counted in or out",
+    "The A-share and Hong Kong share figures are a vendor's estimate from order sizes, not money counted in or out",
     "Figures from different markets measure different things and are never compared or summed",
     "Some sources are a day behind, and a source that does not answer leaves rows missing; the table says so"
   ],
@@ -32,7 +32,7 @@
     ],
     "limits": [
       "这是对已经发生的事的读数，不是预测，也不是交易依据",
-      "A 股和港股的数是数据商按单子大小估算的，不是实际进出的钱",
+      "A 股和港股个股的数是数据商按单子大小估算的，不是实际进出的钱",
       "不同市场的数量的不是一回事，不比较，也不相加",
       "有的来源晚一天；来源没答的行会缺，表上会写明"
     ]
