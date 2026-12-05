@@ -31,7 +31,7 @@ import {
   connectionWord, watchWord, basisWord, watchedOf,
   chinaWord, cnStateWord, notAnsweringWord, cnPageOf, cnTileOf, cnBoardOf, marketOriginOf, noSpotSourceWord,
   localPageOf, localWord, localDownWord, localRefreshWord, localStateWord, regionWord, optionPageOf, compactNumber, DOLLAR_UNITS,
-  computePageOf, computeCandleRanges,
+  computePageOf, computeCandleRanges, FLOWS_TAB,
 } from '../host/market-view.js';
 import { yuan, fix2 } from './lunhui/block.js';
 import { intradaySvg } from './lunhui/intraday.js';
@@ -291,6 +291,8 @@ export function renderMarketsScreen(state, now) {
   const q = String(m.q ?? '').trim();
   const view = tableOf(m, now, state.account?.data);
   const { rows, tabs, sorts, sort, read, china, local, session, searching, filters } = view;
+  // Flows (spec 2026-12-05-market-flows §5.6): its own table, drawn by render/flows.js (plan Task 9); until then the tab row alone
+  if (m.tab === FLOWS_TAB && !searching) return screenHtml(m, tabsHtml(tabs, m.tab), '');
   const tabWord = tabs.find(tab => tab.id === m.tab)?.label ?? '';
   // while searching (G5) the filters are set aside: the search's count and Back to <tab>, which ends it
   const left = searching

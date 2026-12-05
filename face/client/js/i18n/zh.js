@@ -1458,6 +1458,7 @@ export const ZH = Object.freeze({
   'markets.tab.watchlist': '自选',
   'markets.tab.macro': '宏观与事件',
   'markets.tab.compute': '算力',
+  'markets.tab.flows': '资金流向',
   'markets.compute.sources': 'Ornn + 事件合约',
   'markets.compute.gpuIndex': 'GPU 租赁指数',
   'markets.compute.tokenIndex': 'token 价格指数',

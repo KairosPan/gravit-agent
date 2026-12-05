@@ -2070,6 +2070,11 @@ export function boot(win, host = {}) {
     mkMain: () => marketsChoice('marketsBackToMain'),
     mkBack: () => endSearch(),
     mkSort: el => marketsChoice('setMarketsSort', el.dataset.value),
+    // Markets › Flows (spec 2026-12-05-market-flows §5.6): its Region, Unit, Window and Sort, each by its id; the host reads the table
+    flRegion: el => marketsChoice('setFlowsRegion', el.dataset.value),
+    flUnit: el => marketsChoice('setFlowsUnit', el.dataset.value),
+    flWindow: el => marketsChoice('setFlowsWindow', el.dataset.value),
+    flSort: el => marketsChoice('setFlowsSort', el.dataset.value),
     // the Desk's switch (R1): its tab is the route's id, so the address bar and a reload keep it
     deskTab: el => go({ screen: 'desk', id: el.dataset.value === 'routines' ? 'routines' : null }),
     // the Feed's keys: a filter chip, More on a card, its sources unfolded, the pill (every arrival, under All), Earlier

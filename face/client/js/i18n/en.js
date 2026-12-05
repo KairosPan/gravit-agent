@@ -1465,6 +1465,7 @@ export const EN = Object.freeze({
   'markets.tab.watchlist': 'Watchlist',
   'markets.tab.macro': 'Macro & events',
   'markets.tab.compute': 'Compute',
+  'markets.tab.flows': 'Flows',
   'markets.compute.sources': 'Ornn + event contracts',
   'markets.compute.gpuIndex': 'GPU rental index',
   'markets.compute.tokenIndex': 'Token price index',

@@ -30,7 +30,7 @@ const REGISTRY = { ok: true, value: [
 ] };
 
 test('the fixed lists: the tabs, the regions, the forms, the main sources and what each source carries', () => {
-  assert.deepEqual(MARKET_TABS, ['watchlist', 'crypto', 'stocks', 'indices', 'commodities', 'compute', 'fx', 'preipo', 'macro']);
+  assert.deepEqual(MARKET_TABS, ['watchlist', 'crypto', 'stocks', 'indices', 'commodities', 'compute', 'fx', 'preipo', 'macro', 'flows']);
   assert.deepEqual(REGIONS, { stocks: ['us', 'cn', 'hk', 'jp', 'kr', 'tw', 'in'], indices: ['us', 'cn', 'hk', 'jp', 'kr', 'tw', 'in', 'eu'], later: { stocks: ['eu'] } });
   assert.deepEqual(FORMS, { live: ['spot', 'perp', 'token', 'event', 'option'], later: [] });
   assert.deepEqual(Object.keys(TAB_SOURCES), ['crypto', 'stocks:us', 'stocks:cn', 'indices', 'commodities', 'compute', 'fx', 'preipo', 'macro']);
