@@ -7237,7 +7237,8 @@ catalog lists `analog-guide` (the profile's `mechanics` root; Discover's skills)
 10. **The question the tool cannot measure.** In Messages: `近五年美股 IPO，有多少只 30 个交易日内收盘跌破发行价？`.
     PASS: gravit computes it itself from at most 40 histories read one at a time, labels each
     number as its own with the method in a line, draws no table for them, and writes no file of
-    bars.
+    bars. A price compared with bars is tied as the tool ties it (the first day's open within 2%
+    of the bars' day-0 open), and the companies that do not tie are named.
 
 **A deal (steps 11–13).** These need the deals plan merged, a restart of the installed face on
 that code and a topped-up balance at the model provider; they are the operator's to run.

@@ -26,6 +26,9 @@ event onto it nor scan histories for look-alike stretches, with the tool or on y
   it answers that a split record is needed, ask the reader for that company's splits since day 0 from the company's
   own page (its investor-relations split history, or each announcement), give them as `splits` with
   `splits_source`, and call again; ask up front for a company you know has split. Never adjust a price yourself.
+  `stated_open` is the page's figure in that day's dollars: never the market's bars, never an adjusted price. A
+  case whose page gives no first-day open, or whose record and bars disagree, stays unmeasured from its price:
+  measure it in the `day0_close` call and say so.
 - **Horizons**: up to six, 0 to 250 sessions after day 0. News: 0, 1, 5, 20, 60. A listing: 0, 5, 20, 60, 120, 250
   (from `day0_close`, start at 1).
 - **Benchmark**: SPY, unless the question names a sector or a style (QQQ, a sector ETF); `none` for raw changes.
@@ -103,6 +106,9 @@ bars; never answer that something cannot be measured while its bars exist.
   name (the 40 largest, say), and the report says so.
 - Its dates and prices come from the source reader's reports, as an event's do; one from memory is used only
   labelled unverified.
+- A price against bars needs the face's tie: take the first day's open with the price, count only companies whose
+  stated open is within 2% of the bars' day-0 open, and name the rest as untied. No median or share under 8 cases.
+  Name what you could not measure, and why.
 - Label each such number in the report as your own calculation, with its base, its horizon and what it is against,
   and say the method in a line. It never goes into the face's table and is never given as the tool's.
 
@@ -113,7 +119,7 @@ bars; never answer that something cannot be measured while its bars exist.
   trades cannot be measured (in a list of deals, the missing companies are the ones that were bought, so the measured targets come mostly from deals that broke), one search found these events and not every such event, an unverified date was not
   checked against a source, and there is no lookahead guard.
 - Each flag beside the case that carries it: `quiet` (day 0 on light volume), `elsewhere` (a busier session close
-  by), unverified, and source not opened.
+  by), `skipped N sessions`, unverified, and source not opened.
 - Your `ready` report names the id of every event view to draw (`an-…`), so the face can draw its table.
 - Numbers come from a tool's result: the digest, or your own script's output. Each says its sign, a %, its base,
   its horizon and what it is against. Write the few that matter into the report's own text: the phone gets the text

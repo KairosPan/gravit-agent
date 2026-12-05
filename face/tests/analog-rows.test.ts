@@ -106,6 +106,7 @@ test("the events schema names the base, the horizons, the benchmark and each cas
     const props = item.properties;
     for (const key of ["price", "stated_open", "splits", "splits_source"]) assert.ok(key in props, key);
     assert.equal(props.price.type, "number"); assert.equal(props.stated_open.type, "number"); assert.equal(props.splits_source.type, "string");
+    assert.equal(props.stated_open.description, "under base price: day 0's opening price as the same source states it, in that day's dollars; never the market's bars, never an adjusted price");
     assert.equal(props.splits.type, "array"); assert.equal(props.splits.items.additionalProperties, false);
     assert.deepEqual(Object.keys(props.splits.items.properties), ["date", "new", "old"]);
     assert.deepEqual([props.splits.items.properties.new.type, props.splits.items.properties.old.type], ["integer", "integer"]);

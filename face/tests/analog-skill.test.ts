@@ -107,6 +107,14 @@ test("the analog guide knows a deal: its fields, both sides, the two phases and 
   assert.ok(body.includes("one to three anchors"), "the anchors stay three");
 });
 
+test("the analog guide keeps the stated open the page's own figure and gives its own measurement the face's tie", () => {
+  const body = readSkill().body.replace(/\s+/g, " ");
+  for (const word of ["never the market's bars, never an adjusted price", "needs the face's tie", "No median or share under 8 cases", "`skipped N sessions`"]) {
+    assert.ok(body.includes(word), word);
+  }
+  assert.equal(BODY_MAX, 11000, "the budget is not raised");
+});
+
 test("dsh/README.md's mechanics row names the analog guide", () => {
   const row = readFileSync(README, "utf8").split("\n").find((line) => line.startsWith("| `skills/mechanics/` |"));
   assert.ok(row, "the README has a mechanics row");

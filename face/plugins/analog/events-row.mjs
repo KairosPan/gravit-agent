@@ -25,7 +25,7 @@ const TIMING_WORDS =
 /** Each case's price fields, read under base `price` only; the scan refuses them under another base. */
 const PRICE_FIELDS = {
   price: { type: "number", description: "under base price: the price its source states, such as an IPO's offer price" },
-  stated_open: { type: "number", description: "under base price: day 0's opening price as the same source states it" },
+  stated_open: { type: "number", description: "under base price: day 0's opening price as the same source states it, in that day's dollars; never the market's bars, never an adjusted price" },
   splits: {
     type: "array",
     description: "under base price, after a split: the company's splits after day 0, each date, new shares and old",
