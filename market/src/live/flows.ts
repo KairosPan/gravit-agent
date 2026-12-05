@@ -71,15 +71,16 @@ export const FLOW_SOURCE: Record<FlowMeasureId, string> = {
 const LIMIT_DEFAULT = 30;
 const LIMIT_MOST = 100;
 
-/** a query value as asked: an empty one is not named */
-const named = (v: string | undefined): string | undefined => {
-  const t = v?.trim();
+/** a query value as asked, whatever was handed in read as text (as `historyAsk` reads its own): an empty one is not named */
+const named = (v: unknown): string | undefined => {
+  const t = String(v ?? "").trim();
   return t ? t : undefined;
 };
 const either = (xs: readonly string[]): string => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} or ${xs[xs.length - 1]}`);
 
 /** checks an ask of the flows read (a query's values, or a tool's arguments) and fills what it left out: the region's first unit, sort
- * `in`, 30 rows; `limit` counts for the stock tables only and is cut to 100 */
+ * `in`, 30 rows. `limit` counts for a stock table alone, cut to 100 and refused when it is not a whole number of rows; any other table is
+ * every row there is, so its limit is not checked and is answered as 30 whatever was asked */
 export function flowAsk(q: { region?: string | undefined; unit?: string | undefined; window?: string | undefined; sort?: string | undefined; limit?: string | number | undefined }): FlowAsk | Refusal {
   const region = named(q.region);
   if (region === undefined) return no("E_MARKET_BAD_REQUEST", { message: `flows are read for one region: ${FLOW_REGIONS.join(", ")}` });
@@ -98,7 +99,7 @@ export function flowAsk(q: { region?: string | undefined; unit?: string | undefi
   if (sort !== "in" && sort !== "out") return no("E_MARKET_BAD_REQUEST", { message: "flows are sorted in (the largest inflow first) or out (the largest outflow first)" });
   const l = typeof q.limit === "number" ? q.limit : named(q.limit);
   let limit = LIMIT_DEFAULT;
-  if (l !== undefined) {
+  if (u === "stock" && l !== undefined) {
     const n = typeof l === "number" ? l : /^\d+$/.test(l) ? Number(l) : Number.NaN;
     if (!(Number.isInteger(n) && n >= 1)) return no("E_MARKET_BAD_REQUEST", { message: `a limit is a whole number of rows, 1 or more; at most ${LIMIT_MOST} are read` });
     limit = Math.min(n, LIMIT_MOST);

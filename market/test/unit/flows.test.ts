@@ -50,7 +50,19 @@ describe("flowAsk", () => {
     expect(flowAsk({ region: "cn", unit: "stock", window: "5d", sort: "out", limit: "10" }))
       .toEqual({ region: "cn", unit: "stock", window: "5d", sort: "out", limit: 10 } satisfies FlowAsk);
     expect(answered(flowAsk({ region: "hk", unit: "market", window: "1d" }))).toMatchObject({ unit: "market", window: "1d" });
-    expect(answered(flowAsk({ region: "crypto", window: "30d", limit: 12 })).limit).toBe(12);
+    expect(answered(flowAsk({ region: "tw", unit: "stock", limit: 12 })).limit).toBe(12);
+  });
+  it("counts a limit for a stock table alone: any other table answers the default whatever was asked, a malformed limit never refused", () => {
+    for (const limit of [12, "12", "x", "0", -5, 2.5, Number.NaN]) {
+      expect(answered(flowAsk({ region: "crypto", window: "30d", limit })).limit, String(limit)).toBe(30);
+      expect(answered(flowAsk({ region: "cn", unit: "sector", limit })).limit, String(limit)).toBe(30);
+      expect(answered(flowAsk({ region: "hk", unit: "market", limit })).limit, String(limit)).toBe(30);
+    }
+  });
+  it("coerces what it is handed to text before it reads it, as historyAsk does", () => {
+    const loose = { region: [" cn "] as unknown as string, unit: 7 as unknown as string, sort: null as unknown as string };
+    expect(refused(flowAsk(loose)).message).toBe("flows in cn are by sector or stock");
+    expect(answered(flowAsk({ ...loose, unit: undefined }))).toEqual({ region: "cn", unit: "sector", sort: "in", limit: 30 });
   });
   it("takes an empty query value as not named", () => {
     expect(flowAsk({ region: "us", unit: "", window: "", sort: "", limit: "" })).toEqual({ region: "us", unit: "sector", sort: "in", limit: 30 });

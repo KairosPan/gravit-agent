@@ -1,7 +1,8 @@
 /** THE MARKET'S PUBLIC READS, the face's Markets reads: what there is to trade (explore), a fresh price for a few A shares (quotes), one
  * market's price history (candles), its order book (book) and its latest trades (trades) — under names without "account", proxied by the
  * face under /data/market (face/src/market-proxy.ts) and read by gravit through market:mcp. Each answers from the keyless public sources,
- * China, the local regions (Hong Kong, Korea, Taiwan, the world's cash indices: live/local.ts) and Ornn's compute indices alone: the market keeps no venue
+ * China, the local regions (Hong Kong, Korea, Taiwan, the world's cash indices: live/local.ts), Ornn's compute indices and the flows read's
+ * source alone: the market keeps no venue
  * connected (a connected venue's own reads are the account's, /api/account/connected/…), no
  * list of where the user can connect, and no market-down hold (the market never sees itself down).
  *
@@ -18,6 +19,8 @@
  *   GET  /api/book      ?venue= &symbol= &depth=                  BookView
  *   GET  /api/trades    ?venue= &symbol= &limit=                  TradesView
  *   GET  /api/options   ?underlying= &venue=deribit|okx|nasdaq &expiry=YYYY-MM-DD       {value: OptionChain}: one chain, view-only
+ *   GET  /api/flows     ?region=us|cn|hk|tw|kr|crypto &unit= &window= &sort=in|out &limit=   {value: FlowTable}: where money moved in
+ *                       one region, in its own measure (live/flows.ts, live/flows-source.ts); `limit` counts for a stock table alone
  *   GET  /api/news      ?symbols=<A,B> &since=<ISO time>          {news: {<SYM>: Headline[]}, unavailable?: {<SYM>: reason}}: US shares
  *
  * Each answers 200 with `{ok: true, …}`, a refusal 409 `{ok: false, refusal}`, a malformed question 400 `{ok: false, error}`. Nothing is
@@ -40,6 +43,7 @@ import type { LocalHistory, LocalMarket, LocalVenue } from "./live/local.ts";
 import { NEWS_ID, NEWS_KEEP_MS, NEWS_NAME, type Headline } from "./live/news.ts";
 import { US_TICKER } from "./live/us-quotes.ts";
 import { exploreAcross, sortRows, type Exploration, type ExploreItem, type ExploreMissing, type ExploreSort } from "./live/explore.ts";
+import { flowAsk, type FlowTable } from "./live/flows.ts";
 import { optionRow, VENUE_NAMES, type OptionChain, type OptionSummary, type OptionVenue } from "./live/options.ts";
 import { US_OPTION_UNDERLYINGS } from "./live/options-us.ts";
 import { INTERVAL_RANGE, PAGE_MOST, pageOf, RANGE_BAR, rangeSince, sessionsSince } from "./live/history.ts";
@@ -60,6 +64,8 @@ export interface MarketReads {
   news(symbols: readonly string[], since?: string): Promise<NewsView | Refusal>;
   /** ONE OPTION CHAIN at one venue (Deribit, OKX: a coin; Nasdaq: a US ticker), at `expiry` (absent: the nearest with a day left) */
   options(o: { underlying: string; venue: string; expiry?: string | undefined }): Promise<OptionChain | Refusal>;
+  /** WHERE MONEY MOVED in one region, in that region's own measure: one table (a query's values or a tool's arguments, flows.ts flowAsk) */
+  flows(o: { region?: string | undefined; unit?: string | undefined; window?: string | undefined; sort?: string | undefined; limit?: string | number | undefined }): Promise<FlowTable | Refusal>;
 }
 
 /** the headlines GET /api/news answers: by symbol, and the symbols whose feed refused, each with the refusal's words */
@@ -138,6 +144,8 @@ export interface TradesView {
 export const CHINA_SEARCH_WAIT_MS = 4_000;
 /** the market's words where it reads no China */
 const CHINA_NOT_READ = "China is not read by this market";
+/** the market's words where it reads no flows */
+const FLOWS_NOT_READ = "Flows are not read by this market";
 const EXPLORE_SORTS: readonly ExploreSort[] = ["volume", "movers", "closing"];
 
 /** THE LOCAL REGIONS' WORDS: each venue's name on a page, how its code is typed (live/*-parse.ts), and its refusals in the market's words */
@@ -869,6 +877,15 @@ export function marketReads(core: MarketCore): MarketReads {
       if (!crypto) return no("E_MARKET_BAD_REQUEST", { venue, message: OPTION_WORDS.cryptoNotRead });
       return within(HISTORY_WAIT_MS, crypto.chain(u, v, expiry), v, VENUE_NAMES[v]);
     },
+
+    /** ONE REGION'S FLOWS (live/flows-source.ts): the ask checked and filled, then the source's table, which waits for its own parts
+     * (FLOWS_WAIT_MS) and answers what was read by then */
+    async flows(o) {
+      const flows = core.flows;
+      if (!flows) return no("E_MARKET_BAD_REQUEST", { message: FLOWS_NOT_READ });
+      const ask = flowAsk(o);
+      return isRefusal(ask) ? ask : flows.table(ask);
+    },
   };
   return reads;
 }
@@ -938,6 +955,15 @@ export function mountReads(app: express.Express, _core: MarketCore, reads: Marke
     const q = strings(req, res, { underlying: 16, venue: 8, expiry: 11 });
     if (!q) return;
     answerOf(res, await reads.options({ underlying: q.underlying, venue: q.venue, ...(q.expiry ? { expiry: q.expiry } : {}) }), "value");
+  }));
+
+  // one region's flows: ?region=cn and an optional &unit= &window= &sort= &limit=, answered as an option chain is ({ok, value}). Each name
+  // is read one character past its longest (crypto, sector, 10d, out), so a longer one is refused by the read, never cut into another; a
+  // limit is cut at eight characters, a count that long being read as 100 rows at most anyway
+  app.get("/api/flows", wrap(async (req, res) => {
+    const q = strings(req, res, { region: 7, unit: 7, window: 4, sort: 4, limit: 8 });
+    if (!q) return;
+    answerOf(res, await reads.flows(q), "value");
   }));
 
   // each US share's latest headlines: ?symbols=INTC,CRWV (1 to 10 tickers, the Market's rule: us-quotes.ts US_TICKER) and an optional

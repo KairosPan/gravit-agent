@@ -250,3 +250,76 @@ describe("twFlows().stocks()", () => {
     expect(r.message).toBe("TWSE has not published the institutions' table for 2026-12-05 yet");
   });
 });
+
+describe("twFlows: the two reads kept", () => {
+  const MIN = 60_000, DAY_MS = 86_400_000;
+  const NOT_OUT = JSON.stringify({ stat: "很抱歉，沒有符合條件的資料!" });
+  /** T86 answering for whatever date it is asked */
+  const forAskedDate = (url: string): CnReply => text(t86Of(T86.data, /date=(\d{8})/.exec(url)![1]));
+  const T86_ASKS = (n: ReturnType<typeof net>): string[] => n.sent.filter((u) => u.includes("/fund/T86"));
+  const COMPANY_ASKS = (n: ReturnType<typeof net>): number => n.sent.filter((u) => u === TW_COMPANIES_URL).length;
+
+  it("the sector and stock tables share one T86 and one company list for the day", async () => {
+    const n = net();
+    const f = flowsOver(n);
+    part(await f.sectors());
+    part(await f.stocks({ sort: "in", limit: 5 }));
+    part(await f.stocks({ sort: "out", limit: 30 }));
+    part(await f.sectors());
+    expect(n.sent).toEqual([twT86Url("2026-12-04"), TW_COMPANIES_URL]);
+  });
+
+  it("asks made at once share one read", async () => {
+    const n = net();
+    const f = flowsOver(n);
+    await Promise.all([f.sectors(), f.stocks({ sort: "in", limit: 5 }), f.sectors()]);
+    expect(n.sent).toEqual([twT86Url("2026-12-04"), TW_COMPANIES_URL]);
+  });
+
+  it("T86 is asked again when the day table's date changes; the company list at most every seven days", async () => {
+    const clock = { now: Date.parse("2026-12-04T10:00:00Z") };
+    let day: DayTable = DAY;
+    const n = net({ t86: forAskedDate });
+    const f = twFlows({ http: n.http, day: async () => day, clock: () => clock.now });
+    part(await f.sectors());
+    day = { ...DAY, date: "2026-12-07" };
+    clock.now += 3 * DAY_MS;
+    expect(part(await f.sectors()).asOf).toBe("2026-12-07");
+    expect(n.sent).toEqual([twT86Url("2026-12-04"), TW_COMPANIES_URL, twT86Url("2026-12-07")]);
+    clock.now += 4 * DAY_MS - 1_000;
+    part(await f.stocks({ sort: "in", limit: 30 }));
+    expect([T86_ASKS(n).length, COMPANY_ASKS(n)]).toEqual([2, 1]);
+    clock.now += 1_000;
+    part(await f.sectors());
+    expect([T86_ASKS(n).length, COMPANY_ASKS(n)]).toEqual([2, 2]);
+  });
+
+  it("a T86 not yet published is kept five minutes: TWSE is not asked again sooner, by either table", async () => {
+    const clock = { now: Date.parse("2026-12-05T08:00:00Z") };
+    const n = net({ t86: () => text(NOT_OUT) });
+    const f = twFlows({ http: n.http, day: async () => ({ ...DAY, date: "2026-12-05" }), clock: () => clock.now });
+    const said = "TWSE has not published the institutions' table for 2026-12-05 yet";
+    expect(refused(await f.sectors()).message).toBe(said);
+    clock.now += 5 * MIN - 1_000;
+    expect(refused(await f.stocks({ sort: "in", limit: 30 })).message).toBe(said);
+    expect(refused(await f.sectors()).message).toBe(said);
+    expect(n.sent).toEqual([twT86Url("2026-12-05")]);
+    clock.now += 1_000;
+    refused(await f.sectors());
+    expect(n.sent).toEqual([twT86Url("2026-12-05"), twT86Url("2026-12-05")]);
+  });
+
+  it("a T86 or a company list that fails is not kept: the next ask asks again", async () => {
+    const n = net({ t86: (_, k) => (k === 1 ? text("", 500) : text(T86_BODY)) });
+    const f = flowsOver(n);
+    refused(await f.sectors());
+    part(await f.sectors());
+    expect(T86_ASKS(n)).toHaveLength(2);
+    let first = true;
+    const m = net({ companies: () => { if (first) { first = false; return text("", 503); } return text(COMPANIES_BODY); } });
+    const g = flowsOver(m);
+    refused(await g.sectors());
+    part(await g.sectors());
+    expect([T86_ASKS(m).length, COMPANY_ASKS(m)]).toEqual([1, 2]);
+  });
+});
