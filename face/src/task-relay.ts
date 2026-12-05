@@ -35,8 +35,9 @@ export const TABLE_LINE_RE = /^\[face · event table: (an-\d{8}-[0-9a-f]{8}(?:, 
 
 /** The face's line after a relay whose report names event views (`RelayItem.views`): it tells gravit the face draws
  * their table under the report - or, for a task from the phone, where no table is shown, to give the figures that
- * matter and point to the task's page - then, when the report asks the operator to choose, to pass the ask on and send
- * their answer to the task with task_steer.
+ * matter and point to the task's page - then, when the report lists numbered deals and asks the operator to choose, to
+ * give that list and the ask (in the browser by number and name alone, the table's groups being folded until opened) and
+ * send their answer to the task with task_steer.
  * @param task - the task's id, the face's own value, written as given. */
 export function tableLine(ids: readonly string[], phone: boolean, task: string): string {
   const sentence = phone
@@ -44,7 +45,7 @@ export function tableLine(ids: readonly string[], phone: boolean, task: string):
     : "The face draws this report's event table under it: answer in two or three sentences and do not retype its figures.";
   const pick = phone
     ? `If the report lists numbered deals and asks the operator to choose, give that list and the ask; their answer goes to task ${task} with task_steer.`
-    : `If the report asks the operator to choose, pass the ask on in a line; their answer goes to task ${task} with task_steer.`;
+    : `If the report lists numbered deals and asks the operator to choose, give that list (number and name, no figures) and the ask: the table's groups stay folded until the operator opens them; their answer goes to task ${task} with task_steer.`;
   return `[face · event table: ${ids.join(", ")}] ${sentence} ${pick}`;
 }
 

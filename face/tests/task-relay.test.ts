@@ -278,7 +278,7 @@ const C = "an-20261112-50c20b08";
 
 test("relayText adds the face line after the fence when the item carries views", () => {
   assert.equal(tableLine([C], false, "w1"),
-    `[face · event table: ${C}] The face draws this report's event table under it: answer in two or three sentences and do not retype its figures. If the report asks the operator to choose, pass the ask on in a line; their answer goes to task w1 with task_steer.`);
+    `[face · event table: ${C}] The face draws this report's event table under it: answer in two or three sentences and do not retype its figures. If the report lists numbered deals and asks the operator to choose, give that list (number and name, no figures) and the ask: the table's groups stay folded until the operator opens them; their answer goes to task w1 with task_steer.`);
   assert.equal(tableLine([C, "an-20261112-0a1b2c3d"], false, "w1").split("]")[0], `[face · event table: ${C}, an-20261112-0a1b2c3d`);
   const m = TABLE_LINE_RE.exec(tableLine([C, "an-20261112-0a1b2c3d"], false, "w1"));
   assert.equal(m?.[1], `${C}, an-20261112-0a1b2c3d`);
@@ -307,7 +307,7 @@ test("a phone task's face line asks for the figures that matter", () => {
 
 test("the face's line names the task a pick goes to, in the browser and on the phone", () => {
   assert.equal(tableLine([C], false, "session-7"),
-    `[face · event table: ${C}] The face draws this report's event table under it: answer in two or three sentences and do not retype its figures. If the report asks the operator to choose, pass the ask on in a line; their answer goes to task session-7 with task_steer.`);
+    `[face · event table: ${C}] The face draws this report's event table under it: answer in two or three sentences and do not retype its figures. If the report lists numbered deals and asks the operator to choose, give that list (number and name, no figures) and the ask: the table's groups stay folded until the operator opens them; their answer goes to task session-7 with task_steer.`);
   assert.equal(tableLine([C], true, "session-7"),
     `[face · event table: ${C}] The operator is on the phone, where the table is not shown: give the few figures that matter, each labelled with its %, and say the table is on the task's page in the face. If the report lists numbered deals and asks the operator to choose, give that list and the ask; their answer goes to task session-7 with task_steer.`);
   assert.equal(TABLE_LINE_RE.exec(tableLine([C], true, "session-7"))?.[1], C);

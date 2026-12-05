@@ -7243,9 +7243,10 @@ catalog lists `analog-guide` (the profile's `mechanics` root; Discover's skills)
 that code and a topped-up balance at the model provider; they are the operator's to run.
 
 11. **The list of deals.** In Messages: `SpaceX 和 Tesla 可能要合并。有没有相似的历史上的并购事件？如果有的话请列出来，然后我选几个做更深入的后续走势分析。`.
-    PASS: a table of numbered deals with both sides, TSLA and SPCX as the present case, the
-    bought sides dashed as no longer trading, and gravit asking which to look into; nothing is
-    measured beyond the first public day.
+    PASS: gravit's message names the deals by number and name and asks which to look into, and
+    the table under the report shows them, numbered, with both sides once its group is opened (the
+    task's page shows it open): TSLA and SPCX as the present case, the bought sides dashed as no
+    longer trading; nothing is measured beyond the first public day.
 12. **The pick.** Reply `深入看 1 和 2`. PASS: the same task continues; one table per deal, its
     stages in date order, both sides where bars exist, horizons to 250; a row's Chart link shows
     the deal's other stages marked.
@@ -7256,8 +7257,8 @@ that code and a topped-up balance at the model provider; they are the operator's
 first line and the unmeasured companies in `DEVELOPMENT.md` §7.4's manual analogs plan 3 row, and
 steps 7–8 in its event table row.
 
-**Not yet run.** The automated half passes 2026-11-11, and with the event table 2026-11-12; the
-live half is the operator's.
+**Not yet run.** The automated half passes 2026-11-11, with the event table 2026-11-12, and with
+deals 2026-12-05; the live half is the operator's.
 
 ## The cycle drill (run after any change to cycle.md, roles/ or the dsh pins)
 

@@ -271,8 +271,8 @@ test("analog events smoke: the reader's two tools and their fences, and analog_e
       "measured 1 of 2 rows (1 unmeasured) · 1 deal: 0 with every listed side measured, 1 with some, 0 with none · "),
     `the digest counts the deal; saw ${dealt.digest.split("\n")[0]}`);
     const pairLine = dealt.digest.split("\n").find((line) => line.startsWith("first report "));
-    assert.ok(pairLine !== undefined && pairLine.includes(" | ") && pairLine.includes("EVT") && pairLine.includes(OTHER_SIDE),
-      `the anchor's line holds both symbols; saw ${pairLine}`);
+    assert.match(pairLine ?? "", /EVT day 0 .* \| TGT unmeasured/,
+      `the anchor's line holds both symbols, the other side unmeasured; saw ${pairLine}`);
     const served = await fetch(`${base}/data/analog/view?id=${dealt.view}`, { headers: { cookie } });
     assert.equal(served.status, 200, "the route serves the deal's view");
     const dealView = await served.json() as { ok: boolean; view: { deals?: { n: number; name: string; coverage: string }[] } };
