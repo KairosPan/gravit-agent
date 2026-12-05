@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 const SKILL = fileURLToPath(new URL("../../dsh/skills/mechanics/analog-guide/SKILL.md", import.meta.url));
 const README = fileURLToPath(new URL("../../dsh/README.md", import.meta.url));
 const DESCRIPTION =
-  "How to answer \"what happened after cases like this\" — analog_events for news and listings measured against past ones from the base you choose, the source reader for finding and dating them, your own calculation from daily bars when the tool cannot measure the question, and how to report the result without advising a trade.";
+  "How to answer \"what happened after cases like this\" — analog_events for news, listings and deals measured against past ones from the base you choose, the source reader for finding and dating them, listing deals first and looking closer at the ones the operator picks, your own calculation from daily bars when the tool cannot measure the question, and how to report the result without advising a trade.";
 /** The body's budget, in bytes. */
-const BODY_MAX = 7500;
+const BODY_MAX = 11000;
 
 /** The file split into its frontmatter's fields and its body. */
 function readSkill(): { fields: Record<string, string>; body: string } {
@@ -97,6 +97,14 @@ test("the analog guide gives gravit the choice and the way out, and keeps chart 
   for (const phrase of ["Numbers from the digest only", "One tool reads the past"]) {
     assert.equal(body.includes(phrase), false, phrase);
   }
+});
+
+test("the analog guide knows a deal: its fields, both sides, the two phases and the stop between them", () => {
+  const body = readSkill().body.replace(/\s+/g, " ");
+  for (const word of ["`deal`", "`stage`", "`gone: true`", "`also`", "Both sides, always", "Two phases, and stop between them", "Measure nothing further",
+    "gives no median where one deal has several rows", "never guess", "A brief's method never replaces the tool", "Never give a ticker from memory to a company that is gone",
+    "the missing companies are the ones that were bought"]) assert.ok(body.includes(word), word);
+  assert.ok(body.includes("one to three anchors"), "the anchors stay three");
 });
 
 test("dsh/README.md's mechanics row names the analog guide", () => {
