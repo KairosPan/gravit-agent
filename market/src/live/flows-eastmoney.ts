@@ -3,8 +3,8 @@
  * field), the US sector funds' estimate (one ulist) and Stock Connect's two southbound legs (one report of the data centre). The figure of the
  * first four is Eastmoney's main net inflow, an estimate from order sizes; southbound is the legs' net buying as the data centre gives it from
  * the exchanges. A table answers a `FlowPart`, its rows in the source's order (the flows source sorts them), its `asOf` the date of the
- * quotes' own time in the market's zone, never the day of the read; the funds' estimate answers a map by ticker, for the US table's second
- * measure. A figure the source wrote as "-" or left out is null, never 0. A client's refusal passes through unchanged; a reply with nothing
+ * quotes' own time in the market's zone, never the day of the read; the funds' estimate answers a map by ticker with its own `asOf` (New
+ * York's date), for the US table's second measure. A figure the source wrote as "-" or left out is null, never 0. A client's refusal passes through unchanged; a reply with nothing
  * to draw is refused in the same words. */
 import { isRefusal, type Refusal } from "../core/errors.ts";
 import { no } from "../refuse.ts";
@@ -35,6 +35,7 @@ const CN_FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048";
 const HK_FS = "m:128+t:3";
 const CN_ZONE = "Asia/Shanghai";
 const HK_ZONE = "Asia/Hong_Kong";
+const US_ZONE = "America/New_York";
 /** the field a stock list is sorted by for each window */
 const FIELD: Partial<Record<FlowWindow, "f62" | "f164" | "f174">> = { "1d": "f62", "5d": "f164", "10d": "f174" };
 
@@ -90,7 +91,7 @@ export function eastmoneyFlows(deps: { eastmoney: EastmoneyFlowsClient }): {
   cnSectors(): Promise<FlowPart | Refusal>;
   cnStocks(o: { window: FlowWindow; sort: "in" | "out"; limit: number }): Promise<FlowPart | Refusal>;
   hkStocks(o: { window: FlowWindow; sort: "in" | "out"; limit: number }): Promise<FlowPart | Refusal>;
-  usEstimates(tickers: readonly string[]): Promise<Map<string, UsEstimate> | Refusal>;
+  usEstimates(tickers: readonly string[]): Promise<{ estimates: Map<string, UsEstimate>; asOf: string } | Refusal>;
   southbound(): Promise<FlowPart | Refusal>;
 } {
   const em = deps.eastmoney;
@@ -143,17 +144,24 @@ export function eastmoneyFlows(deps: { eastmoney: EastmoneyFlowsClient }): {
     },
     cnStocks: (o) => stocks("cn/stock", o),
     hkStocks: (o) => stocks("hk/stock", o),
-    /** the funds in one ask: each asked fund the answer has, its estimate today, that as a share of its turnover, its change and turnover */
+    /** the funds in one ask: each asked fund the answer has, its estimate today, that as a share of its turnover, its change and turnover;
+     * `asOf` the New York date of the latest quote time among those funds' rows, the estimate's own date (the US table's other measure has
+     * its own). None of the asked funds, or none with a time, is refused. */
     async usEstimates(tickers) {
       const got = await em.flows(emFlowSecidsUrl(tickers.map((t) => `${US_FUND_MARKET}.${t}`)));
       if (isRefusal(got)) return got;
       const byCode = new Map(got.map((r) => [r.code, r]));
+      const read: EmFlowRow[] = [];
       const estimates = new Map<string, UsEstimate>();
       for (const t of tickers) {
         const r = byCode.get(t);
-        if (r) estimates.set(t, { main: r.main, share: r.mainShare, changePct: r.changePct, turnover: r.turnover });
+        if (!r) continue;
+        read.push(r);
+        estimates.set(t, { main: r.main, share: r.mainShare, changePct: r.changePct, turnover: r.turnover });
       }
-      return estimates;
+      const asOf = asOfIn(US_ZONE, read);
+      if (estimates.size === 0 || asOf === null) return emUnavailable();
+      return { estimates, asOf };
     },
     /** the two southbound legs, in Hong Kong dollars to the cent; a leg the answer lacks is missing, by name; `asOf` is the trade date */
     async southbound() {

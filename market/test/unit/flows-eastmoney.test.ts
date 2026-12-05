@@ -215,16 +215,46 @@ describe("usEstimates()", () => {
     const got = await em.usEstimates(US_FUNDS);
     if (isRefusal(got)) throw new Error("refused");
     expect(asked).toEqual([emFlowSecidsUrl(US_FUNDS.map((t) => `107.${t}`))]);
-    expect(got.get("XLK")).toEqual({ main: -2717932, share: -0.12, changePct: -3.76, turnover: 2254689520 });
-    expect([...got.keys()]).toEqual(US_FUNDS);
+    expect(got.estimates.get("XLK")).toEqual({ main: -2717932, share: -0.12, changePct: -3.76, turnover: 2254689520 });
+    expect([...got.estimates.keys()]).toEqual(US_FUNDS);
+  });
+  it("asOf is the latest quote's date in New York: Friday's for the fixture, on a Sunday read", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-06T10:00:00-05:00") });
+    const got = await fake({ flows: parseEmFlows(fx("em-us-sector-etfs.json"))! }).em.usEstimates(US_FUNDS);
+    if (isRefusal(got)) throw new Error("refused");
+    expect(got.asOf).toBe("2026-12-04");
+  });
+  it("asOf is told in New York's zone, from the asked funds' rows alone", async () => {
+    // 2026-12-05 01:00 UTC is 2026-12-04 20:00 in New York; SPY, not asked, carries a later day that is not read
+    const diff = diffOf("em-us-sector-etfs.json").map((d) => (d.f12 === "XLK" ? { ...d, f124: stamp("2026-12-05T01:00:00Z") }
+      : d.f12 === "SPY" ? { ...d, f124: stamp("2026-12-07T21:00:00Z") } : d));
+    const got = await fake({ flows: clist(diff) }).em.usEstimates(US_FUNDS);
+    if (isRefusal(got)) throw new Error("refused");
+    expect(got.asOf).toBe("2026-12-04");
   });
   it("a fund the answer lacks is not in the map, nor one that was not asked", async () => {
     const diff = diffOf("em-us-sector-etfs.json").filter((d) => d.f12 !== "XLRE");
     const got = await fake({ flows: clist(diff) }).em.usEstimates(US_FUNDS);
     if (isRefusal(got)) throw new Error("refused");
-    expect(got.has("XLRE")).toBe(false);
-    expect(got.has("SPY")).toBe(false);
-    expect(got.size).toBe(10);
+    expect(got.estimates.has("XLRE")).toBe(false);
+    expect(got.estimates.has("SPY")).toBe(false);
+    expect(got.estimates.size).toBe(10);
+  });
+  it("an empty answer is refused in the market's words", async () => {
+    const r = await fake({ flows: clist([]) }).em.usEstimates(US_FUNDS);
+    expect(isRefusal(r)).toBe(true);
+    expect(JSON.stringify(r)).toContain("Eastmoney is not answering");
+  });
+  it("an answer holding only a fund that was not asked (SPY) is refused in the market's words", async () => {
+    const r = await fake({ flows: clist(diffOf("em-us-sector-etfs.json").filter((d) => d.f12 === "SPY")) }).em.usEstimates(US_FUNDS);
+    expect(isRefusal(r)).toBe(true);
+    expect(JSON.stringify(r)).toContain("Eastmoney is not answering");
+  });
+  it("asked funds whose rows carry no time are refused: no date is made up", async () => {
+    const diff = diffOf("em-us-sector-etfs.json").map(({ f124: _, ...d }) => d);
+    const r = await fake({ flows: clist(diff) }).em.usEstimates(US_FUNDS);
+    expect(isRefusal(r)).toBe(true);
+    expect(JSON.stringify(r)).toContain("Eastmoney is not answering");
   });
   it("a client refusal passes through unchanged", async () => {
     expect(await fake({ flows: refused }).em.usEstimates(US_FUNDS)).toBe(refused);
