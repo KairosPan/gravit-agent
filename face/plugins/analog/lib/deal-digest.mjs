@@ -30,7 +30,7 @@
  * (4) texts are clipped by code point with `…`: the title to 20, an anchor's label to 12, a group's name to 8, a deal's
  * text to 16, a gone name to 12, words and the benchmark's source to 80; (5) each reason line and the gone line give
  * a count instead of names. Then rows come back from the first deal on while they fit. A text still over the bound is
- * refused (`INTERNAL`, naming 4,096 bytes). No line names a side to take. The view is not changed.
+ * refused (`INTERNAL`: name fewer deals). No line names a side to take. The view is not changed.
  */
 import { DIGEST_DEALS_MAX } from "./format.mjs";
 import {
@@ -181,7 +181,7 @@ export function dealsDigest(view) {
     text = compose();
     if (over()) { kept--; text = before; break; }
   }
-  if (over()) throw refuse.digestOverBound(DIGEST_DEALS_MAX);
+  if (over()) throw refuse.dealsDigestOverBound();
   return text;
 }
 

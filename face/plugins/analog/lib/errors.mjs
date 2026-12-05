@@ -36,14 +36,17 @@ export const refuse = {
     ),
   badViewId: () => new AnalogError("BAD_VIEW_ID", "a view id is an- followed by a date YYYYMMDD, a dash and 8 hex digits"),
   noSuchView: () => new AnalogError("NO_SUCH_VIEW", "no view is kept under this id"),
-  /**
-   * A digest that no cut brings within its bound: the texts the caller gave are too long to retry as they are.
-   * @param {number} [bound] the bytes the digest may hold, 2,048 when not given
-   */
-  digestOverBound: (bound = 2048) =>
+  /** An event digest that no cut brings within its bound: the texts the caller gave are too long to retry as they are. */
+  digestOverBound: () =>
     new AnalogError(
       "INTERNAL",
-      `the answer does not fit the ${bound.toLocaleString("en-US")} bytes a digest may hold; shorten the title, the labels or the group names and call again`,
+      "the answer does not fit the 2,048 bytes a digest may hold; shorten the title, the labels or the group names and call again",
+    ),
+  /** A deals digest that no cut brings within its bound: its deals' number lines alone are too many for one call. */
+  dealsDigestOverBound: () =>
+    new AnalogError(
+      "INTERNAL",
+      "the answer does not fit the 4,096 bytes a digest of deals may hold; name fewer deals in one call and call again",
     ),
   internal: () =>
     new AnalogError("INTERNAL", "an internal error; its detail goes to the face's log only. Retry once; if it fails again, tell the operator"),

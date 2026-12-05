@@ -74,5 +74,14 @@ test("a deals view no cut can fit is refused, naming its own bound", async () =>
   const events = Array.from({ length: 40 }, (_, i) => ev({ deal: `${"并".repeat(46)}${String(i).padStart(2, "0")}`, date: dateAt(60 + i) }));
   const view = await scan(events);
   assert.throws(() => dealsDigest(view), (e: unknown) => e instanceof AnalogError && e.code === "INTERNAL" &&
-    e.message === "INTERNAL the answer does not fit the 4,096 bytes a digest may hold; shorten the title, the labels or the group names and call again");
+    e.message === "INTERNAL the answer does not fit the 4,096 bytes a digest of deals may hold; name fewer deals in one call and call again");
+});
+
+test("a deal that lost its one row says 1 row in the view", async () => {
+  const events = Array.from({ length: 20 }, (_, i) => ev({ deal: `${"并".repeat(46)}${String(i).padStart(2, "0")}`, stage: "阶".repeat(48), label: "购".repeat(80), date: dateAt(60 + i) }));
+  const text = dealsDigest(await scan(events));
+  assert.ok(Buffer.byteLength(text) <= DIGEST_DEALS_MAX, String(Buffer.byteLength(text)));
+  const lines = text.split("\n");
+  assert.ok(lines.some((l) => l.endsWith(" (every listed side measured) · 1 row in the view")), text);
+  assert.ok(!text.includes("1 rows"), text);
 });
