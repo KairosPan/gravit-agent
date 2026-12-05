@@ -2,9 +2,10 @@
  * own reads - the market service in the repo's `market/` (127.0.0.1:4821),
  * through its MCP server `market/src/mcp.ts` (`npm run market:mcp`, stdio).
  *
- * The market holds no wallet, and its server holds no state and no key: seven
+ * The market holds no wallet, and its server holds no state and no key: eight
  * reads, `market_explore`, `market_quotes`, `market_candles`, `market_book`,
- * `market_option_chain` (one option chain, view-only), `market_akshare` (AKShare
+ * `market_option_chain` (one option chain, view-only), `market_flows` (one
+ * region's flows table, in that region's own measure), `market_akshare` (AKShare
  * for A shares) and `market_wencai` (iFinD 问财, whose token the market alone
  * holds), each marked read-only. Under the server name
  * `market` they are `mcp__market__…`, which is not under the seat's prefix, so

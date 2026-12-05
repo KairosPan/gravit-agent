@@ -1,0 +1,40 @@
+{
+  "id": "sector-flows",
+  "name": "Sector flows",
+  "blurb": "Where money is moving by sector, each market in its own published measure",
+  "icon": "wave",
+  "about": "Ask gravit where money moved in a market, or open Markets › Flows. Each market has its own measure: A shares, Eastmoney's estimate of main net inflow by industry; US sectors, the eleven sector ETFs' creations and redemptions from their issuer; Taiwan, the institutions' net buying summed by industry; Korea, net buying by investor type; Hong Kong, an estimate by stock and Stock Connect's southbound buying; crypto, dollar stablecoins by chain.\nEvery table says what the number is, whose it is and as of when. gravit answers from one read: a sentence or two and a short table.",
+  "asks": [
+    "Where did money go in A shares today, by industry?",
+    "Which US sector ETFs took in the most money over the last five days?",
+    "What did foreign investors buy and sell in Taiwan today, by industry?",
+    "Are dollar stablecoins moving onto Solana or off it this month?"
+  ],
+  "limits": [
+    "A reading of what happened, not a forecast and not a basis for a trade",
+    "The A-share and Hong Kong figures are a vendor's estimate from order sizes, not money counted in or out",
+    "Figures from different markets measure different things and are never compared or summed",
+    "Some sources are a day behind, and a source that does not answer leaves rows missing; the table says so"
+  ],
+  "tools": ["mcp__market__market_flows"],
+  "rows": ["mcp-market"],
+  "roles": [],
+  "skills": ["flows-guide"],
+  "zh": {
+    "name": "资金流向",
+    "blurb": "各市场的钱在往哪个行业走，每个市场用它自己公布的口径",
+    "about": "问 gravit 某个市场的钱往哪走，或者打开 Markets › Flows 自己看。每个市场的口径不同：A 股是东方财富估算的行业主力净流入；美股是 11 只行业 ETF 的申购赎回，来自发行商；台湾是三大法人买卖超，按行业加总；韩国是按投资者类型的净买入；港股是个股的估算和港股通净买入；加密是各链上的美元稳定币。\n每张表都写明这是什么数、谁算的、截至什么时候。gravit 读一次数据就回答：一两句话，加一张短表。",
+    "asks": [
+      "今天 A 股的钱往哪些行业走？",
+      "近 5 天哪几只美股行业 ETF 申购最多？",
+      "今天外资在台股买了哪些行业、卖了哪些行业？",
+      "这个月美元稳定币是在流入 Solana 还是流出？"
+    ],
+    "limits": [
+      "这是对已经发生的事的读数，不是预测，也不是交易依据",
+      "A 股和港股的数是数据商按单子大小估算的，不是实际进出的钱",
+      "不同市场的数量的不是一回事，不比较，也不相加",
+      "有的来源晚一天；来源没答的行会缺，表上会写明"
+    ]
+  }
+}

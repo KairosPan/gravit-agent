@@ -1,5 +1,5 @@
 /** `/data/market/<read>` (plan A2 Task 5): the market's public reads and its push channel through the face, on the
- * proxy core the account's half is built on (src/upstream-proxy.ts) — nine exact routes, each read at the market's
+ * proxy core the account's half is built on (src/upstream-proxy.ts) — ten exact routes, each read at the market's
  * own `/api/<read>` with its rebuilt query, the market not answering as 503 `unreachable` with a kept answer re-served
  * stale, a disabled `mcp-market` row disabling the market half alone, and the stream piped from `/api/stream` with
  * its follows posted to `/api/stream/markets`. The market and the account are stub servers on ephemeral loopback
@@ -62,14 +62,15 @@ const register = (): { routes: WebRoute[]; registrar: { register(route: WebRoute
   return { routes, registrar: { register: (route: WebRoute) => { routes.push(route); } } };
 };
 
-test("mounts nine routes under /data/market and nothing else", () => {
+test("mounts ten routes under /data/market and nothing else", () => {
   const { routes, registrar } = register();
   const proxy = registerMarketProxy(registrar, { url: "http://127.0.0.1:9" });
   assert.deepEqual(routes.map((r) => `${r.kind} ${r.path}`), [
     "exact /data/market/explore", "exact /data/market/quotes", "exact /data/market/candles", "exact /data/market/book",
-    "exact /data/market/trades", "exact /data/market/sources", "exact /data/market/options", "exact /data/market/stream", "exact /data/market/stream/markets",
+    "exact /data/market/trades", "exact /data/market/sources", "exact /data/market/options", "exact /data/market/flows",
+    "exact /data/market/stream", "exact /data/market/stream/markets",
   ]);
-  const names = ["explore", "quotes", "candles", "book", "trades", "sources", "options"] as const;
+  const names = ["explore", "quotes", "candles", "book", "trades", "sources", "options", "flows"] as const;
   assert.deepEqual(MARKET_READS.map((r) => [r.face, r.upstream]), names.map((n) => [`/data/market/${n}`, `/api/${n}`]));
   for (const [i, n] of names.entries()) {
     const r = MARKET_READS[i]!;
@@ -81,9 +82,10 @@ test("mounts nine routes under /data/market and nothing else", () => {
   assert.deepEqual(MARKET_QUERY, {
     explore: ["tab", "q", "key", "sort", "limit", "scope", "source", "asset", "form", "region"], quotes: ["pairs"], candles: ["venue", "symbol", "interval", "range", "before", "since", "limit"],
     book: ["venue", "symbol", "depth"], trades: ["venue", "symbol", "limit"], sources: [], options: ["underlying", "venue", "expiry"],
+    flows: ["region", "unit", "window", "sort", "limit"],
   });
-  assert.deepEqual(MARKET_TTL_MS, { explore: 20_000, quotes: 3_000, candles: 30_000, book: 2_000, trades: 2_000, sources: 30_000, options: 15_000 });
-  assert.deepEqual(MARKET_ABORT_MS, { explore: 10_000, quotes: 7_000, candles: 25_000, book: 7_000, trades: 7_000, sources: 7_000, options: 25_000 });
+  assert.deepEqual(MARKET_TTL_MS, { explore: 20_000, quotes: 3_000, candles: 30_000, book: 2_000, trades: 2_000, sources: 30_000, options: 15_000, flows: 20_000 });
+  assert.deepEqual(MARKET_ABORT_MS, { explore: 10_000, quotes: 7_000, candles: 25_000, book: 7_000, trades: 7_000, sources: 7_000, options: 25_000, flows: 15_000 });
   assert.equal(MARKET_READS[1]!.long?.get("pairs"), 2_000, "pairs keeps its own 2 000");
   assert.ok(!routes.some((r) => /account/.test(r.path)), "nothing under the market says account");
   proxy.dispose();
@@ -120,6 +122,24 @@ test("a read goes to the market's own path with its rebuilt query", async () => 
     assert.equal(foreign.status, 403, "the fence");
     assert.equal((await call(routes, "/data/market/explore", HOST, "POST")).status, 405);
     assert.equal(market.seen.length, 6);
+  } finally {
+    await market.close();
+  }
+});
+
+test("the flows read reaches /api/flows with its five names, the answer as the market gave it; a sixth name is refused", async () => {
+  const market = await stub((_q, res) => json(res, 200, { ok: true, value: { region: "cn", unit: "stock", rows: [] } }));
+  try {
+    const { routes, registrar } = register();
+    registerMarketProxy(registrar, { url: market.url });
+    const read = await call(routes, "/data/market/flows?region=cn&unit=stock&window=5d&sort=out&limit=10");
+    assert.equal(read.status, 200);
+    assert.equal(read.body, '{"ok":true,"value":{"region":"cn","unit":"stock","rows":[]}}');
+    assert.deepEqual(market.seen.map((s) => `${s.method} ${s.path}`), ["GET /api/flows?region=cn&unit=stock&window=5d&sort=out&limit=10"]);
+    const sixth = await call(routes, "/data/market/flows?region=cn&unit=stock&window=5d&sort=out&limit=10&currency=USD");
+    assert.equal(sixth.status, 400, "a sixth query name is refused");
+    assert.equal((await call(routes, "/data/market/flows?region=cn&region=hk")).status, 400, "a name given twice is refused");
+    assert.equal(market.seen.length, 1, "the market saw nothing of the refused reads");
   } finally {
     await market.close();
   }

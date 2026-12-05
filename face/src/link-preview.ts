@@ -42,7 +42,8 @@ export const MARKET_PUBLIC_HOSTS: readonly string[] = ["external-api.kalshi.com"
 export const NEVER_READ_HOSTS: readonly string[] = [
   "qt.gtimg.cn", "smartbox.gtimg.cn", "web.ifzq.gtimg.cn", "stock.gtimg.cn", "proxy.finance.qq.com",
   "quantapi.51ifind.com", "polling.finance.naver.com", "m.stock.naver.com", "api.stock.naver.com", "ac.stock.naver.com",
-  "openapi.twse.com.tw", "mis.twse.com.tw", "www.twse.com.tw", "data.ornn.com", "api.ornnai.com", "api.hyperliquid.xyz",
+  "openapi.twse.com.tw", "mis.twse.com.tw", "www.twse.com.tw", "data.ornn.com", "api.ornnai.com", "www.ssga.com",
+  "stablecoins.llama.fi", "api.hyperliquid.xyz",
   "advanced-trade-ws.coinbase.com", "ws.kraken.com", "ws.okx.com", "api.elbstream.com", "assets.kalshi.com", "www.google.com",
   "polymarket-upload.s3.us-east-2.amazonaws.com", "nasdaq.com", "sec.gov", "eastmoney.com",
 ];
