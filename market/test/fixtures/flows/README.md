@@ -30,7 +30,8 @@ Each reply was read once from its source, without a key, on 2026-12-05 (a Saturd
 share, so its table carries `1d` alone; they are not known to fail. The two stock pages asked with them (China A's and Hong
 Kong's) answered 502 three times on 2026-12-05, but later that day Eastmoney's `clist` endpoint answered 502 to every ask: the
 same list without those two fields, and the plain list by turnover that the Markets region tables use, while `ulist.np` on the
-same host answered. The 502s were the endpoint's, not the fields'. A live check of `f164` and `f174` for a Hong Kong share is
+same host answered. The 502s were most likely the endpoint's, not the fields' (every ask of the endpoint that day answered
+502, with or without the fields). A live check of `f164` and `f174` for a Hong Kong share is
 owed on a day `clist` answers. `em-hk-flow.json` (the earlier probe, without them) is the Hong Kong stock fixture. There is no
 China A stock fixture: its parser is the same `clist` row, and its test builds on `em-hk-flow.json`'s shape and on the URL asked.
 

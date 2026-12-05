@@ -85,6 +85,11 @@ operator's), and `- why:`. `match.mjs` reads this file and refuses an item missi
 - owed: the event analog drill.
 - why: its heading in face/README.md.
 
+### drill-flows — the flows drill
+- when: `face/plugins/flows/**`, `dsh/skills/mechanics/flows-guide/**`, `market/src/live/flows*.ts`, `market/src/live/xlsx-rows.ts`, `market/src/reads.ts`, `market/src/mcp.ts`, `face/src/market-proxy.ts`, `face/client/js/{wire/flows,host/flows-view,render/flows}.js`
+- owed: the flows drill (for `reads.ts`, `mcp.ts` and `market-proxy.ts`, when the change touches the `/api/flows` route, `market_flows` or the proxy's flows read).
+- why: its heading in face/README.md.
+
 ### drill-cycle — the cycle drill
 - when: `dsh/profile/cycle.md`, `roles/**`, `face/package.json`, `face/package-lock.json`
 - owed: the cycle drill.
