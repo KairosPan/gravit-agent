@@ -258,9 +258,9 @@ test("Discover's front draws the Abilities shelf first, a card per ability; one 
   const h = renderDiscover(conversing(loaded()));
   assert.equal([...h.matchAll(/shelf-title">([^<]*)</g)].map(m => m[1])[0], 'Abilities');
   const shelf = h.slice(h.indexOf('shelf-title">Abilities'), h.indexOf('shelf-title">Data'));
-  for (const id of ['event-analogs', 'read-through']) assert.match(shelf, new RegExp(`<a class="pcard" href="#/plugin/ability%3A${id}">`), id);
-  assert.equal(shelf.match(/<span class="pcard-kind">ABILITY<\/span><\/span>/g)?.length, 2, 'on: the kind alone');
-  const off = renderDiscover(loadedFrom(withAbility(1, { state: 'off' })));
+  for (const id of ['event-analogs', 'sector-flows', 'read-through']) assert.match(shelf, new RegExp(`<a class="pcard" href="#/plugin/ability%3A${id}">`), id);
+  assert.equal(shelf.match(/<span class="pcard-kind">ABILITY<\/span><\/span>/g)?.length, 3, 'on: the kind alone');
+  const off = renderDiscover(loadedFrom(withAbility(2, { state: 'off' })));
   assert.match(off, /<a class="pcard" href="#\/plugin\/ability%3Aevent-analogs">/);
   assert.match(off, /<a class="pcard dim" href="#\/plugin\/ability%3Aread-through">[\s\S]*?<span class="pcard-side"><span class="pcard-kind">ABILITY<\/span><span class="chip grey">Off<\/span><\/span><\/a>/);
   assert.match(renderDiscover(loadedFrom(withAbility(0, { state: 'failed' }))), /<a class="pcard dim" href="#\/plugin\/ability%3Aevent-analogs">[\s\S]*?<span class="chip warn">Failed<\/span>/);

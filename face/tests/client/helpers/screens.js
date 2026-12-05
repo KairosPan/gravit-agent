@@ -35,6 +35,9 @@ import { reducers as R } from '../../../client/js/reducers/index.js';
 import { exploreQueryOf, rankQueryOf, chainQueryOf } from '../../../client/js/host/market-view.js';
 import { optionChainOf } from '../../../client/js/wire/options.js';
 import { cryptoOptionsList, usOptionsList, btcChain, NO_OPTIONS } from './options.js';
+import { flowsOf } from '../../../client/js/wire/flows.js';
+import { flowsQueryOf } from '../../../client/js/host/flows-view.js';
+import { flowsAnswer, EASTMONEY_DOWN, usSector, cnSector, cnStock, hkStock, twSector, krMarket, cryptoChain } from './flows.js';
 import { localQuoteOf } from '../../../client/js/wire/local.js';
 import { computeQuoteOf } from '../../../client/js/wire/compute.js';
 import { computeSpot, computeAll, h100Quote, deepseekQuote, h100History } from './compute.js';
@@ -335,7 +338,8 @@ function abilityStates() {
   };
   const conversing = s => R.tasksLoaded(s, { conversation: 'c-gravit', tasks: [], at: NOW });
   const off = listings();
-  off.abilities.data.abilities[1] = { ...off.abilities.data.abilities[1], state: 'off', rows: off.abilities.data.abilities[1].rows.map(r => ({ ...r, enabled: false, phase: null })) };
+  const rt = off.abilities.data.abilities.findIndex(a => a.id === 'read-through');
+  off.abilities.data.abilities[rt] = { ...off.abilities.data.abilities[rt], state: 'off', rows: off.abilities.data.abilities[rt].rows.map(r => ({ ...r, enabled: false, phase: null })) };
   return [
     ['discover-ability-page', conversing(R.nav(base(listings()), { screen: 'plugin', id: 'ability:event-analogs' }))],
     ['discover-ability-page-no-conversation', R.nav(base(listings()), { screen: 'plugin', id: 'ability:event-analogs' })],
@@ -517,6 +521,11 @@ export function namedStates() {
     // the Desk's notice and the Feed's own states (desk-feed plan 3 Task 5): muted, stopped, no prices, the status unavailable;
     // More sources with a visit's dots and the box standing; an arrival behind the pill; Earlier refused
     ...deskFeedStates(),
+    // Markets › Flows (plan 2026-12-05-market-flows Task 9): each market's table under the line that says what its number is — the US
+    // funds' creations beside the estimate; China A's sectors at 5 days, read whole; its shares, a figure not given; Hong Kong's
+    // shares; Taiwan's industries and the total; Korea's three investor types; the chains and all dollar stablecoins; China A's sectors
+    // with 24 of 31 read; a read refused with nothing kept
+    ...marketsFlowsStates(),
   ];
 }
 
@@ -643,6 +652,29 @@ function marketsByUnderlyingStates() {
     ['markets-source-open', R.openMarketsFilter(exploreFor(spot, coins), 'source')],
     ['markets-filters-empty', exploreFor(R.setMarketsForm(tab('crypto'), 'perp'), empty)],
     ['markets-search-class', R.resultsLoaded(R.setMarketsQuery(tab('stocks'), 'n'), { data: results, at: NOW })],
+  ];
+}
+
+// Markets › Flows (spec 2026-12-05-market-flows §5.6): the tab entered (US), each region chosen with its reducer and its table read for the
+// choices on screen (tests/client/helpers/flows.js's answers through the wire); China A's 24 boards read whole at 5 days, in that window's
+// order; the same 24 of 31 at 1 day; Eastmoney's refusal with nothing kept
+function marketsFlowsStates() {
+  const on = R.setMarketsTab(R.nav(emptyState(), { screen: 'markets', id: null }), 'flows');
+  const read = (st, table) => R.flowsLoaded(st, { query: flowsQueryOf(st.markets.flows), data: flowsOf(flowsAnswer(table)).table, at: NOW });
+  const cn = R.setFlowsRegion(on, 'cn');
+  const fiveDays = cnSector({ window: '5d', read: { rows: 24, of: 24, missing: [] } });
+  fiveDays.rows.sort((a, b) => b.flows.estimate['5d'] - a.flows.estimate['5d']);
+  const cnQuery = flowsQueryOf(cn.markets.flows);
+  return [
+    ['markets-flows-us', read(on, usSector())],
+    ['markets-flows-cn', read(R.setFlowsWindow(cn, '5d'), fiveDays)],
+    ['markets-flows-cn-stock', read(R.setFlowsUnit(cn, 'stock'), cnStock())],
+    ['markets-flows-hk', read(R.setFlowsRegion(on, 'hk'), hkStock())],
+    ['markets-flows-tw', read(R.setFlowsRegion(on, 'tw'), twSector())],
+    ['markets-flows-kr', read(R.setFlowsRegion(on, 'kr'), krMarket())],
+    ['markets-flows-crypto', read(R.setFlowsRegion(on, 'crypto'), cryptoChain())],
+    ['markets-flows-partial', read(cn, cnSector())],
+    ['markets-flows-failed', R.flowsFailed(R.flowsLoading(cn, { query: cnQuery }), { query: cnQuery, at: NOW, message: EASTMONEY_DOWN })],
   ];
 }
 

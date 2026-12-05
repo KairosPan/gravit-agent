@@ -1172,6 +1172,29 @@ details.et-group[open] > summary.et-group-head::before { content: '⌄'; }
 .mk-note { margin: 0 0 -14px; color: var(--dim); font-size: calc(13px * var(--fs)); }
 .mk-t .mk-c-st { padding-left: 4px; }
 .mk-st { color: var(--dim); font-size: calc(12px * var(--fs)); white-space: nowrap; }
+/* Markets › Flows (spec 2026-12-05-market-flows §5.6): the controls in one row; a line for each measure, the table, the partial line in
+   the warning colour and the market's notes close together; the estimate's bar, an outflow left of the axis and an inflow right of it;
+   Korea's three figures side by side */
+.fl-controls { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.fl-read { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.fl-line { margin: 0; max-width: 80ch; color: var(--dim); font-size: calc(13px * var(--fs)); line-height: 1.5; }
+.fl-note { margin: 0; color: var(--dim); font-size: calc(13px * var(--fs)); }
+.fl-partial { margin: 0; color: var(--warn-text); font-size: calc(13px * var(--fs)); }
+.fl-t td.up, .fl-t td.down { font-weight: 500; }
+.fl-t tr.fl-total td { border-top: 1px solid var(--border); font-weight: 600; }
+.fl-c-bar .fl-barcell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.fl-bar { display: inline-flex; align-items: center; flex: none; width: 180px; }
+.fl-half { display: flex; flex: 1 1 0; min-width: 0; height: 10px; }
+.fl-out { justify-content: flex-end; }
+.fl-axis { flex: none; width: 2px; height: 16px; background: var(--text); }
+.fl-fill { display: block; min-width: 2px; height: 100%; border-radius: 3px; }
+.fl-out .fl-fill { background: var(--down); }
+.fl-in .fl-fill { background: var(--up); }
+.fl-fig { font-weight: 700; }
+.fl-side { table-layout: fixed; }
+.fl-side td { font-size: calc(17px * var(--fs)); }
+.fl-side td.up, .fl-side td.down { font-weight: 700; }
+@container (max-width: 640px) { .fl-bar { width: 96px; } }
 
 /* a market's page */
 .mk-who { display: flex; align-items: center; gap: 12px; min-width: 0; }

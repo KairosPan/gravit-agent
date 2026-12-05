@@ -237,10 +237,12 @@ export const reducers = {
   },
   // Flows' four choices, each by its id (the switch's data-value): a region goes back to its first unit, that table's first window and the
   // largest inflow first; a unit to its first window and the inflow first; a window the table carries; a sort on a stock table alone.
-  // One the tab does not have, or the one it is on, changes nothing
+  // One the tab does not have, or the one it is on, changes nothing — but a region picked from the Region popover closes it, as on the
+  // other tabs
   setFlowsRegion(s, id) {
-    if (!FLOW_REGIONS.includes(id) || id === s.markets.flows.region) return s;
-    return flowsOn(s, flowsChoiceOf({ region: id }));
+    if (!FLOW_REGIONS.includes(id)) return s;
+    const closed = s.markets.open ? mk(s, { open: null }) : s;
+    return id === s.markets.flows.region ? closed : flowsOn(closed, flowsChoiceOf({ region: id }));
   },
   setFlowsUnit(s, id) {
     const f = s.markets.flows;
@@ -255,8 +257,9 @@ export const reducers = {
     const f = s.markets.flows;
     return isStockTable(f.region, f.unit) && FLOW_SORTS.includes(id) && id !== f.sort ? flowsOn(s, { sort: id }) : s;
   },
-  // the tab's table by the query it was read for: a failed read keeps the table it had, with the market's sentence when it refused
-  flowsLoading: (s, { query } = {}) => (isTabQuery(s, query) ? flowsRead(s, query, { status: 'loading' }) : s),
+  // the tab's table by the query it was read for: a failed read keeps the table it had, with the market's sentence when it refused; a
+  // read asked again drops the last failure's sentence, so a retry flying is not drawn beside it
+  flowsLoading: (s, { query } = {}) => (isTabQuery(s, query) ? flowsRead(s, query, { status: 'loading', message: null }) : s),
   flowsLoaded: (s, { query, data, at = null } = {}) => (isTabQuery(s, query) && isRecord(data) ? flowsRead(s, query, { status: 'ready', data, at, message: null }) : s),
   flowsFailed: (s, { query, at = null, message = null } = {}) => (isTabQuery(s, query) ? flowsRead(s, query, { status: 'error', at, message }) : s),
   setMarketsRegion(s, id) {

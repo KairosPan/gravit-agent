@@ -2602,6 +2602,7 @@ test("an answer for an index or a range left behind, landing late, is dropped", 
 const { flowsAnswer, flowsRefusal, EASTMONEY_DOWN, usSector, cnSector, cnStock } = await import('./helpers/flows.js');
 const { FLOWS_KEEP_MS, FLOWS_TIMEOUT_MS } = await import('../../client/js/host/markets.js');
 const { flowsViewOf, flowsQueryOf } = await import('../../client/js/host/flows-view.js');
+const { flowsOf } = await import('../../client/js/wire/flows.js');
 const US_FLOWS = '/data/market/flows?region=us&unit=sector&window=1d&sort=in';
 const CN_FLOWS = '/data/market/flows?region=cn&unit=sector&window=1d&sort=in';
 const isFlows = path => path.startsWith('/data/market/flows?');
@@ -2739,6 +2740,42 @@ test("a refusal lands with the market's sentence, over the table kept when there
   assert.equal(keptFlows(hung).status, 'error');
   assert.equal(flowsViewOf(hung.m().flows).message, EN['markets.loadTimedOut']);
   r.markets.close();
+  hung.markets.close();
+});
+
+test("a read asked again after a failure says Loading, not the last failure's sentence; over a table kept the table stays", () => {
+  let s = reducers.setMarketsTab(emptyState(), 'flows');
+  const q = flowsQueryOf(s.markets.flows);
+  s = reducers.flowsFailed(s, { query: q, at: NOW, message: EASTMONEY_DOWN });
+  assert.deepEqual([flowsViewOf(s.markets.flows).empty, flowsViewOf(s.markets.flows).message], ['failed', EASTMONEY_DOWN]);
+  s = reducers.flowsLoading(s, { query: q });
+  assert.deepEqual([flowsViewOf(s.markets.flows).empty, flowsViewOf(s.markets.flows).message], ['loading', null], 'the retry flying: no old sentence beside it');
+  // answered, refused, then asked again: the table kept, the sentence gone with the new read
+  s = reducers.flowsLoaded(s, { query: q, data: flowsOf(flowsAnswer(usSector())).table, at: NOW });
+  s = reducers.flowsFailed(s, { query: q, at: NOW, message: EASTMONEY_DOWN });
+  assert.equal(flowsViewOf(s.markets.flows).message, EASTMONEY_DOWN);
+  s = reducers.flowsLoading(s, { query: q });
+  const view = flowsViewOf(s.markets.flows);
+  assert.deepEqual([view.empty, view.rows.length, view.message], [null, 11, null]);
+});
+
+test("a refusal's sentence is the one the flows wire reads from it, the market's; a body with none keeps the face's own (the timeout's)", async () => {
+  const bodies = [flowsRefusal(EASTMONEY_DOWN), { ok: false, error: 'the market did not answer' }];
+  for (const body of bodies) {
+    const r = rig({ tab: 'flows', answer: path => (isFlows(path) ? refused(409, body) : undefined) });
+    r.markets.show(true);
+    await settle();
+    assert.equal(keptFlows(r).status, 'error');
+    assert.equal(keptFlows(r).message, flowsOf(body).message, JSON.stringify(body));
+    r.markets.close();
+  }
+  // the timeout's body carries the face's said and no sentence of the wire's: the said is kept, worded when drawn
+  const hung = rig({ tab: 'flows', answer: path => (isFlows(path) ? new Promise(() => {}) : undefined) });
+  hung.markets.show(true);
+  hung.fire(FLOWS_TIMEOUT_MS);
+  await settle();
+  assert.equal(flowsOf({ unreachable: 'timeout', error: keptFlows(hung).message }).message, null, 'the wire reads no sentence from it');
+  assert.equal(keptFlows(hung).message?.key, 'markets.loadTimedOut');
   hung.markets.close();
 });
 

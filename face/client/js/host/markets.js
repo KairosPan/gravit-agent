@@ -275,7 +275,8 @@ export function startMarkets({
   // entering the tab, on each choice, and on the tab's beat once the table kept for that query is FLOWS_KEEP_MS old; one kept younger
   // than that is drawn and nothing is asked. A table kept older is drawn while its new read flies. One flight: a read for choices left
   // behind lands nowhere (and the store drops an answer for a query that is not the tab's, Review Focus 4); a refusal lands with the
-  // market's sentence, over the table kept
+  // market's sentence as the flows wire reads it, over the table kept — and a body with no sentence of the wire's (the timeout's) with
+  // the face's own words it carries
   function readFlows() {
     const m = store.get().markets;
     const query = flowsQueryOf(m.flows);
@@ -284,7 +285,7 @@ export function startMarkets({
     fly('flows', `${FLOWS}?${query}`, (body, refused) => {
       const got = flowsOf(body);
       if (!refused && got.ok) store.dispatch('flowsLoaded', { query, data: got.table, at: now() });
-      else store.dispatch('flowsFailed', { query, at: now(), message: messageOf(body) });
+      else store.dispatch('flowsFailed', { query, at: now(), message: (got.ok ? null : got.message) ?? messageOf(body) });
     }, ['flowsLoading', { query }]);
   }
   // the Watchlist's stars (Account keys, not A shares) its unscoped read does not list, each found by its exact key (locate)
