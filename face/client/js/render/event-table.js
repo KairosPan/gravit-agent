@@ -76,12 +76,13 @@ function rowHtml(row) {
   return `<div class="${cls('et-row', !row.measured && 'unmeasured')}">${top}${note}${bodyHtml(row)}</div>`;
 }
 
-// a line of a block: a row without its own date, timing and badge — its symbol, its label, its day 0 when it is not the
-// block's (two sides of a deal can have different first sessions), its flags, its price, its own note, its body
+// a line of a block: a row without its own date, timing and badge — its symbol, its label unless it is the block's head,
+// its day 0 when it is not the block's (two sides of a deal can have different first sessions), its flags, its price, its
+// own note, its body
 function lineHtml(row, block) {
   const own = row.day0 !== null && row.day0 !== block.day0;
   const top = `<div class="et-row-top">${row.symbol ? `<span class="et-symbol">${text(row.symbol)}</span>` : ''}` +
-    `<span class="et-label">${text(row.label)}</span>${dayFlags(row, own)}</div>`;
+    (row.label !== block.head ? `<span class="et-label">${text(row.label)}</span>` : '') + `${dayFlags(row, own)}</div>`;
   const note = pricedHtml(row) + (row.note ? `<div class="et-note">${text(row.note)}</div>` : '');
   return `<div class="${cls('et-line', !row.measured && 'unmeasured')}">${top}${note}${bodyHtml(row)}</div>`;
 }

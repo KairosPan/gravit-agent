@@ -7,7 +7,7 @@ import { eventTableHtml } from '../../client/js/render/event-table.js';
 import { marketHref } from '../../client/js/host/event-table.js';
 import { withTable } from '../../client/js/i18n/words.js';
 import { ZH } from '../../client/js/i18n/zh.js';
-import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW, v2View, caseOf, dealsListView, presentBothView } from './helpers/event-view.js';
+import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW, v2View, caseOf, dealsListView, dealCloserView, presentBothView } from './helpers/event-view.js';
 import { EN } from '../../client/js/i18n/en.js';
 
 const loaded = view => ({ status: 'loaded', view });
@@ -257,4 +257,18 @@ test('a line whose day 0 differs from its block\'s shows its own; one that share
   assert.ok(!lines[0].includes('counted on'), 'the first line shares the block\'s day 0');
   assert.match(lines[1], /→ counted on 01-06/);
   assert.match(h, /class="et-block-head".*→ counted on 01-03/s);
+});
+
+test('a line does not repeat its block\'s head: the present anchor\'s label is drawn once in its block', () => {
+  const html = eventTableHtml(loaded(presentBothView()), 'v');
+  const block = html.slice(html.indexOf('<div class="et-block">'), html.indexOf('<div class="et-group">'));
+  assert.equal((block.match(/committees disclosed/g) ?? []).length, 1);
+  assert.match(block, /<span class="et-symbol">TSLA<\/span>/);
+  assert.match(block, /<span class="et-symbol">SPCX<\/span>/);
+  // a line whose label is not the head keeps it
+  assert.match(eventTableHtml(loaded(dealsListView()), 'v'), /<span class="et-symbol">AAA<\/span><span class="et-label">acquirer<\/span>/);
+});
+
+test('one deal looked at closer counts its deal in the head', () => {
+  assert.match(eventTableHtml(loaded(dealCloserView()), 'v'), /<div class="et-counts">1 deal: 1 with every listed side measured, 0 with some, 0 with none<\/div>/);
 });

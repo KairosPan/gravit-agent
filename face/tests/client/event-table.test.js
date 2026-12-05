@@ -252,6 +252,7 @@ test('one deal looked at closer: a block per stage, headed by the stage, unnumbe
       caseOf({ id: 's4', symbol: 'DDD', label: 'D', deal: 'C–D 2022', date: '2023-01-24', timing: 'post', day0: '2023-01-25' }),
     ],
     deals: [{ n: 1, name: 'C–D 2022', sides: [], coverage: 'all' }],
+    coverage: { deals: { asked: 1, all: 1, some: 0, none: 0 } },
   });
   assert.deepEqual(view, dealCloserView(), 'the named view the render tests and goldens draw is this one');
   const blocks = eventTableOf('v', view).groups[0].blocks;
