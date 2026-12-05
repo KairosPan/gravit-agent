@@ -8,12 +8,14 @@
  * the benchmark (`x`) under `benchmark`, the raw change (`r`) under `raw`. A horizon reached by fewer than 8 cases gets
  * no median and no share below zero (and, at the last horizon, no quartiles), so a handful of cases never reads as a
  * median; the worst at the first horizon is named only when that horizon has its median. A share below zero counts
- * the figures strictly under 0 over that horizon's count.
+ * the figures strictly under 0 over that horizon's count. A group in which two or more measured cases share a `deal` is
+ * `dependent`: its counts stand, and it gets no median, no share below zero, no quartiles, no worst and no path.
  *
  * A group's path runs from day 0 for as long as 8 or more of its measured cases have the session: at each, the median
  * and the quartiles of their `rel` values (against the benchmark, or the stock's own path when the view is raw), each
  * indexed to 100 at the case's base, to two decimals.
  */
+import { dependentIn } from "./deals.mjs";
 import { MIN_GROUP, quantile } from "./stats.mjs";
 
 /**
@@ -22,7 +24,7 @@ import { MIN_GROUP, quantile } from "./stats.mjs";
  * @typedef {"benchmark" | "raw"} Against
  * @typedef {{ k: number, n: number, median: number | null, down: number | null }} AtHorizon
  * @typedef {{ n: number, against: Against, at: AtHorizon[], q1: number | null, q3: number | null,
- *   worst: { id: string, value: number } | null }} EventSummary
+ *   worst: { id: string, value: number } | null, dependent?: true }} EventSummary
  * @typedef {{ median: number[], q1: number[], q3: number[] }} Paths
  */
 
@@ -42,14 +44,16 @@ export function valueOf(change, against) {
 }
 
 /**
- * The summary of a group of events at `horizons`; a case's figure at horizon `j` is its `measure.changes[j]`.
- * @param {Array<{ id: string, state: string, measure: Measure | null }>} cases
+ * The summary of a group of events at `horizons`; a case's figure at horizon `j` is its `measure.changes[j]`. The key
+ * `dependent` is present only when two or more measured cases share a deal.
+ * @param {Array<{ id: string, state: string, measure: Measure | null, deal?: unknown }>} cases
  * @param {number[]} horizons
  * @param {Against} against
  * @returns {EventSummary}
  */
 export function summarizeEvents(cases, horizons, against) {
   const measured = cases.filter((c) => c.state === "measured" && c.measure !== null);
+  const dependent = dependentIn(cases);
   /** @param {number} j @returns {Array<{ id: string, value: number }>} */
   const valuesAt = (j) => measured.flatMap((c) => {
     const value = valueOf(c.measure?.changes[j], against);
@@ -57,7 +61,7 @@ export function summarizeEvents(cases, horizons, against) {
   });
   const at = horizons.map((k, j) => {
     const values = valuesAt(j).map((v) => v.value);
-    const enough = values.length >= MIN_GROUP;
+    const enough = !dependent && values.length >= MIN_GROUP;
     return {
       k, n: values.length,
       median: enough ? quantile(values, 0.5) : null,
@@ -66,7 +70,7 @@ export function summarizeEvents(cases, horizons, against) {
   });
   const last = horizons.length - 1;
   const lastValues = last >= 0 ? valuesAt(last).map((v) => v.value) : [];
-  const quartiles = lastValues.length >= MIN_GROUP;
+  const quartiles = !dependent && lastValues.length >= MIN_GROUP;
   /** @type {{ id: string, value: number } | null} */
   let worst = null;
   if (at.length > 0 && at[0]?.median !== null) {
@@ -77,16 +81,18 @@ export function summarizeEvents(cases, horizons, against) {
     q1: quartiles ? quantile(lastValues, 0.25) : null,
     q3: quartiles ? quantile(lastValues, 0.75) : null,
     worst,
+    ...(dependent ? { dependent: /** @type {const} */ (true) } : {}),
   };
 }
 
 /**
  * The median path of a group and its quartiles, one value per session from day 0, while at least 8 measured cases
- * have that session; null when fewer than 8 have day 0.
- * @param {Array<{ state: string, rel: Array<[number, number]> | null }>} cases
+ * have that session; null when fewer than 8 have day 0, or when two or more measured cases share a deal.
+ * @param {Array<{ state: string, rel: Array<[number, number]> | null, deal?: unknown }>} cases
  * @returns {Paths | null}
  */
 export function groupPaths(cases) {
+  if (dependentIn(cases)) return null;
   const byCase = cases
     .filter((c) => c.state === "measured" && c.rel !== null)
     .map((c) => new Map(/** @type {Array<[number, number]>} */ (c.rel).filter(([session]) => session >= 0)));
