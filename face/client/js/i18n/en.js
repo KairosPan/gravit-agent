@@ -434,7 +434,18 @@ export const EN = Object.freeze({
   'analog.table.ungrouped': 'No group',
   'analog.table.few': 'Fewer than 8 cases: no median, read each case',
   'analog.table.median': 'Median',
+  'analog.table.medianOver': '{n} cases',
   'analog.table.caveats': 'Survivorship leans these: companies that are gone cannot be measured. The cases are not independent. These are the events one search found. Not a basis for a trade.',
+  // a view with deals: its deals' coverage in the head (one deal's in words), a group whose rows of one deal stand
+  // together, the present case with the other side of its deal, the caveats for deals
+  'analog.table.deals': '{n} deals: {all} with every listed side measured, {some} with some, {none} with none',
+  'analog.table.dealAll': '{deal}: every listed side measured',
+  'analog.table.dealSome': '{deal}: some of its listed sides measured',
+  'analog.table.dealNone': '{deal}: no listed side measured',
+  'analog.table.oneDeal': '1 deal',
+  'analog.table.dependent': 'One deal has several rows here: no median',
+  'analog.table.presentBoth': 'This time · {symbol} and {also}',
+  'analog.table.caveatsDeals': 'A company that was bought no longer trades and cannot be measured, so the measured targets come mostly from deals that broke. The rows of one deal are not independent. These are the deals one search found. Not a basis for a trade.',
   'analog.timing.pre': 'Pre-market',
   'analog.timing.open': 'In session',
   'analog.timing.post': 'After hours',
@@ -452,9 +463,13 @@ export const EN = Object.freeze({
   'analog.row.split': 'Split-adjusted ×{factor}',
   'analog.row.splitSource': 'Split record ↗',
   'analog.row.listed': 'Listing day',
+  'analog.row.afterFirstBar': 'Day 0 is the session after its first bar',
+  'analog.flag.openFarUnderPrice': "Opened far under its price: check both are in that day's dollars",
   'analog.row.noVolume': 'No volume check',
-  'analog.row.raw': 'Raw changes: {symbol} has no bars this early',
+  'analog.row.raw': 'Raw changes: no {symbol} price to compare with',
   'analog.row.skipped': { one: 'Skipped {n} session', other: 'Skipped {n} sessions' },
+  // a side of a deal that no longer trades
+  'analog.row.gone': 'No longer trades: no bars to measure',
 
   // the operator's own browser wallet (wire/wallet.js, render/wallet-row.js, host/wallet-send.js): its refusals and its row
   'money.wallet.browser': 'Browser wallet',

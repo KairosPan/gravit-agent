@@ -1,5 +1,5 @@
 // face/client/js/render/event-window.js — a stock's page at an event (spec 2026-11-12 §4.3, analog event table Task 9): above
-// the price, a banner from the view — where the page came from, the case's group, date and timing, label, note and its chips
+// the price, a banner from the view — where the page came from, the case's group (and its deal and stage when it has them), date and timing, label, note and its chips
 // (version 1's three, one per horizon in version 2), a link back to Messages — and, in place of the price history, the range Around the event pressed before 1D…MAX and a card: the
 // window's first and last dates, its daily candles marked (day 0, the symbol's other events in the view, +5 and +60 where those
 // bars are), the case's line against the market (or a sentence when the view kept none), and a caption naming the bars' source,
@@ -37,8 +37,8 @@ const horizonFlags = (measure, against, day0, count) => list(measure.changes)
 const NASDAQ = 'Nasdaq'; // en-kept: the provider's name
 
 /** The event a stock's page is at, when the route is that page at one: its window's key, entry and `after`, the view's
- *  basis (version 2), and the view's case as the table models it (its row, its group) beside the case as it came (its measure
- *  and rel). Null for any other page. */
+ *  basis (version 2), and the view's case as the table models it (its row, its group; a deal's line also its block's note)
+ *  beside the case as it came (its measure and rel), the other side's anchors among them. Null for any other page. */
 export function eventOf(state, id) {
   const route = state?.route;
   const event = route?.screen === 'markets' && route.id === id && typeof id === 'string' && id.startsWith('stock:') ? route.event : null;
@@ -47,11 +47,17 @@ export function eventOf(state, id) {
   const caseId = str(event.case);
   const entry = viewId !== null ? state.analog?.views?.[viewId] ?? null : null;
   const view = entry?.status === 'loaded' ? entry.view : null;
-  const raw = view && caseId !== null ? [...list(view.query?.anchors), ...list(view.cases)].find(c => str(c?.id) === caseId) ?? null : null;
+  const raw = view && caseId !== null
+    ? [...list(view.query?.anchors), ...list(view.query?.also?.anchors), ...list(view.cases)].find(c => str(c?.id) === caseId) ?? null : null;
   let row = null;
   const table = view ? eventTableOf(viewId, view) : null;
   if (raw) {
-    const rows = [...list(table.present).map(r => ({ row: r, group: null })), ...table.groups.flatMap(g => g.rows.map(r => ({ row: r, group: g.name })))];
+    // a block's line carries its block's note, which is the line's when it was lifted to the block
+    const lines = (blocks, group) => list(blocks).flatMap(b => b.lines.map(r => ({ row: r, group, blockNote: b.note })));
+    const rows = [
+      ...list(table.present).map(r => ({ row: r, group: null })), ...table.groups.flatMap(g => g.rows.map(r => ({ row: r, group: g.name }))),
+      ...table.groups.flatMap(g => lines(g.blocks, g.name)), ...lines(table.presentBlocks, null),
+    ];
     row = rows.find(r => r.row.id === caseId) ?? null;
   }
   const windows = state.markets?.event ?? {};
@@ -66,10 +72,13 @@ export function eventBannerHtml(ev) {
   let body = '';
   if (ev.row) {
     const { row, group } = ev.row;
+    const lineNote = row.note ?? ev.row.blockNote ?? null;
     const timing = Object.hasOwn(TIMING, row.timing ?? '') ? `<span class="et-timing">${TIMING[row.timing]()}</span>` : '';
     body = `<div class="ew-banner-top">${group !== null ? `<span class="ew-group">${text(group)}</span>` : ''}` +
+      // a deal's line: its deal and its stage, each styled as the group is
+      `${row.deal ? `<span class="ew-group">${text(row.deal)}</span>` : ''}${row.stage ? `<span class="ew-group">${text(row.stage)}</span>` : ''}` +
       `${row.date ? `<span class="et-date">${esc(row.date)}</span>` : ''}${timing}</div>` +
-      `<div class="ew-label">${text(row.label)}</div>${row.note ? `<div class="et-note">${text(row.note)}</div>` : ''}` +
+      `<div class="ew-label">${text(row.label)}</div>${lineNote ? `<div class="et-note">${text(lineNote)}</div>` : ''}` +
       `${row.chips.length ? `<div class="et-chips">${row.chips.map(chip).join('')}</div>` : ''}`;
   } else if (ev.viewId !== null) {
     const { entry } = ev;

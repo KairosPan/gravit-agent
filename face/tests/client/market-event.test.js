@@ -8,12 +8,12 @@ import { parseHash, toHash } from '../../client/js/router.js';
 import { reducers } from '../../client/js/reducers/index.js';
 import { emptyState } from '../../client/js/data/empty.js';
 import { wantedAnalog } from '../../client/js/host/analog.js';
-import { marketHref } from '../../client/js/host/event-table.js';
+import { marketHref, eventTableOf } from '../../client/js/host/event-table.js';
 import { nyDay, windowAsk, eventWindowOf, windowPath, marksOf } from '../../client/js/host/event-window.js';
-import { eventOf, eventHistoryHtml } from '../../client/js/render/event-window.js';
+import { eventOf, eventHistoryHtml, eventBannerHtml } from '../../client/js/render/event-window.js';
 import { withTable } from '../../client/js/i18n/words.js';
 import { ZH } from '../../client/js/i18n/zh.js';
-import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_WITH_B, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW } from './helpers/event-view.js';
+import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_WITH_B, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW, dealsListView, dealCloserView, presentBothView } from './helpers/event-view.js';
 
 const DAY = 86_400_000;
 // weekday daily bars from a Monday, each starting at 14:30 UTC (09:30 in New York in winter, 10:30 in summer: the same day)
@@ -95,6 +95,23 @@ test('eventWindowOf: 30 before through 60 after the bar of `at`; fewer after whe
   assert.equal(eventWindowOf(BARS, '2018-01-27'), null, 'no bar on a Saturday');
   assert.equal(eventWindowOf([], AT), null);
   assert.equal(eventWindowOf(null, AT), null);
+});
+
+test('eventWindowOf: a day nobody traded (flat, volume 0) is no session; a window whose `at` is one still opens', () => {
+  const i = BARS.findIndex(b => nyDay(b.t) === AT);
+  const flatAt = (bars, j) => bars.map((b, k) => (k === j ? { t: b.t, o: bars[j - 1].c, h: bars[j - 1].c, l: bars[j - 1].c, c: bars[j - 1].c, v: 0 } : b));
+  const after = eventWindowOf(flatAt(BARS, i + 1), AT);
+  assert.equal(after.bars.length, 91);
+  assert.equal(after.day0, 30);
+  assert.ok(!after.bars.some(b => b.t === BARS[i + 1].t), 'the day nobody traded is left out');
+  assert.equal(after.bars[31].t, BARS[i + 2].t);
+  const before = eventWindowOf(flatAt(BARS, i - 1), AT);
+  assert.equal(before.bars[29].t, BARS[i - 2].t);
+  const at = eventWindowOf(flatAt(BARS, i), AT);
+  assert.equal(at.day0, 30);
+  assert.equal(nyDay(at.bars[30].t), AT, 'a view stored before the fix may have its day 0 on one');
+  const volumed = BARS.map((b, k) => (k === i + 1 ? { ...b, o: b.c, h: b.c, l: b.c } : b));
+  assert.equal(eventWindowOf(volumed, AT).bars[31].t, BARS[i + 1].t, 'a flat bar with a volume is a session');
 });
 
 test('marksOf: the case’s day 0, then the other events of its symbol on a bar of the window, each with its label and group', () => {
@@ -238,4 +255,79 @@ test("a version 2 line's screen-reader label and its no-line sentence name what 
   const route = parseHash(marketHref(EVENT_VIEW_ID, 'WYNN', AT, 'ev-WYNN-2018-01-26'));
   const v1 = withTable(ZH, () => eventHistoryHtml(eventOf(stateAt(route, { [EVENT_VIEW_ID]: { status: 'loaded', view: EVENT_VIEW } }, { 'stock:WYNN@2018-01-26': ready(BARS) }), 'stock:WYNN'), NOW));
   assert.match(label(v1), /^相对大盘，消息前一天 = 100：/);
+});
+
+// ---- event analogs for deals (Task 8): a stage names its mark; the other side's anchors mark theirs
+
+// a window whose bars are those New York days, `day0` the index of day 0
+const windowOver = (days, day0) => ({ bars: days.map((d, i) => ({ t: Date.parse(`${d}T14:30:00Z`), o: 100 + i, h: 101 + i, l: 99 + i, c: 100 + i, v: 1000 })), day0 });
+
+test('a mark is labelled by its stage, and the other side\'s anchors are found by their own ids', () => {
+  const window = windowOver(['2022-10-17', '2022-10-18', '2023-01-25'], 0);
+  const view = { cases: [
+    { id: 's1', symbol: 'CCC', label: 'C', stage: 'proposal public', day0: '2022-10-17' },
+    { id: 's3', symbol: 'CCC', label: 'C', stage: 'withdrawn', day0: '2023-01-25' },
+    { id: 'd1', symbol: 'DDD', label: 'D', day0: '2022-10-17' },
+  ], query: { symbol: 'TSLA', anchors: [{ id: 'q-1', label: 'x', day0: '2022-10-17' }], also: { symbol: 'SPCX', anchors: [{ id: 'q2-1', label: 'committees', day0: '2022-10-18' }] } } };
+  assert.deepEqual(marksOf(view, 's1', window).map(m => [m.label, m.kind]), [['proposal public', 'day0'], ['withdrawn', 'other']]);
+  assert.deepEqual(marksOf(view, 'q2-1', { ...window, day0: 1 }).map(m => [m.label, m.kind]), [['committees', 'day0']]);
+  assert.deepEqual(marksOf(view, 'd1', window).map(m => m.label), ['D']);
+});
+
+// ---- event analogs for deals (Task 8, fix round 1): the page finds a deal's line and the other side's anchor
+
+const GONE = /no longer keeps this event/;
+const dealPage = (view, symbol, at, caseId) => eventOf(stateAt(parseHash(`#/markets/stock:${symbol}?at=${at}&view=${EVENT_VIEW_V2_ID}&case=${caseId}`),
+  { [EVENT_VIEW_V2_ID]: { status: 'loaded', view } }, {}), `stock:${symbol}`);
+
+test('the page at a line of a deal\'s block finds the line, its group and the case', () => {
+  const view = dealCloserView();
+  const ev = dealPage(view, 'DDD', '2022-10-17', 's2');
+  const block = eventTableOf(EVENT_VIEW_V2_ID, view).groups.find(g => g.name === 'G').blocks[0];
+  assert.deepEqual(ev.row, { row: block.lines.find(l => l.id === 's2'), group: 'G', blockNote: block.note });
+  assert.equal(ev.raw, view.cases.find(c => c.id === 's2'));
+  const banner = eventBannerHtml(ev);
+  assert.match(banner, /<div class="ew-label">D<\/div>/);
+  assert.match(banner, /class="et-chips"/);
+  assert.doesNotMatch(banner, GONE);
+  // the words a case not in the view gets: what the line no longer gets
+  assert.match(eventBannerHtml(dealPage(view, 'DDD', '2022-10-17', 'nope')), GONE);
+});
+
+test('a line whose note was lifted to its block shows that note once', () => {
+  const ev = dealPage(dealsListView(), 'AAA', '2016-06-22', 'a1');
+  assert.equal(ev.row.row.note, null);
+  const banner = eventBannerHtml(ev);
+  assert.equal([...banner.matchAll(/one holder led both/g)].length, 1);
+  assert.match(banner, /<div class="et-note">one holder led both<\/div>/);
+});
+
+test('the other side\'s anchor on its own page: the anchor as it came and its line', () => {
+  const view = presentBothView();
+  const ev = dealPage(view, 'SPCX', '2026-06-01', 'q2-1');
+  assert.equal(ev.raw, view.query.also.anchors[0]);
+  const line = eventTableOf(EVENT_VIEW_V2_ID, view).presentBlocks[0].lines.find(l => l.id === 'q2-1');
+  assert.deepEqual(ev.row.row, line);
+  assert.equal(ev.row.group, null);
+  const banner = eventBannerHtml(ev);
+  assert.match(banner, /<div class="ew-label">committees disclosed<\/div>/);
+  assert.doesNotMatch(banner, /et-chips/);
+  assert.doesNotMatch(banner, GONE);
+});
+
+test('a view of today\'s kind: the row a group holds, with no block note, and its banner', () => {
+  const ev = dealPage(EVENT_VIEW_V2, 'SPLB', '2019-05-10', SPLB);
+  const g = eventTableOf(EVENT_VIEW_V2_ID, EVENT_VIEW_V2).groups.find(x => x.rows.some(r => r.id === SPLB));
+  assert.deepEqual(ev.row, { row: g.rows.find(r => r.id === SPLB), group: g.name });
+  assert.equal(ev.raw, EVENT_VIEW_V2.cases.find(c => c.id === SPLB));
+  assert.doesNotMatch(eventBannerHtml(ev), GONE);
+});
+
+test('the banner of a deal\'s line names the deal and the stage after the group; a row with neither draws as today', () => {
+  const top = ev => eventBannerHtml(ev).match(/<div class="ew-banner-top">.*?<\/div>/)[0];
+  assert.match(top(dealPage(dealCloserView(), 'CCC', '2022-10-17', 's1')),
+    /^<div class="ew-banner-top"><span class="ew-group">G<\/span><span class="ew-group">C–D 2022<\/span><span class="ew-group">proposal public<\/span><span class="et-date">2022-10-14<\/span>/);
+  assert.match(top(dealPage(dealCloserView(), 'DDD', '2023-01-25', 's4')),
+    /^<div class="ew-banner-top"><span class="ew-group">G<\/span><span class="ew-group">C–D 2022<\/span><span class="et-date">2023-01-24<\/span>/);
+  assert.match(top(dealPage(EVENT_VIEW_V2, 'SPLB', '2019-05-10', SPLB)), /^<div class="ew-banner-top"><span class="ew-group">大型 IPO<\/span><span class="et-date">/);
 });

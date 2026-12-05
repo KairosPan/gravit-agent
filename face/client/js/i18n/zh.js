@@ -435,7 +435,18 @@ export const ZH = Object.freeze({
   'analog.table.ungrouped': '未分组',
   'analog.table.few': '不足 8 例，不给中位数，只看个案',
   'analog.table.median': '中位数',
+  'analog.table.medianOver': '{n} 例',
   'analog.table.caveats': '有幸存者偏差：已消失的公司量不到；各案例并不独立；这些只是一次搜索找到的事件；不是交易依据。',
+  // a view with deals: its deals' coverage in the head (one deal's in words), a group whose rows of one deal stand
+  // together, the present case with the other side of its deal, the caveats for deals
+  'analog.table.deals': '{n} 起并购：{all} 起列出的各方都量到了，{some} 起量到一部分，{none} 起都没量到',
+  'analog.table.dealAll': '{deal}：列出的各方都量到了',
+  'analog.table.dealSome': '{deal}：列出的各方只量到一部分',
+  'analog.table.dealNone': '{deal}：列出的各方都没量到',
+  'analog.table.oneDeal': '1 起并购',
+  'analog.table.dependent': '同一起并购在这里占了多行，不给中位数',
+  'analog.table.presentBoth': '本次 · {symbol} 和 {also}',
+  'analog.table.caveatsDeals': '被收购的公司已不再交易，量不到，所以量到的被收购方多半来自没做成的并购；同一起并购的各行并不独立；这些只是一次搜索找到的并购；不是交易依据。',
   'analog.timing.pre': '盘前',
   'analog.timing.open': '盘中',
   'analog.timing.post': '盘后',
@@ -453,9 +464,13 @@ export const ZH = Object.freeze({
   'analog.row.split': '按拆股折算 ×{factor}',
   'analog.row.splitSource': '拆股来源 ↗',
   'analog.row.listed': '上市首日',
+  'analog.row.afterFirstBar': '起算日是它第一根日线的后一天',
+  'analog.flag.openFarUnderPrice': '开盘远低于它的价格：请核对两者是否同为当日价格',
   'analog.row.noVolume': '未做量能核对',
-  'analog.row.raw': '原始涨跌：{symbol} 没有这么早的行情',
+  'analog.row.raw': '原始涨跌：{symbol} 没有可比的价格',
   'analog.row.skipped': '跳过 {n} 个交易日',
+  // a side of a deal that no longer trades
+  'analog.row.gone': '已不再交易：没有日线可量',
 
   // the operator's own browser wallet (wire/wallet.js, render/wallet-row.js, host/wallet-send.js): its refusals and its row
   'money.wallet.browser': '浏览器钱包',

@@ -7149,7 +7149,7 @@ and the face's role tool at dsh 0.2.1-rc.5 since 2026-11-02; steps 1, 2, 4 and 5
 each, and step 3 waits for a role with `bash`. A renamed or removed role leaves its old children
 unresumable (they resume through their `role-<id>` preset), so rename on a scratch copy first.
 
-## The event analog drill (run after the analogs' plan 3 lands, and after any change to plugins/analog/, src/source-reader.ts, roles/source-reader/, ../dsh/skills/mechanics/analog-guide/, src/task-relay.ts, client/js/host/{analog,event-table,event-window}.js or client/js/render/{event-table,event-window}.js)
+## The event analog drill (run after the analogs' plan 3 lands, and after any change to plugins/analog/ (plugins/analog/lib/deals.mjs and deal-digest.mjs among them), src/source-reader.ts, roles/source-reader/, ../dsh/skills/mechanics/analog-guide/, src/task-relay.ts, client/js/host/{analog,event-table,event-window}.js or client/js/render/{event-table,event-window}.js)
 
 PASS is the analogs spec's acceptance for events (`docs/superpowers/specs/2026-11-10-analogs-design.md`
 §11, its last sentences): the CEO question asked of gravit is answered from precedents a source
@@ -7161,7 +7161,7 @@ table under the report and on the task's page, every figure a labelled %, and ea
 `行情 ›` opens its stock's page on 事件前后.
 
 **The automated half, no network.** `npm test` runs `analog-events`, `analog-event-summary`,
-`analog-event-scan`, `analog-event-digest`, `analog-bars`, `analog-windows`, `analog-sessions`,
+`analog-event-scan`, `analog-event-digest`, `analog-deals`, `analog-deal-digest`, `analog-bars`, `analog-windows`, `analog-sessions`,
 `analog-price-tie`, `analog-symbols`,
 `analog-format`, `analog-views`, `analog-rows`, `analog-skill`,
 `source-reader`, `roles`, `task-view`, `task-relay`, `tasks`, `market-proxy` and the desk's
@@ -7172,7 +7172,9 @@ test` runs `reads`, the dated window; `FACE_SMOKE=1 npm test` boots
 `analog-events-smoke`, whose reader session sees exactly `web_search` and `web_fetch`, whose
 `web_fetch` of a loopback URL dsh's provider refuses until the fortieth, the guard the next, and
 whose `analog_events` counts a source verified only once a reader's page is on the record, an
-anchor's as a case's. No test
+anchor's as a case's, and whose call of one deal (a measured side, a gone side and the present
+deal's other side in `also`) counts the deal on the digest's first line, writes both symbols on the
+anchor's line and stores the deal with its coverage. No test
 reaches a web page, a model or the market. What only this drill checks: a real model's research,
 the reader's real pages, and the market's real bars.
 
@@ -7235,14 +7237,29 @@ catalog lists `analog-guide` (the profile's `mechanics` root; Discover's skills)
 10. **The question the tool cannot measure.** In Messages: `近五年美股 IPO，有多少只 30 个交易日内收盘跌破发行价？`.
     PASS: gravit computes it itself from at most 40 histories read one at a time, labels each
     number as its own with the method in a line, draws no table for them, and writes no file of
-    bars.
+    bars. A price compared with bars is tied as the tool ties it (the first day's open within 2%
+    of the bars' day-0 open), and the companies that do not tie are named.
 
-**PASS is steps 1–10.** Record the date, the commit, the question, the view id, the counts of the
+**A deal (steps 11–13).** These need the deals plan merged, a restart of the installed face on
+that code and a topped-up balance at the model provider; they are the operator's to run.
+
+11. **The list of deals.** In Messages: `SpaceX 和 Tesla 可能要合并。有没有相似的历史上的并购事件？如果有的话请列出来，然后我选几个做更深入的后续走势分析。`.
+    PASS: gravit's message names the deals by number and name and asks which to look into, and
+    the table under the report shows them, numbered, with both sides once its group is opened (the
+    task's page shows it open): TSLA and SPCX as the present case, the bought sides dashed as no
+    longer trading; nothing is measured beyond the first public day.
+12. **The pick.** Reply `深入看 1 和 2`. PASS: the same task continues; one table per deal, its
+    stages in date order, both sides where bars exist, horizons to 250; a row's Chart link shows
+    the deal's other stages marked.
+13. **From the phone.** Send step 11's first message from the phone. PASS: the answer names the
+    deals by number and asks which; the reply reaches the same task.
+
+**PASS is steps 1–13.** Record the date, the commit, the question, the view id, the counts of the
 first line and the unmeasured companies in `DEVELOPMENT.md` §7.4's manual analogs plan 3 row, and
 steps 7–8 in its event table row.
 
-**Not yet run.** The automated half passes 2026-11-11, and with the event table 2026-11-12; the
-live half is the operator's.
+**Not yet run.** The automated half passes 2026-11-11, with the event table 2026-11-12, and with
+deals 2026-12-05; the live half is the operator's.
 
 ## The cycle drill (run after any change to cycle.md, roles/ or the dsh pins)
 

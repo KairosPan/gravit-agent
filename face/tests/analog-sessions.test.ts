@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CALENDAR_DAYS, checkDayZero } from "../plugins/analog/lib/sessions.mjs";
+import { CALENDAR_DAYS, checkDayZero, isNoTrade, tradedBars } from "../plugins/analog/lib/sessions.mjs";
 import { dayZero } from "../plugins/analog/lib/events.mjs";
-import { EVENT, EVENT_MARKET, LISTED, barsFrom, flat } from "./analog-fixtures.ts";
+import { EVENT, EVENT_MARKET, LISTED, barsFrom, flat, noTradeAt } from "./analog-fixtures.ts";
 
 const full = { calendar: EVENT_MARKET, short: false };
 
@@ -53,4 +53,22 @@ test("a date past the calendar's last session is not covered", () => {
   const calendar = EVENT_MARKET.slice(0, 101);
   const when = { date: "2020-04-10", timing: "post" } as const;
   assert.deepEqual(checkDayZero(EVENT, 101, when, { calendar, short: false }), { skipped: 0, listed: false });
+});
+test("a day nobody traded is a flat bar with volume 0; a flat bar with a volume, or with none given, is a session", () => {
+  const flatBar = { t: 0, o: 5, h: 5, l: 5, c: 5 };
+  assert.equal(isNoTrade({ ...flatBar, v: 0 }), true);
+  assert.equal(isNoTrade({ ...flatBar, v: 100 }), false);
+  assert.equal(isNoTrade(flatBar as unknown as Parameters<typeof isNoTrade>[0]), false);
+  assert.equal(isNoTrade({ ...flatBar, v: null }), false);
+  assert.equal(isNoTrade({ ...flatBar, h: 5.5, v: 0 }), false);
+  assert.deepEqual(noTradeAt(EVENT, [100])[100], { t: EVENT[100]!.t, o: 50, h: 50, l: 50, c: 50, v: 0 });
+});
+test("tradedBars leaves the days nobody traded out, and gives a history without any back as it is", () => {
+  assert.equal(tradedBars(EVENT), EVENT);
+  const halted = noTradeAt(EVENT, [100, 101]);
+  const traded = tradedBars(halted);
+  assert.notEqual(traded, halted);
+  assert.equal(traded.length, EVENT.length - 2);
+  assert.deepEqual(traded.slice(99, 101), [EVENT[99], EVENT[102]]);
+  assert.equal(halted.length, EVENT.length, "the history itself is not changed");
 });

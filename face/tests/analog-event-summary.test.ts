@@ -20,6 +20,15 @@ const mk = (id: string, group: string, x: Changes, r: Changes = x, horizons = HZ
     changes: horizons.map((k) => ({ k, x: x[k] ?? null, r: r[k] ?? null })),
   },
 });
+/**
+ * The i-th measured case of group "g", one figure at each of the horizons 0 and 5 and a path from day 0, with `over`
+ * on top (a `deal`, say).
+ */
+const measuredCase = (i: number, over: { deal?: string } = {}) => ({
+  ...mk(`c${i}`, "g", { 0: (i - 4) / 100, 5: (i - 3) / 100 }, undefined, [0, 5]),
+  rel: [[0, 100], [1, 100 + i]] as Array<[number, number]>,
+  ...over,
+});
 /** A case that could not be measured. */
 const gone = (id: string, group: string): Case => ({ id, group, state: "unmeasured", measure: null });
 
@@ -80,4 +89,24 @@ test("under raw cases are ordered by r at the first horizon", () => {
   const ordered = orderCases([mk("a1", "a", { 0: -0.5 }, { 0: 0.1 }), gone("a0", "a"), mk("a2", "a", { 0: 0.3 }, { 0: -0.2 }),
     mk("a3", "a", {}, { 0: 0 })], "raw");
   assert.deepEqual(ordered.map((c) => c.id), ["a2", "a3", "a1", "a0"]);
+});
+test("a group holding two measured rows of one deal is dependent: counts, and no statistic", () => {
+  const nine = Array.from({ length: 9 }, (_, i) => measuredCase(i, { deal: i < 2 ? "A–B" : undefined }));
+  const s = summarizeEvents(nine, [0, 5], "benchmark");
+  assert.equal(s.dependent, true);
+  assert.equal(s.n, 9);
+  assert.deepEqual(s.at.map((h) => [h.n, h.median, h.down]), [[9, null, null], [9, null, null]]);
+  assert.deepEqual([s.q1, s.q3, s.worst], [null, null, null]);
+  assert.equal(groupPaths(nine), null);
+});
+test("eight deals with one measured row each are summarised as today", () => {
+  const eight = Array.from({ length: 8 }, (_, i) => measuredCase(i, { deal: `deal ${i}` }));
+  const s = summarizeEvents(eight, [0, 5], "benchmark");
+  assert.equal("dependent" in s, false);
+  assert.notEqual(s.at[0]!.median, null);
+  assert.deepEqual(s, summarizeEvents(eight.map(({ deal, ...rest }) => rest), [0, 5], "benchmark"));
+});
+test("a deal with no measured row leaves an empty summary", () => {
+  const s = summarizeEvents([{ id: "g", state: "unmeasured", measure: null, deal: "A–B" }], [0, 5], "benchmark");
+  assert.deepEqual([s.n, "dependent" in s, s.at.map((h) => h.n)], [0, false, [0, 0]]);
 });

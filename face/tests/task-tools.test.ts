@@ -58,6 +58,12 @@ test("the five tools are on the conversation's own layer and on no other agent's
   off();
 });
 
+test("task_start's brief says what is wanted and adds no method of the conversation's own", () => {
+  const { ops } = fakeOps();
+  const brief = (byName(taskToolDefinitions(ops, () => true), "task_start").parameters as { properties: { brief: { description: string } } }).properties.brief;
+  assert.equal(brief.description, "What the operator wants and what done looks like, in their terms. Pass on a method, a tool or a figure only when the operator gave it; add none of your own: the worker chooses how from its skills and tools.");
+});
+
 test("task_start in an operator turn calls ops.start and returns the task's id, title and strategy", async () => {
   const { ops, calls } = fakeOps();
   const start = byName(taskToolDefinitions(ops, () => true), "task_start");

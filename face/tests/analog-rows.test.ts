@@ -106,14 +106,19 @@ test("the events schema names the base, the horizons, the benchmark and each cas
     const props = item.properties;
     for (const key of ["price", "stated_open", "splits", "splits_source"]) assert.ok(key in props, key);
     assert.equal(props.price.type, "number"); assert.equal(props.stated_open.type, "number"); assert.equal(props.splits_source.type, "string");
+    assert.equal(props.stated_open.description, "under base price: day 0's opening price as the same source states it, in that day's dollars; never the market's bars, never an adjusted price");
     assert.equal(props.splits.type, "array"); assert.equal(props.splits.items.additionalProperties, false);
     assert.deepEqual(Object.keys(props.splits.items.properties), ["date", "new", "old"]);
     assert.deepEqual([props.splits.items.properties.new.type, props.splits.items.properties.old.type], ["integer", "integer"]);
     assert.ok(!(item.required ?? []).includes("price"), "price stays optional");
   }
+  const item = schema.properties.events.items;
+  for (const key of ["deal", "stage", "gone"]) assert.ok(key in item.properties, key);
+  assert.ok(!(item.required ?? []).includes("symbol"), "a gone row may leave its symbol out; the scan asks it of every other row");
+  assert.ok("also" in schema.properties.query.properties);
 });
 
 test("the events description says what the tool is and is not", () => {
-  for (const word of ["Past events like this one, measured.", "role_source_reader", "analog-guide", "never verified", "a listing has no close before it", "default SPY", "quote its numbers from the digest", "labelled as your own", "never evidence for a trade"]) assert.ok(eventsRow.EVENTS_DESCRIPTION.includes(word), word);
+  for (const word of ["Past events like this one, measured.", "role_source_reader", "analog-guide", "never verified", "a listing has no close before it", "default SPY", "quote its numbers from the digest", "labelled as your own", "never evidence for a trade", "`also` for the other side of a present deal", "every row of one deal the same `deal`", "never measures a side that is gone", "takes no median over rows of one deal"]) assert.ok(eventsRow.EVENTS_DESCRIPTION.includes(word), word);
   assert.ok(!eventsRow.EVENTS_DESCRIPTION.includes("quote numbers from the digest only"));
 });

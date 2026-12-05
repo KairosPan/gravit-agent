@@ -7,6 +7,8 @@
 
 /** The most bytes a digest holds. */
 export const DIGEST_MAX = 2048;
+/** The most bytes the digest of a view of the deals kind holds. */
+export const DIGEST_DEALS_MAX = 4096;
 
 /** @param {number | null | undefined} v */
 export function pct(v) {

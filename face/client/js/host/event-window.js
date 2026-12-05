@@ -2,7 +2,8 @@
 // from the US stocks line (the market's venue cboe), the window the view measured — 30 sessions before the bar whose New York
 // day is `at` through 60 after, or the bars there are — and the marks on it: the case's day 0, then every other case or anchor
 // of the same symbol in the view whose day 0 is a bar of the window. A US stock's daily bar starts at its New York session
-// open, so its New York day is its date. Pure: no store, no fetch.
+// open, so its New York day is its date. A session is a traded bar, as the scan counts them: a day nobody traded (a flat bar
+// with volume 0) is left out, except the bar of `at` itself. Pure: no store, no fetch.
 
 const DAY = 86_400_000;
 export const BEFORE = 30, AFTER = 60;
@@ -38,10 +39,14 @@ export function windowPath(symbol, ask) {
   return `/data/market/candles?venue=cboe&symbol=${encodeURIComponent(symbol)}&interval=1d&since=${ask.since}&before=${ask.before}&limit=${ask.limit}`;
 }
 
-/** The bars of the event's window — 30 before through `after` (60 unless asked) after the bar whose New York day is `at`,
- *  fewer where the bars end sooner — and day 0's index in them; null when no bar is that day. */
+/** A day nobody traded, as the scan reads one (sessions.mjs isNoTrade): volume 0 and one price for open, high, low and close. */
+const isNoTrade = b => b.v === 0 && b.o === b.h && b.h === b.l && b.l === b.c;
+
+/** The bars of the event's window — 30 sessions before through `after` (60 unless asked) after the bar whose New York day is
+ *  `at`, fewer where the bars end sooner — and day 0's index in them; null when no bar is that day. A day nobody traded is
+ *  no session and is left out, but the bar of `at` stays (a view stored before the scan counted so may have day 0 on one). */
 export function eventWindowOf(bars, at, after = AFTER) {
-  const kept = list(bars).filter(b => Number.isFinite(b?.t));
+  const kept = list(bars).filter(b => Number.isFinite(b?.t) && (!isNoTrade(b) || nyDay(b.t) === at));
   const i = kept.findIndex(b => nyDay(b.t) === at);
   if (i < 0) return null;
   const start = Math.max(0, i - BEFORE);
@@ -49,13 +54,14 @@ export function eventWindowOf(bars, at, after = AFTER) {
 }
 
 /** The marks on a window: the case's day 0 (unlabelled when the view or the case is not there), then each other case or anchor
- *  of its symbol whose day 0 is a bar of the window, with its label and group (an anchor has none). */
+ *  of its symbol whose day 0 is a bar of the window, with its label and group (an anchor has none). A case with a stage is
+ *  labelled by its stage; the anchors of the deal's other side (`query.also`) stand under that side's symbol. */
 export function marksOf(view, caseId, window) {
   if (!window) return [];
-  const anchors = list(view?.query?.anchors).map(a => ({ ...a, symbol: str(view?.query?.symbol), group: null }));
-  const all = [...anchors, ...list(view?.cases)];
+  const anchorsOf = side => list(side?.anchors).map(a => ({ ...a, symbol: str(side?.symbol), group: null }));
+  const all = [...anchorsOf(view?.query), ...anchorsOf(view?.query?.also), ...list(view?.cases)];
   const own = all.find(c => str(c?.id) !== null && c.id === caseId);
-  const mark = (c, index, kind) => ({ index, label: str(c?.label) ?? '', group: str(c?.group), kind });
+  const mark = (c, index, kind) => ({ index, label: str(c?.stage) ?? str(c?.label) ?? '', group: str(c?.group), kind });
   const marks = [mark(own, window.day0, 'day0')];
   const symbol = str(own?.symbol);
   if (symbol === null) return marks;

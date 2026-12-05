@@ -56,6 +56,24 @@ test("the header and a group row follow the horizons", async () => {
   assert.equal(otherLines.find((l) => l.startsWith("hired  "))!.split("  ").length, 2 + 6 + 1 + 2);
 });
 
+test("a median over fewer cases than its group says how many it is over", async () => {
+  // fourteen measured cases: eight reach +60, six (from index 120) end before it
+  const dates = [...Array.from({ length: 8 }, (_, i) => dateAt(92 + i)), ...Array.from({ length: 6 }, (_, i) => dateAt(120 + i))];
+  const view = await scanEvents({ title: "t", events: dates.map((date) => ev({ date })), keep: keepOf() });
+  assert.deepEqual(view.groups.named[0]!.summary.at.map((h) => h.n), [14, 14, 14, 14, 8]);
+  const fields = eventsDigest({ ...view, id: ID }).split("\n").find((l) => l.startsWith("hired  "))!.split("  ");
+  assert.equal(fields[1], "14");
+  assert.doesNotMatch(fields[2]!, / of /, "day 0 is over all fourteen");
+  assert.match(fields[6]!, /^[+−]?\d+\.\d% of 8$/, fields.join("  "));
+  assert.equal(fields.length, 2 + 5 + 1 + 2);
+});
+
+test("a group whose horizons all hold its count is written as before", async () => {
+  const view = await scanEvents({ title: "t", events: Array.from({ length: 8 }, (_, i) => ev({ date: dateAt(92 + i) })), keep: keepOf() });
+  const row = eventsDigest({ ...view, id: ID }).split("\n").find((l) => l.startsWith("hired  "))!;
+  assert.doesNotMatch(row, / of /, row);
+});
+
 test("the measurement line names the base, the benchmark and the horizons", async () => {
   const third = async (args: Record<string, unknown>, events = [ev()]) =>
     eventsDigest({ ...(await scanEvents({ title: "t", events, keep: keepOf(), ...args })), id: ID }).split("\n")[2];
@@ -87,6 +105,37 @@ test("a case line has one figure per horizon and says what is special", async ()
   const view = await scanEvents({ title: "t", events: [ev({ date: "2020-04-11" })], opened: (u) => u === A, keep: keepOf(fakeMarket({ EVT: { bars: halted }, SPY: { bars: EVENT_MARKET } })) });
   const line = eventsDigest({ ...view, id: ID }).split("\n").find((l) => l.startsWith("hired: EVT "))!;
   assert.ok(line.includes(" · skipped 10 sessions · quiet · elsewhere"), line);
+});
+
+test("a case or an anchor whose day 0 is the session after its first bar says so", async () => {
+  const listed = (timing: string) => scanEvents({
+    title: "t", base: "day0_open", keep: keepOf(fakeMarket({ IPO: { bars: LISTED }, SPY: { bars: EVENT_MARKET } })),
+    events: [ev({ symbol: "IPO", date: "2020-04-10", timing })],
+    query: { symbol: "IPO", anchors: [{ label: "listing", date: "2020-04-10", timing }] },
+  }).then((v) => eventsDigest({ ...v, id: ID }).split("\n"));
+  const after = await listed("post");
+  const line = after.find((l) => l.startsWith("hired: IPO "))!;
+  assert.ok(line.startsWith(`hired: IPO ${dateAt(101)} CEO out `), line);
+  assert.ok(line.includes(" · day 0 is the session after its first bar"), line);
+  assert.ok(!line.includes("listing day"), line);
+  const anchor = after.find((l) => l.startsWith("IPO listing "))!;
+  assert.ok(anchor.endsWith(" · day 0 is the session after its first bar"), anchor);
+  const open = await listed("open");
+  assert.ok(open.find((l) => l.startsWith("hired: IPO "))!.includes(" · listing day"));
+  assert.ok(!open.join("\n").includes("session after its first bar"));
+});
+
+test("under price, a case whose day 0 opened far under its price says to check the dollars", async () => {
+  const lineOf = (price: number) => scanEvents({
+    title: "t", base: "price", keep: keepOf(fakeMarket({ IPO: { bars: LISTED }, SPY: { bars: EVENT_MARKET } })),
+    events: [ev({ symbol: "IPO", date: "2020-04-10", timing: "open", price, stated_open: 45 })],
+    query: { symbol: "IPO", anchors: [{ label: "listing", date: "2020-04-10", timing: "open", price, stated_open: 45 }] },
+  }).then((v) => eventsDigest({ ...v, id: ID }).split("\n"));
+  const far = await lineOf(100);
+  const words = " · day 0 opened 55.0% under its price: check that the price and the open are in the same dollars";
+  assert.ok(far.find((l) => l.startsWith("hired: IPO "))!.includes(words), far.join("\n"));
+  assert.ok(far.find((l) => l.startsWith("IPO listing "))!.endsWith(words), far.join("\n"));
+  assert.ok(!(await lineOf(80.36)).join("\n").includes("under its price"));
 });
 
 test("under no benchmark, day 0's open says nothing of the benchmark's open", async () => {
@@ -187,6 +236,14 @@ test("the market's bars read short are said, their source clipped with the marke
 
 test("a view no cut can fit is refused, not returned", () => {
   assert.throws(() => eventsDigest(fullView({ symbol: "S".repeat(600) })), (e: unknown) => e instanceof AnalogError && e.code === "INTERNAL" &&
+    e.message === "INTERNAL the answer does not fit the 2,048 bytes a digest may hold; shorten the title, the labels or the group names and call again");
+});
+
+test("a view with no unmeasured case that no cut can fit is refused, not spun on", () => {
+  // the fixed lines alone (three anchors of a 600-character symbol) pass 2,048 bytes, and no reason line is there to cut
+  const full = fullView({ symbol: "S".repeat(600) }) as any;
+  const view = { ...full, cases: full.cases.filter((k: any) => k.state === "measured"), coverage: { ...full.coverage, asked: 40, unmeasured: [] } };
+  assert.throws(() => eventsDigest(view), (e: unknown) => e instanceof AnalogError && e.code === "INTERNAL" &&
     e.message === "INTERNAL the answer does not fit the 2,048 bytes a digest may hold; shorten the title, the labels or the group names and call again");
 });
 

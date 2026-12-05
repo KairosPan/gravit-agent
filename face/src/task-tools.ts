@@ -93,7 +93,10 @@ export function taskToolDefinitions(ops: TaskOps, operatorTurn: () => boolean, t
       type: "object",
       properties: {
         title: { type: "string", minLength: 1, maxLength: TASK_TITLE_MAX },
-        brief: { type: "string", minLength: 1, maxLength: TASK_BRIEF_MAX },
+        brief: {
+          type: "string", minLength: 1, maxLength: TASK_BRIEF_MAX,
+          description: "What the operator wants and what done looks like, in their terms. Pass on a method, a tool or a figure only when the operator gave it; add none of your own: the worker chooses how from its skills and tools.",
+        },
         strategy: { type: "string", minLength: 1 },
         bot: { type: "string", minLength: 1, maxLength: TASK_BOT_MAX },
       },
