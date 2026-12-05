@@ -10,6 +10,7 @@
  *   the measurement line, as the event digest writes it
  *   one line per anchor: with `also`, `<label> <date> <timing> → day 0 <day0>: EVT <figures> | TGT <figures>`, a side
  *     unmeasured as `TGT unmeasured (<words>)`; without it, the event digest's anchor line
+ *   where the benchmark's bars start when they were read short, as the event digest says it
  *   the header, then one row per group and `all`, a dependent summary as `<name>  <n>  one deal has several rows: no
  *     median`
  *   `deals, in the order given:`, then each deal's number line `<n> <deal text> (<coverage>)` and its rows in the
@@ -27,9 +28,9 @@
  * leaves), and a deal that lost rows ends its number line with ` · N rows in the view`, N its rows in the view (the
  * cases without a deal say it on their own line); (3) the anchors take their short form (first and last horizon);
  * (4) texts are clipped by code point with `…`: the title to 20, an anchor's label to 12, a group's name to 8, a deal's
- * text to 16, a gone name to 12, words to 80; (5) each reason line and the gone line give a count instead of names.
- * Then rows come back from the first deal on while they fit. A text still over the bound is refused (`INTERNAL`). No
- * line names a side to take. The view is not changed.
+ * text to 16, a gone name to 12, words and the benchmark's source to 80; (5) each reason line and the gone line give
+ * a count instead of names. Then rows come back from the first deal on while they fit. A text still over the bound is
+ * refused (`INTERNAL`, naming 4,096 bytes). No line names a side to take. The view is not changed.
  */
 import { DIGEST_DEALS_MAX } from "./format.mjs";
 import {
@@ -155,9 +156,13 @@ export function dealsDigest(view) {
     const goneLine = gone.length === 0 ? [] : [`gone, never measured: ${counted
       ? rows(gone.length)
       : gone.map((k) => cut(k.symbol ?? k.label, CLIP.gone)).join(", ")}`];
+    const bench = c.benchmark;
+    const benchShort = bench.symbol !== null && bench.words === null && bench.short && bench.source !== null
+      ? [`${bench.symbol}'s bars start ${bench.firstBar} (${cut(bench.source, CLIP.words)}): events before it have nothing to compare with`]
+      : [];
     const explained = flagged.some((l) => / · (quiet|elsewhere)( · |$)/.test(l));
     return [
-      first, cut(view.title, CLIP.title), measurementLine(view, clipped), ...anchors, columns, ...groups, ...lines,
+      first, cut(view.title, CLIP.title), measurementLine(view, clipped), ...anchors, ...benchShort, columns, ...groups, ...lines,
       ...reasonLines, ...goneLine, ...(explained ? [FLAGS] : []), ...(p.base === "price" ? [PRICE_SENTENCE] : []),
       deals.length > 0 ? DEAL_SENTENCES : EVENT_SENTENCES,
     ].join("\n");
@@ -176,7 +181,7 @@ export function dealsDigest(view) {
     text = compose();
     if (over()) { kept--; text = before; break; }
   }
-  if (over()) throw refuse.digestOverBound();
+  if (over()) throw refuse.digestOverBound(DIGEST_DEALS_MAX);
   return text;
 }
 

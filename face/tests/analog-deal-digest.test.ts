@@ -5,6 +5,7 @@ import { DEAL_SENTENCES, dealsDigest, viewDigest } from "../plugins/analog/lib/d
 import { DIGEST_DEALS_MAX } from "../plugins/analog/lib/format.mjs";
 import { scanEvents } from "../plugins/analog/lib/event-scan.mjs";
 import { createBarsKeep } from "../plugins/analog/lib/bars.mjs";
+import { AnalogError } from "../plugins/analog/lib/errors.mjs";
 import { EVENT, EVENT_MARKET, dateAt, fakeMarket } from "./analog-fixtures.ts";
 
 const A = "https://example.com/a";
@@ -55,4 +56,23 @@ test("at the limits it fits 4,096 bytes and still names all twenty deals by numb
   const lines = text.split("\n");
   for (let n = 1; n <= 20; n++) assert.ok(lines.some((l) => l.startsWith(`${n} `)), `deal ${n} is named`);
   assert.ok(text.endsWith(DEAL_SENTENCES));
+});
+
+test("a benchmark read short is said after the anchors' lines, as the event digest says it", async () => {
+  const view = await scanEvents({
+    title: "t", events: [ev({ deal: "A–B 2020", label: "A" }), ev({ symbol: "TGT", deal: "A–B 2020", label: "B", date: dateAt(120) })],
+    query: { symbol: "EVT", anchors: [{ label: "x", date: "2020-04-10", timing: "pre" }] },
+    keep: createBarsKeep({ ask: fakeMarket({ EVT: { bars: EVENT }, TGT: { bars: EVENT }, SPY: { bars: EVENT_MARKET.slice(30), source: "Cboe · SPY" } }).ask }),
+  });
+  const lines = dealsDigest({ ...view, id: "an-20261204-0a1b2c3d" }).split("\n");
+  const at = lines.indexOf(`SPY's bars start ${dateAt(30)} (Cboe · SPY): events before it have nothing to compare with`);
+  assert.ok(at > 0 && lines[at - 1].startsWith("EVT x 2020-04-10 pre") && lines[at + 1].startsWith("group  n  "), lines.join("\n"));
+});
+
+test("a deals view no cut can fit is refused, naming its own bound", async () => {
+  // forty deals of one row each: forty number lines of a clipped text never leave, and do not fit 4,096 bytes
+  const events = Array.from({ length: 40 }, (_, i) => ev({ deal: `${"并".repeat(46)}${String(i).padStart(2, "0")}`, date: dateAt(60 + i) }));
+  const view = await scan(events);
+  assert.throws(() => dealsDigest(view), (e: unknown) => e instanceof AnalogError && e.code === "INTERNAL" &&
+    e.message === "INTERNAL the answer does not fit the 4,096 bytes a digest may hold; shorten the title, the labels or the group names and call again");
 });
