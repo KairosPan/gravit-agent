@@ -88,6 +88,26 @@ describe("creationsOf", () => {
     rows[HEAD.length + 1] = a;
     expect(creationsOf(rows)).toBeNull();
   });
+  it("a split is no creation: every window holding the day is withheld and named, a window without it keeps its figure", () => {
+    // 2-for-1 on 2026-12-01 (the third day down): the shares double and the NAV halves, which (shares × NAV) would read as 50% of the fund
+    // flowing in. 1d does not hold that day; 5d does; 20d is not reached by seven days and is not the split's to name
+    const two = creationsOf(sheetOf([[10, 210], [10, 205], [10, 200], [20, 100], [20, 98], [20, 96], [20, 94]]));
+    expect(two).toMatchObject({ asOf: "2026-12-03", d1: 50, d5: null, d20: null, split: { on: "2026-12-01", windows: ["5d"] } });
+    // on the latest day, with 21 days: every window holds it
+    const shares = Array.from({ length: 21 }, (_, i) => 300 - 10 * i);
+    const latest = sheetOf([[5, 600], ...shares.slice(1).map((s): [number, number] => [10, s])]);
+    expect(creationsOf(latest)).toMatchObject({ d1: null, d5: null, d20: null, split: { on: "2026-12-03", windows: ["1d", "5d", "20d"] } });
+    // a reverse split: the shares halve, the NAV doubles
+    expect(creationsOf(sheetOf([[10, 50], [10, 50], [5, 100], [5, 100], [5, 100], [5, 100], [5, 100]]))).toMatchObject({ d1: 0, d5: null, split: { on: "2026-12-02", windows: ["5d"] } });
+  });
+  it("a large creation is no split: the shares up by half with the NAV where it was, or the NAV not moving about as far the other way", () => {
+    expect(creationsOf(sheetOf(at10([160, 100, 100])))).toEqual({ asOf: "2026-12-03", nav: 10, assets: 1600, d1: 600, d5: null, d20: null });
+    // shares × 2 and NAV × 0.8: the product 1.6 is outside 0.9 to 1.1
+    expect(creationsOf(sheetOf([[8, 200], [10, 100]]))).toEqual({ asOf: "2026-12-03", nav: 8, assets: 1600, d1: 800, d5: null, d20: null });
+    // the product at the edges of 0.9 to 1.1: a split at 2 × 0.45 and 2 × 0.55, a creation at 2 × 0.44 and 2 × 0.56
+    for (const nav of [4.5, 5.5]) expect(creationsOf(sheetOf([[nav, 200], [10, 100]]))).toMatchObject({ d1: null, split: { on: "2026-12-03", windows: ["1d"] } });
+    for (const nav of [4.4, 5.6]) expect(creationsOf(sheetOf([[nav, 200], [10, 100]]))?.d1).toBeCloseTo(100 * nav, 6);
+  });
   it("State Street's XLC file: asOf 2026-12-03, the day's NAV and total net assets, and the three windows", () => {
     // d1, d5 and d20 worked out from the sheet's XML apart from this reader: (2.0495E8 - 2.05E8) * 108.63869 for the day, and so on
     expect(creationsOf(xlsxRows(XLC)!)).toEqual({
@@ -175,6 +195,28 @@ describe("usCreations().funds()", () => {
     const r = await usCreations({ http: n.http, paceMs: 0 }).funds();
     expect(r.missing).toEqual(["XLV", "XLY"]);
     expect(r.got.size).toBe(9);
+  });
+  it("three files in a row that are not such files stop the read: the funds not asked are missing", async () => {
+    const page = new TextEncoder().encode("<!DOCTYPE html><html><body>Page not found</body></html>");
+    // every file answering 404, a 5xx or a page: three asked, the eleven missing
+    for (const answer of [(): CnReply => ({ status: 404, bytes: new Uint8Array() }), (): CnReply => ({ status: 503, bytes: new Uint8Array() }), (): CnReply => ({ status: 200, bytes: page })]) {
+      const n = net(answer);
+      const r = await usCreations({ http: n.http, paceMs: 0 }).funds();
+      expect(n.sent).toEqual(TICKERS.slice(0, 3).map(urlOf));
+      expect(r.got.size).toBe(0);
+      expect(r.missing).toEqual(TICKERS);
+    }
+    // a file read after the first: the three after it stop the read there
+    const stop = net((url) => ([urlOf("XLF"), urlOf("XLE"), urlOf("XLV")].includes(url) ? { status: 404, bytes: new Uint8Array() } : { status: 200, bytes: XLC }));
+    const stopped = await usCreations({ http: stop.http, paceMs: 0 }).funds();
+    expect(stop.sent).toEqual(TICKERS.slice(0, 4).map(urlOf));
+    expect([...stopped.got.keys()]).toEqual(["XLK"]);
+    expect(stopped.missing).toEqual(TICKERS.slice(1));
+    // two in a row, then a file: the count starts again and every file is asked
+    const n = net((url) => ([urlOf("XLF"), urlOf("XLE"), urlOf("XLY"), urlOf("XLP")].includes(url) ? { status: 404, bytes: new Uint8Array() } : { status: 200, bytes: XLC }));
+    const r = await usCreations({ http: n.http, paceMs: 0 }).funds();
+    expect(n.sent).toHaveLength(11);
+    expect(r.missing).toEqual(["XLF", "XLE", "XLY", "XLP"]);
   });
   it("a timeout is asked once more", async () => {
     const n = net((url, k) => {

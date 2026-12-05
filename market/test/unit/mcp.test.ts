@@ -189,6 +189,10 @@ describe("market:mcp", () => {
     expect(d).not.toContain("Eastmoney's figure");
     // the two tables that are not rankings keep their own order, so the rows are not always sorted
     expect(d).toContain("Korea's and Hong Kong's `market` tables keep their own order");
+    // what each share and the chains' amount are of: the share of turnover is one session's whatever the window, the share of assets the
+    // window's, the amount what is in circulation
+    expect(d).toContain("`ofTurnover` is one session's whatever `window`, `ofAssets` the asked window's");
+    expect(d).toContain("in circulation by chain (`amount`)");
     // the brief's points, in its order: each region's measure, then the rules, then where the full table is
     const points = ["State Street", "level-one industry", "southbound", "TWSE", "KOSPI", "stablecoins", "`method`", "call it an estimate", "never compared", "`read.missing`", "never a forecast", "three columns", "Markets › Flows"];
     const at = points.map((p) => d.indexOf(p));

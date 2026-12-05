@@ -11,7 +11,9 @@ type Asset = { symbol: string; pegType: string; chainCirculating: Record<string,
 type Reply = { peggedAssets: Asset[] };
 const BODY = readFileSync(new URL("../fixtures/flows/crypto-stablecoins.json", import.meta.url), "utf8");
 const LLAMA = JSON.parse(BODY) as Reply;
-const PARTIAL = "A window's change counts only the stablecoins that have a figure at its start.";
+/** the note on the chains (and the total) whose given windows count only part of their supply, named in the table's order */
+const partial = (...names: string[]): string =>
+  `A window's change counts only the stablecoins that have a figure at its start, for ${names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}`;
 
 const text = (s: string, status = 200): CnReply => ({ status, bytes: new TextEncoder().encode(s) });
 const part = (v: FlowPart | Refusal): FlowPart => { if (isRefusal(v)) throw new Error(`refused: ${v.message}`); return v; };
@@ -123,10 +125,11 @@ describe("cryptoFlows().chains()", () => {
     ]);
     // the total leaves out 25 of 10,100 a month back: its 30d is the change of the rest
     expect(p.total).toEqual({ name: "All dollar stablecoins", amount: 10_100, flows: { supply: { "1d": 1_010, "7d": 2_030, "30d": 3_025 } } });
-    expect(p.notes).toEqual(["Alpha's 30d change is not given: 25% of its supply has no figure a month before", PARTIAL]);
+    // Alpha's only window that left something out is not given, so the note names the total alone
+    expect(p.notes).toEqual(["Alpha's 30d change is not given: 25% of its supply has no figure a month before", partial("All dollar stablecoins")]);
   });
 
-  it("an asset holding 2% of a chain's supply has no figure: the window is the others' change, and the general note is said once", async () => {
+  it("an asset holding 2% of a chain's supply has no figure: the window is the others' change, and one note names the chains and the total it applies to", async () => {
     const p = part(await read({ peggedAssets: [
       asset("AAA", { Alpha: [98, 90, 80, 70], Beta: [49, 50, 40, 30] }),
       asset("BBB", { Alpha: [2, 1, undefined, undefined], Beta: [1, 1, 1, undefined] }),
@@ -136,7 +139,7 @@ describe("cryptoFlows().chains()", () => {
       { id: "beta", name: "Beta", amount: 50, flows: { supply: { "1d": -1, "7d": 9, "30d": 19 } } },
     ]);
     expect(p.total).toEqual({ name: "All dollar stablecoins", amount: 150, flows: { supply: { "1d": 8, "7d": 27, "30d": 47 } } });
-    expect(p.notes).toEqual([PARTIAL]);
+    expect(p.notes).toEqual([partial("Alpha", "Beta", "All dollar stablecoins")]);
   });
 
   it("chains where every asset has every figure have no note", async () => {
@@ -150,7 +153,7 @@ describe("cryptoFlows().chains()", () => {
     const at = part(await read({ peggedAssets: [asset("AAA", { Alpha: [95, 95, 95, 90] }), asset("BBB", { Alpha: [5, 5, 5, undefined] })] }));
     expect(supply(at.rows[0]!)["30d"]).toBe(5);
     expect(supply(at.total!)["30d"]).toBe(5);
-    expect(at.notes).toEqual([PARTIAL]);
+    expect(at.notes).toEqual([partial("Alpha", "All dollar stablecoins")]);
     const over = part(await read({ peggedAssets: [asset("AAA", { Alpha: [94.99, 94.99, 94.99, 90] }), asset("BBB", { Alpha: [5.01, 5.01, 5.01, undefined] })] }));
     expect(supply(over.rows[0]!)["30d"]).toBeNull();
     expect(supply(over.total!)["30d"]).toBeNull();
@@ -184,7 +187,11 @@ describe("cryptoFlows().chains()", () => {
     const all = tallyOf(LLAMA, () => true);
     expect(WINDOWS.every((w) => all.leftOut[w] / all.amount <= 0.05)).toBe(true);
     expect(drawn.some((d) => d.share > 0 && d.share <= 0.05)).toBe(true);
-    expect(p.notes).toEqual([`Tempo's 30d change is not given: ${Math.round(over[0]!.share * 100)}% of its supply has no figure a month before`, PARTIAL]);
+    // the note on what was left out names each drawn chain with a window given short of part of its supply, then the total
+    const short = largestOf(LLAMA).filter((chain) => drawn.some((d) => d.chain === chain && d.share > 0 && d.share <= 0.05));
+    expect(short.length).toBeGreaterThan(0);
+    expect(WINDOWS.some((w) => all.leftOut[w] > 0)).toBe(true);
+    expect(p.notes).toEqual([`Tempo's 30d change is not given: ${Math.round(over[0]!.share * 100)}% of its supply has no figure a month before`, partial(...short, "All dollar stablecoins")]);
     expect(supply(rowNamed(p, "Tempo"))["30d"]).toBeNull();
     for (const d of drawn.filter((x) => x.share <= 0.05)) expect(supply(rowNamed(p, d.chain))[d.w], `${d.chain} ${d.w}`).toBeCloseTo(d.change!, 2);
   });

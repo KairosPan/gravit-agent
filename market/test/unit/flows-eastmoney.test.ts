@@ -127,22 +127,31 @@ describe("cnStocks()", () => {
     { f2: "-", f3: "-", f6: "-", f12: "000001", f14: "平安银行", f62: "-", f164: "-", f174: "-", f184: "-", f124: 1796369000 },
   ];
 
-  it("5d, out, 10 rows: asks the A-share list by f164, ascending, ten rows", async () => {
+  it("5d, out: asks the A-share list by f164, ascending, a hundred rows whatever the table's limit (the source cuts it)", async () => {
     const { asked, em } = fake({ flows: clist(SHARES) });
-    part(await em.cnStocks({ window: "5d", sort: "out", limit: 10 }));
-    expect(asked).toEqual([emFlowListUrl(CN_FS, { fid: "f164", asc: true, pz: 10 })]);
+    part(await em.cnStocks({ window: "5d", sort: "out" }));
+    expect(asked).toEqual([emFlowListUrl(CN_FS, { fid: "f164", asc: true, pz: 100 })]);
     expect(asked[0]).toContain(`&fs=${CN_FS}&`);
-    expect(asked[0]).toMatch(/[?&]pz=10&po=0&.*[?&]fid=f164&/);
+    expect(asked[0]).toMatch(/[?&]pz=100&po=0&.*[?&]fid=f164&/);
   });
-  it("1d asks by f62 and 10d by f174, the largest first for in", async () => {
+  it("1d asks by f62 and 10d by f174, the largest first for in, a hundred rows each", async () => {
     const { asked, em } = fake({ flows: clist(SHARES) });
-    await em.cnStocks({ window: "1d", sort: "in", limit: 30 });
-    await em.cnStocks({ window: "10d", sort: "in", limit: 30 });
-    expect(asked).toEqual([emFlowListUrl(CN_FS, { fid: "f62", asc: false, pz: 30 }), emFlowListUrl(CN_FS, { fid: "f174", asc: false, pz: 30 })]);
-    expect(asked[0]).toMatch(/[?&]po=1&.*[?&]fid=f62&/);
+    await em.cnStocks({ window: "1d", sort: "in" });
+    await em.cnStocks({ window: "10d", sort: "in" });
+    expect(asked).toEqual([emFlowListUrl(CN_FS, { fid: "f62", asc: false, pz: 100 }), emFlowListUrl(CN_FS, { fid: "f174", asc: false, pz: 100 })]);
+    expect(asked[0]).toMatch(/[?&]pz=100&po=1&.*[?&]fid=f62&/);
+  });
+  it("the asked window's figure blank on every row: a note says Eastmoney gave none for these shares; one row with it, no note", async () => {
+    const blank = SHARES.map((d) => ({ ...d, f174: "-" }));
+    expect(part(await fake({ flows: clist(blank) }).em.cnStocks({ window: "10d", sort: "out" })).notes).toEqual(["Eastmoney gave no 10d figure for any of these shares"]);
+    expect(part(await fake({ flows: clist(SHARES) }).em.cnStocks({ window: "10d", sort: "out" })).notes ?? []).toEqual([]);
+    // the note is the asked window's: the same rows asked at 1d have their figure
+    expect(part(await fake({ flows: clist(blank) }).em.cnStocks({ window: "1d", sort: "in" })).notes ?? []).toEqual([]);
+    const hk = diffOf("em-hk-flow.json").map((d) => ({ ...d, f62: "-" }));
+    expect(part(await fake({ flows: clist(hk) }).em.hkStocks({ window: "1d", sort: "in" })).notes).toEqual(["Eastmoney gave no 1d figure for any of these shares"]);
   });
   it("each row opens the China page by its six digits and carries the estimate by window; a dash is null", async () => {
-    const p = part(await fake({ flows: clist(SHARES) }).em.cnStocks({ window: "1d", sort: "in", limit: 30 }));
+    const p = part(await fake({ flows: clist(SHARES) }).em.cnStocks({ window: "1d", sort: "in" }));
     expect(p.rows[0]).toEqual({
       id: "600519", name: "贵州茅台", changePct: -1.2, turnover: 5200000000,
       flows: { estimate: { "1d": -312000000, "5d": -800000000, "10d": null, ofTurnover: -6 } },
@@ -153,26 +162,26 @@ describe("cnStocks()", () => {
     expect(p.rows[2]).toMatchObject({ changePct: null, turnover: null, flows: { estimate: { "1d": null, "5d": null, "10d": null, ofTurnover: null } } });
   });
   it("a share list has no count to be read of and nothing missing; asOf is Shanghai's date", async () => {
-    const p = part(await fake({ flows: clist(SHARES) }).em.cnStocks({ window: "1d", sort: "in", limit: 30 }));
+    const p = part(await fake({ flows: clist(SHARES) }).em.cnStocks({ window: "1d", sort: "in" }));
     expect(p.of).toBeNull();
     expect(p.missing).toEqual([]);
     expect(p.asOf).toBe("2026-12-04");
   });
   it("an empty list is refused in the market's words", async () => {
-    const r = await fake({ flows: [] }).em.cnStocks({ window: "1d", sort: "in", limit: 30 });
+    const r = await fake({ flows: [] }).em.cnStocks({ window: "1d", sort: "in" });
     expect(isRefusal(r)).toBe(true);
     expect(JSON.stringify(r)).toContain("Eastmoney is not answering");
   });
   it("a client refusal passes through unchanged", async () => {
-    expect(await fake({ flows: refused }).em.cnStocks({ window: "1d", sort: "in", limit: 30 })).toBe(refused);
+    expect(await fake({ flows: refused }).em.cnStocks({ window: "1d", sort: "in" })).toBe(refused);
   });
 });
 
 describe("hkStocks()", () => {
   it("the main board by today's estimate: the fixture's 20 rows, each opening the Hong Kong page, the 1d window alone", async () => {
     const { asked, em } = fake({ flows: parseEmFlows(fx("em-hk-flow.json"))! });
-    const p = part(await em.hkStocks({ window: "1d", sort: "in", limit: 20 }));
-    expect(asked).toEqual([emFlowListUrl("m:128+t:3", { fid: "f62", asc: false, pz: 20 })]);
+    const p = part(await em.hkStocks({ window: "1d", sort: "in" }));
+    expect(asked).toEqual([emFlowListUrl("m:128+t:3", { fid: "f62", asc: false, pz: 100 })]);
     expect(p.rows).toHaveLength(20);
     expect(p.rows[0]).toEqual({
       id: "02318", name: "中国平安", changePct: -1.63, turnover: 1573287312,
@@ -187,25 +196,25 @@ describe("hkStocks()", () => {
     expect(p.of).toBeNull();
     expect(p.missing).toEqual([]);
   });
-  it("out asks the smallest first", async () => {
+  it("out asks the smallest first, a hundred rows", async () => {
     const { asked, em } = fake({ flows: parseEmFlows(fx("em-hk-flow.json"))! });
-    await em.hkStocks({ window: "1d", sort: "out", limit: 30 });
-    expect(asked).toEqual([emFlowListUrl("m:128+t:3", { fid: "f62", asc: true, pz: 30 })]);
+    await em.hkStocks({ window: "1d", sort: "out" });
+    expect(asked).toEqual([emFlowListUrl("m:128+t:3", { fid: "f62", asc: true, pz: 100 })]);
   });
   it("asOf is told in Hong Kong's zone", async () => {
     // 2026-12-04 17:00 UTC is 2026-12-05 01:00 in Hong Kong
     const diff = diffOf("em-hk-flow.json").map((d, i) => (i === 3 ? { ...d, f124: stamp("2026-12-04T17:00:00Z") } : d));
-    const p = part(await fake({ flows: clist(diff) }).em.hkStocks({ window: "1d", sort: "in", limit: 20 }));
+    const p = part(await fake({ flows: clist(diff) }).em.hkStocks({ window: "1d", sort: "in" }));
     expect(p.asOf).toBe("2026-12-05");
   });
   it("a window the table does not carry is refused, and nothing is asked", async () => {
     const { asked, em } = fake({ flows: parseEmFlows(fx("em-hk-flow.json"))! });
-    const r = await em.hkStocks({ window: "5d", sort: "in", limit: 20 });
+    const r = await em.hkStocks({ window: "5d", sort: "in" });
     expect(isRefusal(r) && r.code).toBe("E_MARKET_BAD_REQUEST");
     expect(asked).toEqual([]);
   });
   it("a client refusal passes through unchanged", async () => {
-    expect(await fake({ flows: refused }).em.hkStocks({ window: "1d", sort: "in", limit: 20 })).toBe(refused);
+    expect(await fake({ flows: refused }).em.hkStocks({ window: "1d", sort: "in" })).toBe(refused);
   });
 });
 

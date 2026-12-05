@@ -1,6 +1,7 @@
 /** Eastmoney's flow tables for the flows read (flows.ts), each one ask through the one `eastmoney()` client and its hosts: China A's 31
  * level-one industries (one ulist naming their boards) and its shares, Hong Kong's main-board shares (one clist each, sorted by the window's
- * field), the US sector funds' estimate (one ulist) and Stock Connect's two southbound legs (one report of the data centre). The figure of the
+ * field, always STOCK_ROWS rows: the flows source sorts them again, a row without the figure last, and cuts the table to the ask's limit),
+ * the US sector funds' estimate (one ulist) and Stock Connect's two southbound legs (one report of the data centre). The figure of the
  * first four is Eastmoney's main net inflow, an estimate from order sizes; southbound is the legs' net buying as the data centre gives it from
  * the exchanges. A table answers a `FlowPart`, its rows in the source's order (the flows source sorts them), its `asOf` the date of the
  * quotes' own time in the market's zone, never the day of the read; the funds' estimate answers a map by ticker with its own `asOf` (New
@@ -38,6 +39,9 @@ const HK_ZONE = "Asia/Hong_Kong";
 const US_ZONE = "America/New_York";
 /** the field a stock list is sorted by for each window */
 const FIELD: Partial<Record<FlowWindow, "f62" | "f164" | "f174">> = { "1d": "f62", "5d": "f164", "10d": "f174" };
+/** the rows a stock list asks, whatever the table's limit (at most 100): one ask a window and sort, kept for every limit; where Eastmoney's
+ * ascending sort puts a share it left blank is not known, so the rows are sorted again before they are cut */
+export const STOCK_ROWS = 100;
 
 /** the data centre's Stock Connect report (`RPT_MUTUAL_QUOTA`), as AKShare's `stock_hsgt_fund_flow_summary_em` asks it */
 const SOUTHBOUND_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_MUTUAL_QUOTA"
@@ -89,16 +93,16 @@ const finite = (v: unknown): number | null => (typeof v === "number" && Number.i
 
 export function eastmoneyFlows(deps: { eastmoney: EastmoneyFlowsClient }): {
   cnSectors(): Promise<FlowPart | Refusal>;
-  cnStocks(o: { window: FlowWindow; sort: "in" | "out"; limit: number }): Promise<FlowPart | Refusal>;
-  hkStocks(o: { window: FlowWindow; sort: "in" | "out"; limit: number }): Promise<FlowPart | Refusal>;
+  cnStocks(o: { window: FlowWindow; sort: "in" | "out" }): Promise<FlowPart | Refusal>;
+  hkStocks(o: { window: FlowWindow; sort: "in" | "out" }): Promise<FlowPart | Refusal>;
   usEstimates(tickers: readonly string[]): Promise<{ estimates: Map<string, UsEstimate>; asOf: string } | Refusal>;
   southbound(): Promise<FlowPart | Refusal>;
 } {
   const em = deps.eastmoney;
 
-  /** a share list sorted by the window's field, the largest first for `in` and the smallest for `out`, `limit` rows; each row opens its
-   * market's page. A top-`limit` list has no count to be read of: `of` is null. */
-  async function stocks(table: "cn/stock" | "hk/stock", o: { window: FlowWindow; sort: "in" | "out"; limit: number }): Promise<FlowPart | Refusal> {
+  /** a share list sorted by the window's field, the largest first for `in` and the smallest for `out`, STOCK_ROWS rows; each row opens its
+   * market's page. A top list has no count to be read of: `of` is null. When no row has the window's figure, a note says so. */
+  async function stocks(table: "cn/stock" | "hk/stock", o: { window: FlowWindow; sort: "in" | "out" }): Promise<FlowPart | Refusal> {
     const m = table === "cn/stock"
       ? { fs: CN_FS, zone: CN_ZONE, venue: CHINA_ID, code: /^\d{6}$/ }
       : { fs: HK_FS, zone: HK_ZONE, venue: HK_ID, code: /^\d{5}$/ };
@@ -108,7 +112,7 @@ export function eastmoneyFlows(deps: { eastmoney: EastmoneyFlowsClient }): {
       const name = table.replace("/", " ");
       return no("E_MARKET_BAD_REQUEST", { message: windows.length === 1 ? `the ${name} table's one window is ${windows[0]}` : `the ${name} table's windows are ${windows.join(", ")}` });
     }
-    const got = await em.flows(emFlowListUrl(m.fs, { fid, asc: o.sort === "out", pz: o.limit }));
+    const got = await em.flows(emFlowListUrl(m.fs, { fid, asc: o.sort === "out", pz: STOCK_ROWS }));
     if (isRefusal(got)) return got;
     const asOf = asOfIn(m.zone, got);
     if (asOf === null) return emUnavailable();
@@ -116,7 +120,8 @@ export function eastmoneyFlows(deps: { eastmoney: EastmoneyFlowsClient }): {
       id: r.code, name: r.name, changePct: r.changePct, turnover: r.turnover, flows: { estimate: estimate(r, windows) },
       ...(m.code.test(r.code) ? { opens: { venue: m.venue, symbol: r.code } } : {}),
     }));
-    return { rows, asOf, of: null, missing: [] };
+    const given = rows.some((r) => typeof r.flows.estimate?.[o.window] === "number");
+    return { rows, asOf, of: null, missing: [], ...(given ? {} : { notes: [`Eastmoney gave no ${o.window} figure for any of these shares`] }) };
   }
 
   return {

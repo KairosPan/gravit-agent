@@ -7,10 +7,11 @@
  * for the day table's own date and must answer for it: after a close the day table may turn to the new day before T86 for it is out, and the
  * read then refuses, naming the date, rather than pair one day's shares with another day's closes. A row of T86 that is not a listed company
  * with an industry (ETFs and the like), has no close or lacks a figure is left out and counted in a note. Each table is one ask, bounded at
- * 8 s and 2 MB and asked once more after a timeout: T86 first, the company list only once T86 has answered for the day. The two are kept in
- * memory and shared by the sector and stock tables, and by asks made at once: T86 until the day table's date changes, the company list at
- * most TW_COMPANIES_KEEP_MS; a day whose T86 is not out yet is refused again without asking for TW_NOT_OUT_KEEP_MS; a failure is never
- * kept. A refusal is in the market's words, never a source's text, a URL or a thrown message. */
+ * 8 s and 2 MB: T86 first, asked once (www.twse.com.tw, which the Taiwan source also asks once), then the company list, asked once more
+ * after a timeout, only once T86 has answered for the day. The two are kept in memory and shared by the sector and stock tables, and by
+ * asks made at once: T86 until the day table's date changes, the company list at most TW_COMPANIES_KEEP_MS; a day whose T86 is not out yet
+ * is refused again without asking for TW_NOT_OUT_KEEP_MS; a failure is not kept here (the flows source keeps a refusal a minute). A
+ * refusal is in the market's words, never a source's text, a URL or a thrown message. */
 import { isRefusal, type Refusal } from "../core/errors.ts";
 import { no } from "../refuse.ts";
 import type { CnHttp } from "./cn-http.ts";
@@ -28,9 +29,11 @@ export const TW_INDUSTRIES: Record<string, string> = {
   "34": "電子商務", "35": "綠能環保", "36": "數位雲端", "37": "運動休閒", "38": "居家生活", "91": "存託憑證",
 };
 
+/** T86's host, asked once a read (no second ask after a timeout), as the Taiwan source asks it */
+const T86_HOST = "www.twse.com.tw";
 /** T86 for one day (`YYYY-MM-DD`): every security but the warrants (`ALLBUT0999`) */
 export const twT86Url = (date: string): string =>
-  `https://www.twse.com.tw/rwd/zh/fund/T86?date=${date.replaceAll("-", "")}&selectType=ALLBUT0999&response=json`;
+  `https://${T86_HOST}/rwd/zh/fund/T86?date=${date.replaceAll("-", "")}&selectType=ALLBUT0999&response=json`;
 /** the listed companies, each with its short name and industry code (1.3 MB on 2026-12-05) */
 export const TW_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L";
 export const TW_FLOWS_TIMEOUT_MS = 8_000;
@@ -149,10 +152,12 @@ export function twFlows(deps: { http: CnHttp; day: () => Promise<DayTable | null
   const http = politeHosts(deps.http, TWSE_HOSTS, deps.clock ? { clock: deps.clock } : {});
   const now = deps.clock ?? Date.now;
 
-  /** one table's body; null when it does not answer 200 */
+  /** one table's body; null when it does not answer 200. One ask, and one more after a timeout or a network error, but of
+   * www.twse.com.tw (T86), which is asked once */
   async function body(url: string): Promise<string | null> {
     try {
-      const reply = await retryOnce(() => http(url, { timeoutMs: TW_FLOWS_TIMEOUT_MS, maxBytes: BODY_LIMIT }));
+      const ask = () => http(url, { timeoutMs: TW_FLOWS_TIMEOUT_MS, maxBytes: BODY_LIMIT });
+      const reply = await (new URL(url).hostname === T86_HOST ? ask() : retryOnce(ask));
       return reply.status === 200 ? new TextDecoder("utf-8").decode(reply.bytes) : null;
     } catch { return null; }
   }

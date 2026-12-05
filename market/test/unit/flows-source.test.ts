@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { isRefusal, type Refusal } from "../../src/core/errors.ts";
 import { emUnavailable } from "../../src/live/eastmoney.ts";
 import type { UsEstimate } from "../../src/live/flows-eastmoney.ts";
-import { flowsSource, SSGA_KEEP_MS, SSGA_PARTIAL_KEEP_MS } from "../../src/live/flows-source.ts";
+import { flowsSource, NAME_MOST, REFUSAL_KEEP_MS, SSGA_KEEP_MS, SSGA_NONE_KEEP_MS, SSGA_PARTIAL_KEEP_MS } from "../../src/live/flows-source.ts";
 import { US_SECTOR_FUNDS, type FundCreations } from "../../src/live/flows-us.ts";
 import { FLOW_METHOD, type FlowAsk, type FlowPart, type FlowRow, type FlowTable } from "../../src/live/flows.ts";
 import { no } from "../../src/refuse.ts";
@@ -64,7 +64,7 @@ const KR: FlowPart = {
   ],
 };
 const CHAINS: FlowPart = {
-  asOf: "2026-12-05", of: 3, missing: [], notes: ["A window's change counts only the stablecoins that have a figure at its start."],
+  asOf: "2026-12-05", of: 3, missing: [], notes: ["A window's change counts only the stablecoins that have a figure at its start, for Tron"],
   total: { name: "All dollar stablecoins", amount: 3e11, flows: { supply: { "1d": 1e8, "7d": 2e9, "30d": 5e9 } } },
   rows: [
     { id: "ethereum", name: "Ethereum", amount: 1.6e11, flows: { supply: { "1d": 5e7, "7d": -1e9, "30d": 3e9 } } },
@@ -88,8 +88,8 @@ function fake(o: Answers = {}, start = FRI_CN, waitMs = 1_000) {
   const deps: Deps = {
     eastmoney: {
       cnSectors: as("cnSectors", o.cnSectors ?? (async () => CN_SECTORS)),
-      cnStocks: (a) => as(`cnStocks ${a.window} ${a.sort} ${a.limit}`, o.cnStocks ?? (async () => STOCKS))(),
-      hkStocks: (a) => as(`hkStocks ${a.window} ${a.sort} ${a.limit}`, o.hkStocks ?? (async () => STOCKS))(),
+      cnStocks: (a) => as(`cnStocks ${a.window} ${a.sort}`, o.cnStocks ?? (async () => STOCKS))(),
+      hkStocks: (a) => as(`hkStocks ${a.window} ${a.sort}`, o.hkStocks ?? (async () => STOCKS))(),
       usEstimates: (tickers) => as(`usEstimates ${tickers.join(",")}`, o.usEstimates ?? (async () => ESTIMATES))(),
       southbound: as("southbound", o.southbound ?? (async () => SOUTHBOUND)),
     },
@@ -181,12 +181,64 @@ describe("flowsSource: the US sector table", () => {
     expect(t.notes).toEqual(["State Street's file for Real estate is as of 2026-12-02"]);
   });
 
-  it("no fund read at all: refused in State Street's words, and nothing is kept", async () => {
+  it("no fund read at all: refused in State Street's words, and that read kept 15 minutes, so the files are not asked on every beat", async () => {
+    expect(SSGA_NONE_KEEP_MS).toBe(15 * MIN);
     const f = fake({ funds: async () => fundsOf(US_SECTOR_FUNDS.map((x) => x.ticker)) });
     const r = refused(await f.source.table(ask({ region: "us", unit: "sector" })));
     expect(r).toMatchObject({ code: "E_VENUE_UNREACHABLE", venue: "State Street", message: "State Street is not answering: US sector flows cannot be read now" });
+    f.clock.now += 15 * MIN - 1_000;
+    expect(refused(await f.source.table(ask({ region: "us", unit: "sector", window: "20d", sort: "out" })))).toEqual(r);
+    expect(f.count("funds")).toBe(1);
+    f.clock.now += 1_000;
     await f.source.table(ask({ region: "us", unit: "sector" }));
     expect(f.count("funds")).toBe(2);
+    // a read that throws is no fund read, and kept the same
+    const t = fake({ funds: async () => { throw new Error("socket hang up"); } });
+    expect(refused(await t.source.table(ask({ region: "us", unit: "sector" })))).toEqual(r);
+    t.clock.now += 15 * MIN - 1_000;
+    await t.source.table(ask({ region: "us", unit: "sector" }));
+    expect(t.count("funds")).toBe(1);
+  });
+
+  it("files whose latest dates differ are kept the hour a read that missed a fund is, not 6 h", async () => {
+    const older = new Map(FUNDS);
+    older.set("XLRE", { ...older.get("XLRE")!, asOf: "2026-12-02" });
+    const f = fake({ funds: async () => ({ got: older, missing: [] }) });
+    await f.source.table(ask({ region: "us", unit: "sector" }));
+    f.clock.now += SSGA_PARTIAL_KEEP_MS - 1_000;
+    await f.source.table(ask({ region: "us", unit: "sector" }));
+    expect(f.count("funds")).toBe(1);
+    f.clock.now += 1_000;
+    await f.source.table(ask({ region: "us", unit: "sector" }));
+    expect(f.count("funds")).toBe(2);
+  });
+
+  it("the estimate refused is kept a minute: the table answers its creations, and Eastmoney is not asked again inside it", async () => {
+    const f = fake({ usEstimates: async () => emUnavailable() }, Date.parse("2026-12-04T15:00:00Z"));
+    await f.source.table(ask({ region: "us", unit: "sector" }));
+    f.clock.now += REFUSAL_KEEP_MS - 1_000;
+    const t = table(await f.source.table(ask({ region: "us", unit: "sector", window: "5d" })));
+    expect([t.measures.map((m) => m.id), t.notes]).toEqual([["creations"], ["Eastmoney's estimate was not read"]]);
+    expect(f.count("usEstimates")).toBe(1);
+    f.clock.now += 1_000;
+    await f.source.table(ask({ region: "us", unit: "sector" }));
+    expect(f.count("usEstimates")).toBe(2);
+  });
+
+  it("a fund whose shares were split: the windows withheld for it null, and one note naming the fund, the day and the windows", async () => {
+    const split = new Map(FUNDS);
+    split.set("XLK", { ...split.get("XLK")!, d5: null, d20: null, split: { on: "2026-12-01", windows: ["5d", "20d"] } });
+    split.set("XLE", { ...split.get("XLE")!, d1: null, d5: null, d20: null, split: { on: "2026-12-03", windows: ["1d", "5d", "20d"] } });
+    split.set("XLU", { ...split.get("XLU")!, d20: null, split: { on: "2026-11-10", windows: ["20d"] } });
+    const t = table(await fake({ funds: async () => ({ got: split, missing: [] }) }).source.table(ask({ region: "us", unit: "sector" })));
+    expect(t.notes).toEqual([
+      "XLK's shares were split on 2026-12-01: its 5d and 20d figures are not given",
+      "XLE's shares were split on 2026-12-03: its 1d, 5d and 20d figures are not given",
+      "XLU's shares were split on 2026-11-10: its 20d figure is not given",
+    ]);
+    expect(t.rows.find((r) => r.id === "XLK")!.flows.creations).toMatchObject({ "1d": FUNDS[0]![1].d1, "5d": null, "20d": null });
+    // a row without the window's figure sorts last
+    expect(t.rows.at(-1)!.id).toBe("XLE");
   });
 
   it("State Street's files are kept 6 h whatever the window or sort; a read that missed a fund an hour", async () => {
@@ -235,14 +287,52 @@ describe("flowsSource: the one-measure tables", () => {
     expect(ten.rows.map((r) => r.id)).toEqual(["BK0478", "BK0479", "BK1201", "BK0433"]);
   });
 
-  it("a stock table's part has no count: of is null, and the ask's window, sort and limit reach the module", async () => {
+  it("a stock table's part has no count: of is null, and the ask's window and sort reach the module (its limit is the source's to cut)", async () => {
     const f = fake();
     const t = table(await f.source.table(ask({ region: "cn", unit: "stock", window: "5d", sort: "out", limit: 10 })));
     expect(t.read).toEqual({ rows: 1, of: null });
-    expect(f.asked).toEqual(["cnStocks 5d out 10"]);
+    expect(f.asked).toEqual(["cnStocks 5d out"]);
     await f.source.table(ask({ region: "hk", unit: "stock", limit: 50 }));
-    expect(f.asked[1]).toBe("hkStocks 1d in 50");
+    expect(f.asked[1]).toBe("hkStocks 1d in");
     expect(table(await f.source.table(ask({ region: "hk", unit: "stock" }))).currency).toBe("HKD");
+  });
+
+  it("a stock table is its part's rows sorted at the window, a row without the figure last whatever Eastmoney's order, then cut to the limit", async () => {
+    // as Eastmoney might answer an ascending ask: the blank shares first
+    const share = (id: string, d1: number | null): FlowRow => ({ id, name: id, flows: { estimate: { "1d": d1, "5d": null, "10d": null } } });
+    const blankFirst: FlowPart = { asOf: "2026-12-04", of: null, missing: [], rows: [share("a", null), share("b", null), share("c", -5e7), share("d", -1e7), share("e", -9e7), share("f", 2e7)] };
+    const f = fake({ cnStocks: async () => blankFirst, hkStocks: async () => blankFirst });
+    const out = table(await f.source.table(ask({ region: "cn", unit: "stock", sort: "out", limit: 3 })));
+    expect(out.rows.map((r) => r.id)).toEqual(["e", "c", "d"]);
+    expect(out.read).toEqual({ rows: 3, of: null });
+    // every limit of one window and sort is cut from the one part, read once
+    const all = table(await f.source.table(ask({ region: "cn", unit: "stock", sort: "out", limit: 100 })));
+    expect(all.rows.map((r) => r.id)).toEqual(["e", "c", "d", "f", "a", "b"]);
+    expect(table(await f.source.table(ask({ region: "cn", unit: "stock", sort: "in", limit: 2 }))).rows.map((r) => r.id)).toEqual(["f", "d"]);
+    expect(f.asked).toEqual(["cnStocks 1d out", "cnStocks 1d in"]);
+    expect(table(await f.source.table(ask({ region: "hk", unit: "stock", limit: 1 }))).rows.map((r) => r.id)).toEqual(["f"]);
+    // the part's notes pass on
+    const noted = fake({ cnStocks: async () => ({ ...blankFirst, notes: ["Eastmoney gave no 10d figure for any of these shares"] }) });
+    expect(table(await noted.source.table(ask({ region: "cn", unit: "stock", window: "10d" }))).notes).toEqual(["Eastmoney gave no 10d figure for any of these shares"]);
+  });
+
+  it("a name from a source is cut to 80 characters: a row's name, its sub and its lead's, and a total's", async () => {
+    expect(NAME_MOST).toBe(80);
+    const long = (c: string): string => c.repeat(200);
+    const part: FlowPart = {
+      ...CN_SECTORS, total: { name: long("T"), flows: {} },
+      rows: [{ ...CN_SECTORS.rows[0]!, name: long("名"), sub: long("s"), lead: { id: "600519", name: long("L") } }, CN_SECTORS.rows[1]!],
+    };
+    const t = table(await fake({ cnSectors: async () => part }).source.table(ask({ region: "cn", unit: "sector", sort: "out" })));
+    const row = t.rows.find((r) => r.id === "BK0433")!;
+    expect([row.name, row.sub, row.lead]).toEqual([long("名").slice(0, 80), long("s").slice(0, 80), { id: "600519", name: long("L").slice(0, 80) }]);
+    expect(t.total!.name).toBe(long("T").slice(0, 80));
+    // a name inside the bound is the source's, and the part kept is not changed
+    expect(t.rows.find((r) => r.id === "BK1201")!.name).toBe("电子");
+    expect(part.rows[0]!.name).toHaveLength(200);
+    // counted in characters, not code units: a name of astral characters is cut whole
+    const astral = fake({ cnSectors: async () => ({ ...CN_SECTORS, rows: [{ ...CN_SECTORS.rows[0]!, name: "\u{1F600}".repeat(100) }] }) });
+    expect([...table(await astral.source.table(ask({ region: "cn", unit: "sector" }))).rows[0]!.name]).toHaveLength(80);
   });
 
   it("hk/market and kr/market keep the part's own order; they are not rankings", async () => {
@@ -308,7 +398,7 @@ describe("flowsSource: the one-measure tables", () => {
 });
 
 describe("flowsSource: the keeps", () => {
-  it("Eastmoney's table, in China A's session: the same ask twice reads once; past 60 s it reads again; a refusal is never kept", async () => {
+  it("Eastmoney's table, in China A's session: the same ask twice reads once; past 60 s it reads again", async () => {
     const f = fake();
     await f.source.table(ask({ region: "cn", unit: "sector" }));
     f.clock.now += 59_000;
@@ -317,10 +407,44 @@ describe("flowsSource: the keeps", () => {
     f.clock.now += 1_000;
     await f.source.table(ask({ region: "cn", unit: "sector" }));
     expect(f.count("cnSectors")).toBe(2);
-    const down = fake({ cnSectors: async () => emUnavailable() });
-    await down.source.table(ask({ region: "cn", unit: "sector" }));
-    await down.source.table(ask({ region: "cn", unit: "sector" }));
-    expect(down.count("cnSectors")).toBe(2);
+  });
+
+  it("a refusal is kept a minute, in a session and out of one: the same refusal answered unasked, then the source asked again", async () => {
+    expect(REFUSAL_KEEP_MS).toBe(MIN);
+    for (const start of [FRI_CN, SAT]) {
+      const down = fake({ cnSectors: async () => emUnavailable() }, start);
+      const first = refused(await down.source.table(ask({ region: "cn", unit: "sector" })));
+      expect(first).toMatchObject({ code: "E_VENUE_UNREACHABLE", venue: "Eastmoney", message: "Eastmoney is not answering: A-share flows cannot be read now" });
+      down.clock.now += 59_000;
+      expect(refused(await down.source.table(ask({ region: "cn", unit: "sector", window: "5d" })))).toEqual(first);
+      expect(down.count("cnSectors")).toBe(1);
+      down.clock.now += 1_000;
+      await down.source.table(ask({ region: "cn", unit: "sector" }));
+      expect(down.count("cnSectors")).toBe(2);
+    }
+    // each table's own: Naver's and DefiLlama's too, by their keys
+    const naver = no("E_VENUE_UNREACHABLE", { venue: "Naver", message: "Naver is not answering: Korea's flows cannot be read now" });
+    const llama = no("E_VENUE_UNREACHABLE", { venue: "DefiLlama", message: "DefiLlama is not answering: stablecoin supply cannot be read now" });
+    const kr = fake({ kr: async () => naver, crypto: async () => llama });
+    expect(refused(await kr.source.table(ask({ region: "kr", unit: "market" })))).toEqual(naver);
+    expect(refused(await kr.source.table(ask({ region: "kr", unit: "market" })))).toEqual(naver);
+    await kr.source.table(ask({ region: "crypto", unit: "chain" }));
+    expect([kr.count("kr"), kr.count("crypto")]).toEqual([1, 1]);
+  });
+
+  it("a table read, then refused once its keep is past: the refusal is the answer, never the older table", async () => {
+    let up = true;
+    const f = fake({ cnSectors: async () => (up ? CN_SECTORS : emUnavailable()) });
+    table(await f.source.table(ask({ region: "cn", unit: "sector" })));
+    up = false;
+    f.clock.now += 60_000;
+    expect(refused(await f.source.table(ask({ region: "cn", unit: "sector" }))).message).toBe("Eastmoney is not answering: A-share flows cannot be read now");
+    up = true;
+    f.clock.now += 59_000;
+    expect(refused(await f.source.table(ask({ region: "cn", unit: "sector" }))).message).toBe("Eastmoney is not answering: A-share flows cannot be read now");
+    f.clock.now += 1_000;
+    expect(table(await f.source.table(ask({ region: "cn", unit: "sector" }))).rows).toHaveLength(4);
+    expect(f.count("cnSectors")).toBe(3);
   });
 
   it("Eastmoney's table outside the session: kept until the next open, at most 6 h", async () => {
@@ -334,18 +458,21 @@ describe("flowsSource: the keeps", () => {
     expect(f.count("southbound")).toBe(2);
   });
 
-  it("a sector table is one kept part whatever window, sort or limit is asked; a stock table is kept by each", async () => {
+  it("a sector table is one kept part whatever window, sort or limit is asked; a stock table is kept by its window and sort, whatever its limit", async () => {
     const f = fake();
     for (const a of [{}, { window: "5d" as const }, { sort: "out" as const }, { limit: 7 }]) await f.source.table(ask({ region: "cn", unit: "sector", ...a }));
     expect(f.count("cnSectors")).toBe(1);
-    for (const a of [{}, {}, { window: "5d" as const }, { sort: "out" as const }, { limit: 7 }]) await f.source.table(ask({ region: "cn", unit: "stock", ...a }));
-    expect(f.asked.filter((x) => x.startsWith("cnStocks"))).toEqual(["cnStocks 1d in 30", "cnStocks 5d in 30", "cnStocks 1d out 30", "cnStocks 1d in 7"]);
+    for (const a of [{}, {}, { window: "5d" as const }, { sort: "out" as const }, { limit: 7 }, { limit: 100 }]) await f.source.table(ask({ region: "cn", unit: "stock", ...a }));
+    expect(f.asked.filter((x) => x.startsWith("cnStocks"))).toEqual(["cnStocks 1d in", "cnStocks 5d in", "cnStocks 1d out"]);
   });
 
   it("Naver: 60 s in Korea's session, 30 minutes outside", async () => {
     const live = fake({}, Date.parse("2026-12-04T01:00:00Z"));
     await live.source.table(ask({ region: "kr", unit: "market" }));
-    live.clock.now += 60_000;
+    live.clock.now += 59_000;
+    await live.source.table(ask({ region: "kr", unit: "market" }));
+    expect(live.count("kr")).toBe(1);
+    live.clock.now += 1_000;
     await live.source.table(ask({ region: "kr", unit: "market" }));
     expect(live.count("kr")).toBe(2);
     const shut = fake({}, SAT);
@@ -369,11 +496,29 @@ describe("flowsSource: the keeps", () => {
     expect(f.count("crypto")).toBe(2);
   });
 
-  it("Taiwan is not kept here (its module keeps its two reads by the day table's date): every ask reaches it", async () => {
+  it("Taiwan's tables are not kept here (its module keeps its two reads by the day table's date): every ask reaches it; a refusal is kept a minute", async () => {
     const f = fake();
     await f.source.table(ask({ region: "tw", unit: "sector" }));
     await f.source.table(ask({ region: "tw", unit: "sector" }));
     expect(f.count("twSectors")).toBe(2);
+    const down = no("E_VENUE_UNREACHABLE", { venue: "TWSE", message: "TWSE is not answering: Taiwan's flows cannot be read now" });
+    const d = fake({ twSectors: async () => down, twStocks: async () => down });
+    expect(refused(await d.source.table(ask({ region: "tw", unit: "sector" })))).toEqual(down);
+    d.clock.now += 59_000;
+    expect(refused(await d.source.table(ask({ region: "tw", unit: "sector" })))).toEqual(down);
+    expect(refused(await d.source.table(ask({ region: "tw", unit: "stock" })))).toEqual(down);
+    expect(refused(await d.source.table(ask({ region: "tw", unit: "stock", limit: 5 })))).toEqual(down);
+    expect([d.count("twSectors"), d.count("twStocks")]).toEqual([1, 1]);
+    d.clock.now += 1_000;
+    await d.source.table(ask({ region: "tw", unit: "sector" }));
+    expect(d.count("twSectors")).toBe(2);
+  });
+
+  it("Taiwan's stock table, through the source: the module's rows, of null, its sort and limit handed on", async () => {
+    const f = fake();
+    const t = table(await f.source.table(ask({ region: "tw", unit: "stock", sort: "out", limit: 5 })));
+    expect(t).toMatchObject({ region: "tw", unit: "stock", currency: "TWD", sort: "out", read: { rows: 1, of: null } });
+    expect(f.asked).toEqual(["twStocks out 5"]);
   });
 });
 
@@ -388,6 +533,20 @@ describe("flowsSource: the wait", () => {
     const t = table(await f.source.table(ask({ region: "cn", unit: "sector" })));
     expect(t.rows).toHaveLength(4);
     expect(f.count("cnSectors")).toBe(1);
+  });
+
+  it("a part later than the wait that then refuses: its refusal lands in the keep, and an ask inside the minute is that refusal, unasked", async () => {
+    const late = deferred<FlowPart | Refusal>();
+    const f = fake({ cnSectors: () => late.promise }, FRI_CN, 20);
+    expect(refused(await f.source.table(ask({ region: "cn", unit: "sector" }))).message).toBe("Eastmoney did not answer in time: ask again in a moment");
+    late.resolve(emUnavailable());
+    await tick(0);
+    f.clock.now += 59_000;
+    expect(refused(await f.source.table(ask({ region: "cn", unit: "sector" }))).message).toBe("Eastmoney is not answering: A-share flows cannot be read now");
+    expect(f.count("cnSectors")).toBe(1);
+    f.clock.now += 1_000;
+    await f.source.table(ask({ region: "cn", unit: "sector" }));
+    expect(f.count("cnSectors")).toBe(2);
   });
 
   it("the US table with the estimate late: what was read by then is the answer, and the estimate lands in the keep", async () => {

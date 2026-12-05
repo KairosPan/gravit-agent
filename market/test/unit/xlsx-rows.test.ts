@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { XLSX_MAX_CELLS, xlsxRows } from "../../src/live/xlsx-rows.ts";
+import { XLSX_MAX_CELLS, XLSX_MAX_ENTRY_BYTES, XLSX_MAX_FILE_BYTES, xlsxRows } from "../../src/live/xlsx-rows.ts";
 
 // every inflate the reader does is counted, so a refusal can be shown to come before any inflating
 vi.mock("node:zlib", async (importOriginal) => {
@@ -211,5 +211,29 @@ describe("xlsxRows answers null for anything that is not such a file", () => {
     const t0 = performance.now();
     expect(xlsxRows(many)).toBeNull();
     expect(performance.now() - t0).toBeLessThan(1_000);
+  });
+  it("a sheet or its shared strings holding a tag that is never closed, at the entry bound, refused in well under a second", () => {
+    /** a start tag repeated with no close, filling an entry to just under the bound (it deflates to a few KB, far inside the file bound):
+     * a lazy match that went on to the end from each one would read the entry once for every tag, many minutes at this size */
+    const unclosed = (tag: string, room = 400): string => `<${tag}>`.repeat(Math.floor((XLSX_MAX_ENTRY_BYTES - room) / (tag.length + 2)));
+    const ofSheet = (rows: string): Uint8Array => zip([{ name: "xl/worksheets/sheet1.xml", data: sheet(rows) }]);
+    const ofStrings = (items: string): Uint8Array => zip([
+      { name: "xl/sharedStrings.xml", data: `<?xml version="1.0" encoding="UTF-8"?><sst ${NS}>${items}</sst>` },
+      { name: "xl/worksheets/sheet1.xml", data: SMALL_SHEET },
+    ]);
+    const cases: Array<[string, Uint8Array]> = [
+      ["rows", ofSheet(unclosed("row"))],
+      ["cells", ofSheet(`<row r="1">${unclosed("c")}</row>`)],
+      ["a cell's value", ofSheet(`<row r="1"><c r="A1">${unclosed("v")}</c></row>`)],
+      ["shared strings", ofStrings(unclosed("si"))],
+      ["a shared string's texts", ofStrings(`<si>${unclosed("t")}</si>`)],
+      ["a shared string's readings", ofStrings(`<si>${unclosed("rPh")}</si>`)],
+    ];
+    for (const [what, bytes] of cases) {
+      expect(bytes.length, what).toBeLessThan(XLSX_MAX_FILE_BYTES);
+      const t0 = performance.now();
+      expect(xlsxRows(bytes), what).toBeNull();
+      expect(performance.now() - t0, what).toBeLessThan(1_000);
+    }
   });
 });

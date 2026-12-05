@@ -1,10 +1,11 @@
 /** DEFILLAMA: dollar stablecoins by chain for the flows read (flows.ts), from DefiLlama's one stablecoins answer: for each asset pegged to the
- * dollar (`pegType` "peggedUSD"), what is in circulation on each chain now and a day, a week and a month before. A chain's `amount` is the
- * sum of its dollar assets now. A window's change is, over those assets, current less that window's previous figure, summed over the assets
- * that have it; what the others hold now is the window's left-out supply, which the change cannot speak for. So a window is given only when
- * at least one asset has its figure and the left-out supply is at most SUPPLY_LEFT_OUT_MAX of the chain's amount; past that it is null and a
- * note says why, and when a given window still left something out one general note says the change counts only the coins with a figure at
- * its start. A figure DefiLlama did not give is never counted as no change. Money parked on a chain, not buying of any coin. The rows are the
+ * dollar (`pegType` "peggedUSD"), what is in circulation on each chain now and a day, a week and a month before, in tokens, each counted at
+ * one dollar. A chain's `amount` is the sum of its dollar assets now. A window's change is, over those assets, current less that window's
+ * previous figure, summed over the assets that have it; what the others hold now is the window's left-out supply, which the change cannot
+ * speak for. So a window is given only when at least one asset has its figure and the left-out supply is at most SUPPLY_LEFT_OUT_MAX of the
+ * chain's amount; past that it is null and a note says why, and one note names the chains (and the total) with a window given while some
+ * of their supply was left out. A figure DefiLlama did not give is never counted as no change. Money parked on a chain, not buying of any
+ * coin. The rows are the
  * twelve chains with the most, largest first (the flows source sorts them by the window); `total` is every chain's assets together, under the
  * same rules. Notes speak of the twelve and the total alone. DefiLlama stamps no date: `asOf` is the read's own date in UTC. One ask, bounded
  * at 8 s and 2 MB and asked once more after a timeout; dollars to the cent. A refusal is in the market's words, never a source's text, a URL
@@ -23,7 +24,9 @@ export const STABLECOIN_CHAINS = 12;
 /** the most of a chain's supply (or of all of it, for the total) that may have no figure at a window's start for the window's change to be given */
 export const SUPPLY_LEFT_OUT_MAX = 0.05;
 const TOTAL_NAME = "All dollar stablecoins";
-const PARTIAL_NOTE = "A window's change counts only the stablecoins that have a figure at its start.";
+/** the note on the chains (and the total), in the table's order, with a window given while some of their supply had no figure at its start */
+const partialNote = (names: readonly string[]): string =>
+  `A window's change counts only the stablecoins that have a figure at its start, for ${names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`}`;
 type Window = "1d" | "7d" | "30d";
 /** each window, the previous figure it is measured from, and how far back that is in words */
 const BEFORE: readonly (readonly [Window, string, string])[] = [
@@ -111,16 +114,18 @@ export function cryptoFlows(deps: { http: CnHttp; clock?: () => number }): { cha
       const read = chainsOf(value);
       if (!read) return unavailable();
       const notes: string[] = [];
-      let partial = false;
+      /** the chains, then the total, with a window given while some of their supply was left out */
+      const partial: string[] = [];
       const rows = [...read.chains].sort((a, b) => b.amount - a.amount).slice(0, STABLECOIN_CHAINS).map((c): FlowRow => {
         const f = figuresOf(c, `${c.name}'s`);
         notes.push(...f.notes);
-        partial ||= f.partial;
+        if (f.partial) partial.push(c.name);
         return { id: c.name.toLowerCase().replace(/\s+/g, "-"), name: c.name, amount: cents(c.amount), flows: { supply: f.supply } };
       });
       const all = figuresOf(read.all, `${TOTAL_NAME}'`);
       notes.push(...all.notes);
-      if (partial || all.partial) notes.push(PARTIAL_NOTE);
+      if (all.partial) partial.push(TOTAL_NAME);
+      if (partial.length) notes.push(partialNote(partial));
       const total = { name: TOTAL_NAME, amount: cents(read.all.amount), flows: { supply: all.supply } };
       // the table is the twelve largest, every one of them read (all the chains there are, when there are fewer)
       return { rows, asOf: new Date(now()).toISOString().slice(0, 10), of: rows.length, missing: [], total, notes };

@@ -190,10 +190,18 @@ describe("twFlows().sectors()", () => {
     expect(r.message).toBe("TWSE is not answering: Taiwan's flows cannot be read now");
   });
 
-  it("a timeout is asked once more, and the second answer is read", async () => {
+  it("T86, on www.twse.com.tw, is asked once, as the Taiwan source asks that host: a timeout is refused, not asked again", async () => {
     const n = net({ t86: (_, k) => { if (k === 1) throw new Error("timeout"); return text(T86_BODY); } });
+    expect(refused(await flowsOver(n).sectors()).message).toBe("TWSE is not answering: Taiwan's flows cannot be read now");
+    expect(n.sent.filter((u) => u.includes("/fund/T86"))).toHaveLength(1);
+    expect(n.sent).not.toContain(TW_COMPANIES_URL);
+  });
+
+  it("the company list, on openapi.twse.com.tw, is asked once more after a timeout, and the second answer is read", async () => {
+    let asked = 0;
+    const n = net({ companies: () => { asked++; if (asked === 1) throw new Error("timeout"); return text(COMPANIES_BODY); } });
     expect(part(await flowsOver(n).sectors()).rows).toHaveLength(33);
-    expect(n.sent.filter((u) => u.includes("/fund/T86"))).toHaveLength(2);
+    expect(n.sent.filter((u) => u === TW_COMPANIES_URL)).toHaveLength(2);
   });
 });
 
