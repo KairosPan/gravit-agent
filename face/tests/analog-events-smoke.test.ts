@@ -11,7 +11,9 @@
  * which refuses a loopback address before any socket opens, until the fortieth page, after which the guard refuses
  * the next; `analog_events` for gravit measures one event on a stub market and stores the view, its source counted
  * as verified only once the page record holds it; the view route serves the stored view with the cookie, refuses
- * another site's page and answers 404 for an id it does not hold; the reader cannot call `analog_events`; and the stub saw only `/api/candles` on `cboe`.
+ * another site's page and answers 404 for an id it does not hold; a call of one deal (a measured side, a gone side)
+ * with `also` counts the deal in its digest's first line, writes both symbols on the anchor's line and stores the
+ * deal, some of its sides measured, which the route serves; the reader cannot call `analog_events`; and the stub saw only `/api/candles` on `cboe`.
  *
  * ONE BOOT PER PROCESS (smoke.test.ts header): `bootFace` sets `process.env.DSH_HOME`, so this is its own file.
  * The scratch home is a `mkdtemp` directory, never `~/.dsh`; the Account seat
@@ -59,6 +61,8 @@ const PROBE = "http://127.0.0.1:9/probe";
 /** The one event: `EVT`'s day 0 in `EVENT`, its source marked verified by the caller. */
 const SOURCE = "https://example.com/a";
 const EVENT_IN = { symbol: "EVT", label: "CEO out", group: "hired", date: "2020-04-10", timing: "pre", source: SOURCE, verified: true };
+/** The present deal's other side (`query.also`): a ticker the stub keeps no bars of, so it reads back unmeasured. */
+const OTHER_SIDE = "TGT";
 
 /** The slice of the booted `analogViews` service this smoke calls. */
 interface AnalogViews extends AnalogViewService {
@@ -251,7 +255,31 @@ test("analog events smoke: the reader's two tools and their fences, and analog_e
     assert.equal(unknown.status, 404, "an id the store does not hold");
     await unknown.arrayBuffer();
 
-    // 7. the reader cannot call analog_events; the stub saw only GET /api/candles on cboe
+    // 7. one deal: the measured side and a gone side, and the present deal's other side, which the stand-in refuses
+    const dealAsk = {
+      title: "a deal",
+      events: [
+        { ...EVENT_IN, label: "EVT (acquirer)", group: "deals", deal: "EVT–GON 2020", stage: "announced" },
+        { label: "GON (target)", group: "deals", date: "2020-04-10", timing: "pre", source: SOURCE, verified: true,
+          deal: "EVT–GON 2020", stage: "announced", gone: true },
+      ],
+      query: { symbol: "EVT", also: OTHER_SIDE, anchors: [anchor] },
+    };
+    const dealt = answerOf(await run("analog_events", dealAsk, gravit));
+    assert.equal(dealt.ok, true);
+    assert.ok(dealt.digest.startsWith(
+      "measured 1 of 2 rows (1 unmeasured) · 1 deal: 0 with every listed side measured, 1 with some, 0 with none · "),
+    `the digest counts the deal; saw ${dealt.digest.split("\n")[0]}`);
+    const pairLine = dealt.digest.split("\n").find((line) => line.startsWith("first report "));
+    assert.ok(pairLine !== undefined && pairLine.includes(" | ") && pairLine.includes("EVT") && pairLine.includes(OTHER_SIDE),
+      `the anchor's line holds both symbols; saw ${pairLine}`);
+    const served = await fetch(`${base}/data/analog/view?id=${dealt.view}`, { headers: { cookie } });
+    assert.equal(served.status, 200, "the route serves the deal's view");
+    const dealView = await served.json() as { ok: boolean; view: { deals?: { n: number; name: string; coverage: string }[] } };
+    assert.equal(dealView.ok, true);
+    assert.equal(dealView.view.deals?.[0]?.coverage, "some", "the stored view holds the deal, some of its sides measured");
+
+    // 8. the reader cannot call analog_events; the stub saw only GET /api/candles on cboe
     const readerEvents = await run("analog_events", ask, reader);
     assert.equal(readerEvents.isError, true, "analog_events is not in the reader's view");
     assert.doesNotMatch(textOf(readerEvents), /NOT_GRAVIT/, `refused before the tool ran; saw ${textOf(readerEvents)}`);
