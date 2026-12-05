@@ -1,8 +1,8 @@
 // face/plugins/analog/lib/event-summary.mjs
 /**
  * What a group of events did afterwards, at the horizons the call chose, against the benchmark or raw, the group's
- * median path, and the order its cases are shown in (when the view holds deals, each deal's rows together by day 0,
- * the deals before the group's other cases). Pure functions: no clock, no I/O.
+ * median path, and the order its cases are shown in (when the view holds deals, each deal's rows together by date,
+ * then as given, the deals before the group's other cases). Pure functions: no clock, no I/O.
  *
  * `n` counts a group's measured cases and each horizon's `n` those of them with a figure there: the change against
  * the benchmark (`x`) under `benchmark`, the raw change (`r`) under `raw`. A horizon reached by fewer than 8 cases gets
@@ -139,10 +139,11 @@ export function orderCases(cases, against) {
 
 /**
  * The cases in the order they are shown when a view holds deals: groups in the order they first appear; inside a group
- * its deals in the order their `deal` text first appears in `cases`, a deal's rows by `day0` (or `date` when it has no
- * day 0) ascending, then as given; then the group's cases without a deal in {@link orderCases}' order.
- * @template {{ group: string, state: string, measure: { changes: Change[] } | null, date: string,
- *   day0?: string | null, deal?: unknown }} T
+ * its deals in the order their `deal` text first appears in `cases`, a deal's rows by `date` ascending, then as given
+ * (a row's day 0 never comes before its date, and a gone or unmeasured row has none, so the date keeps the call's
+ * order between rows of one day); then the group's cases without a deal in {@link orderCases}' order. A deal whose rows
+ * sit in two groups is shown in each group with its rows there.
+ * @template {{ group: string, state: string, measure: { changes: Change[] } | null, date: string, deal?: unknown }} T
  * @param {T[]} cases
  * @param {Against} against
  * @returns {T[]}
@@ -160,7 +161,7 @@ export function orderWithDeals(cases, against) {
     const inGroup = cases.map((c, i) => ({ c, i })).filter(({ c }) => c.group === group);
     const dealt = inGroup
       .filter(({ c }) => typeof c.deal === "string")
-      .map(({ c, i }) => ({ c, i, d: /** @type {number} */ (deals.get(/** @type {string} */ (c.deal))), day: c.day0 ?? c.date }))
+      .map(({ c, i }) => ({ c, i, d: /** @type {number} */ (deals.get(/** @type {string} */ (c.deal))), day: c.date }))
       .sort((a, b) => a.d - b.d || (a.day < b.day ? -1 : a.day > b.day ? 1 : 0) || a.i - b.i)
       .map(({ c }) => c);
     const loose = inGroup.filter(({ c }) => typeof c.deal !== "string").map(({ c }) => c);

@@ -40,6 +40,25 @@ test("a deal's rows stay together by day 0; deals come before loose rows; staged
   assert.deepEqual(orderWithDeals(cases, "benchmark").map((c) => c.id), ["b-early", "b-late", "a-1", "a-gone", "loose-down", "loose-up"]);
 });
 
+test("a deal's rows are ordered by date, then as given: a gone row given second under post stays second", () => {
+  // a post event's day 0 is the next session, its date the day itself: the order reads the date of both
+  const cases = [
+    row({ id: "acquirer", deal: "A–B", timing: "post", date: "2020-04-10", day0: "2020-04-13" }),
+    goneRow({ id: "target", deal: "A–B", timing: "post", date: "2020-04-10" }),
+  ];
+  assert.deepEqual(orderWithDeals(cases, "benchmark").map((c) => c.id), ["acquirer", "target"]);
+});
+
+test("groups come in the order they first appear, and a deal with rows in two groups is split by group", () => {
+  const cases = [
+    row({ id: "t-1", group: "targets", deal: "A–B", symbol: "BBB" }),
+    row({ id: "a-loose", group: "acquirers", symbol: "ZZZ" }),
+    row({ id: "a-1", group: "acquirers", deal: "A–B", date: "2020-04-09", day0: "2020-04-09" }),
+    row({ id: "t-2", group: "targets", deal: "C–D", symbol: "DDD", date: "2020-03-01", day0: "2020-03-02" }),
+  ];
+  assert.deepEqual(orderWithDeals(cases, "benchmark").map((c) => c.id), ["t-1", "t-2", "a-1", "a-loose"]);
+});
+
 test("a view is of the deals kind when it holds deals, a gone row or the other side", () => {
   assert.equal(isDealsKind({ cases: [row({})], query: null }), false);
   assert.equal(isDealsKind({ cases: [row({})], query: null, deals: [] }), true);

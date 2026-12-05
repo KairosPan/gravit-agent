@@ -46,7 +46,7 @@ export const refuse = {
   dealsDigestOverBound: () =>
     new AnalogError(
       "INTERNAL",
-      "the answer does not fit the 4,096 bytes a digest of deals may hold; name fewer deals in one call and call again",
+      "the answer does not fit the 4,096 bytes a digest of deals may hold; shorten the deal texts, or name fewer deals in one call, and call again",
     ),
   internal: () =>
     new AnalogError("INTERNAL", "an internal error; its detail goes to the face's log only. Retry once; if it fails again, tell the operator"),

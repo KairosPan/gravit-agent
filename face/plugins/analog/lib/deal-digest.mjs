@@ -13,13 +13,13 @@
  *   where the benchmark's bars start when they were read short, as the event digest says it
  *   the header, then one row per group and `all`, a dependent summary as `<name>  <n>  one deal has several rows: no
  *     median`
- *   `deals, in the order given:`, then each deal's number line `<n> <deal text> (<coverage>)` and its rows in the
+ *   `deals, in the view's order:`, then each deal's number line `<n> <deal text> (<coverage>)` and its rows in the
  *     view's order: a measured row `  <SYM> <day0> <stage> <label>: <figures>` with the extras the event digest's case
  *     line writes (its note included), a row unmeasured for another reason `  <SYM> <date> <stage> <label>:
  *     unmeasured`, a gone row `  <label>: gone`
  *   `cases without a deal:` and their case lines, as the event digest writes them, only when there are any
  *   `unmeasured, <reason>: <names>` per reason over the unmeasured rows that are not gone
- *   `gone, never measured: <names>`, each a gone row's symbol, else its label
+ *   `gone, never measured: <labels>`, each a gone row's label
  *   what the flags mean (while a row shown carries one), the price sentence under `price`
  *   `DEAL_SENTENCES` when the view holds a deal, else the event digest's sentences.
  *
@@ -29,8 +29,9 @@
  * cases without a deal say it on their own line); (3) the anchors take their short form (first and last horizon);
  * (4) texts are clipped by code point with `…`: the title to 20, an anchor's label to 12, a group's name to 8, a deal's
  * text to 16, a gone name to 12, words and the benchmark's source to 80; (5) each reason line and the gone line give
- * a count instead of names. Then rows come back from the first deal on while they fit. A text still over the bound is
- * refused (`INTERNAL`: name fewer deals). No line names a side to take. The view is not changed.
+ * a count instead of names; (6) every deal's number line loses its coverage and its rows note and reads `<n> <deal
+ * text>`. Then rows come back from the first deal on while they fit. A text still over the bound is refused
+ * (`INTERNAL`: shorten the deal texts, or name fewer deals). No line names a side to take. The view is not changed.
  */
 import { DIGEST_DEALS_MAX } from "./format.mjs";
 import {
@@ -97,6 +98,7 @@ export function dealsDigest(view) {
   let short = false;
   let clipped = false;
   let counted = false;
+  let bare = false;
 
   const compose = () => {
     /** @param {string} text @param {number} max */
@@ -138,14 +140,17 @@ export function dealsDigest(view) {
     };
     const shown = list.slice(0, kept);
     /** @type {string[]} */
-    const lines = deals.length === 0 ? [] : ["deals, in the order given:"];
+    const lines = deals.length === 0 ? [] : ["deals, in the view's order:"];
     /** @type {string[]} */
     const flagged = [];
     deals.forEach((d, j) => {
       const all = list.filter((r) => r.deal === j).length;
       const mine = shown.filter((r) => r.deal === j).map((r) => row(r.k));
       flagged.push(...mine);
-      lines.push(`${d.n} ${cut(d.name, CLIP.deal)} (${COVERED[d.coverage]})${mine.length < all ? ` · ${rows(all)} in the view` : ""}`, ...mine);
+      const number = bare
+        ? `${d.n} ${cut(d.name, CLIP.deal)}`
+        : `${d.n} ${cut(d.name, CLIP.deal)} (${COVERED[d.coverage]})${mine.length < all ? ` · ${rows(all)} in the view` : ""}`;
+      lines.push(number, ...mine);
     });
     if (loose > 0) {
       const mine = shown.filter((r) => r.deal === -1).map((r) => caseLine(r.k, cut(r.k.group, CLIP.group), against, notes));
@@ -155,7 +160,7 @@ export function dealsDigest(view) {
     const reasonLines = reasons.map((r) => `unmeasured, ${r.reason}: ${counted ? rows(r.entries.length) : r.entries.join(", ")}`);
     const goneLine = gone.length === 0 ? [] : [`gone, never measured: ${counted
       ? rows(gone.length)
-      : gone.map((k) => cut(k.symbol ?? k.label, CLIP.gone)).join(", ")}`];
+      : gone.map((k) => cut(k.label, CLIP.gone)).join(", ")}`];
     const bench = c.benchmark;
     const benchShort = bench.symbol !== null && bench.words === null && bench.short && bench.source !== null
       ? [`${bench.symbol}'s bars start ${bench.firstBar} (${cut(bench.source, CLIP.words)}): events before it have nothing to compare with`]
@@ -174,6 +179,7 @@ export function dealsDigest(view) {
   if (over()) { short = true; text = compose(); }
   if (over()) { clipped = true; text = compose(); }
   if (over()) { counted = true; text = compose(); }
+  if (over()) { bare = true; text = compose(); }
   // the rows that left come back from the first deal on while they fit
   while (!over() && kept < list.length) {
     const before = text;
