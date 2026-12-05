@@ -5,7 +5,8 @@
 import { cnHosts, type CnHttp, type CnReply } from "./cn-http.ts";
 
 export const HK_HOSTS: readonly string[] = ["qt.gtimg.cn", "stock.gtimg.cn", "web.ifzq.gtimg.cn", "smartbox.gtimg.cn"];
-export const EASTMONEY_HOSTS: readonly string[] = ["push2delay.eastmoney.com", "push2his.eastmoney.com"];
+/** Eastmoney's lists, its bars and its data centre (Stock Connect's legs for the flows read) */
+export const EASTMONEY_HOSTS: readonly string[] = ["push2delay.eastmoney.com", "push2his.eastmoney.com", "datacenter-web.eastmoney.com"];
 export const NAVER_HOSTS: readonly string[] = ["polling.finance.naver.com", "m.stock.naver.com", "api.stock.naver.com", "ac.stock.naver.com"];
 export const TWSE_HOSTS: readonly string[] = ["openapi.twse.com.tw", "mis.twse.com.tw", "www.twse.com.tw"];
 /** the option sources' hosts: Deribit and OKX (crypto chains), Nasdaq (US chains) */
