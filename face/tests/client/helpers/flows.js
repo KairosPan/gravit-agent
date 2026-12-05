@@ -10,7 +10,7 @@ const METHOD = {
   institutions: "Net buying by the three institutional groups (foreign investors, investment trusts, dealers): TWSE's daily table of shares for each stock, valued at its close and summed by TWSE's industry code. The sum is this market's own.",
   investors: "Net buying by investor type for the whole KOSPI, as Naver gives it from the exchange. The three do not sum to zero: other entities are not in Naver's answer.",
   southbound: "Net buying of Hong Kong shares from the mainland through Stock Connect, by leg, as Eastmoney's data centre gives it from the exchanges.",
-  supply: "Dollar stablecoins in circulation on the chain and their change: money parked on a chain, not buying of any coin.",
+  supply: "Dollar stablecoins in circulation on the chain and their change, each token counted at one dollar: money parked on a chain, not buying of any coin.",
 };
 const SOURCE = { estimate: 'Eastmoney · delayed', creations: 'State Street', institutions: 'TWSE', investors: 'Naver', southbound: 'Eastmoney', supply: 'DefiLlama' };
 const measure = (id, asOf) => ({ id, method: METHOD[id], source: SOURCE[id], asOf });

@@ -17,10 +17,10 @@ in the table's `currency`; a figure the source did not give is null, never 0. Th
   of order sizes. It counts no money in or out, and other vendors' figures differ. It comes from delayed quotes and
   moves through the session. China A `sector` (the 31 level-one industries, each with `lead`, its share with the
   largest inflow) and `stock`: 1d, 5d, 10d (a share's 5d or 10d may be null). Hong Kong `stock`: `1d` only. In the
-  US table it is the second column, 1d.
+  US table it is the second column, 1d. `ofTurnover` is one session's share of turnover, whatever `window`.
 - **`creations`** (State Street). Creations less redemptions of the 11 sector funds: the change in shares
   outstanding times NAV, from the issuer's daily file, a day behind. It leaves out the funds' own trading on the
-  exchange. US `sector`: 1d, 5d, 20d; `ofAssets` is the window's sum as a percent of the fund's assets.
+  exchange. US `sector`: 1d, 5d, 20d; `ofAssets` is the asked window's sum as a percent of the fund's assets.
 - **`institutions`** (TWSE). Net buying by foreign investors, investment trusts and dealers (`parts`). TWSE publishes
   each stock's net shares bought; each is valued at its close and the industry totals are summed here, by TWSE's
   industry code; ETFs and companies with no close or no figure are left out, and the notes count them. It is the
@@ -32,10 +32,11 @@ in the table's `currency`; a figure the source did not give is null, never 0. Th
 - **`southbound`** (Eastmoney's data centre, from the exchanges). Net buying of Hong Kong shares from the mainland
   through Stock Connect, by leg (Shanghai, Shenzhen), in HKD: counted by the exchanges, not an estimate. Kept at most
   a minute in the session. Hong Kong `market`: `1d` only.
-- **`supply`** (DefiLlama). Dollar stablecoins in circulation on the 12 chains holding the most, and their change,
-  with the total of every chain: money parked on a chain, not buying of any coin. DefiLlama stamps no date, so
-  `asOf` is the day it was read, in UTC. A window counts only the coins that have a figure at its start; where too
-  much of a chain's supply has none, that window is null and a note says why. Crypto `chain`: 1d, 7d, 30d.
+- **`supply`** (DefiLlama). Dollar stablecoins in circulation (`amount`, each token counted at one dollar) on the 12
+  chains holding the most, and their change, with the total of every chain: money parked on a chain, not buying of
+  any coin. DefiLlama stamps no date, so `asOf` is the day it was read, in UTC. A window counts only the coins that
+  have a figure at its start; where too much of a chain's supply has none, that window is null and a note says why.
+  Crypto `chain`: 1d, 7d, 30d.
 
 ## Rules
 

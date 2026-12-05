@@ -83,6 +83,16 @@ test("the flows guide says which figures are counted and which estimated, where 
   assert.ok(body.includes("keep their own order"), "Korea's types and the southbound legs keep their own order");
 });
 
+test("the flows guide says what each share and the chains' amount are of", () => {
+  const body = flat();
+  // the share of turnover is one session's whatever the window; the share of assets is the asked window's; a chain's amount is what is
+  // in circulation, each token counted at one dollar
+  for (const phrase of ["`ofTurnover` is one session's share of turnover, whatever `window`", "`ofAssets` is the asked window's sum",
+    "(`amount`, each token counted at one dollar)"]) {
+    assert.ok(body.includes(phrase), phrase);
+  }
+});
+
 test("the flows guide says what a longer piece may add and may not, and how an answer reads", () => {
   const body = flat();
   for (const phrase of ["several windows side by side", "its own index", "a cross-market total", "main force", "three columns"]) {

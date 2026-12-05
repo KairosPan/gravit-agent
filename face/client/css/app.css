@@ -1190,7 +1190,9 @@ details.et-group[open] > summary.et-group-head::before { content: '⌄'; }
 .fl-fill { display: block; min-width: 2px; height: 100%; border-radius: 3px; }
 .fl-out .fl-fill { background: var(--down); }
 .fl-in .fl-fill { background: var(--up); }
-.fl-fig { font-weight: 700; }
+/* the figure beside the bar holds one width on every row (set right, its digits of one width; room for −HK$12.34B), so the bar's axis
+   stands at one x down the table; a figure wider than that only pushes its own bar left */
+.fl-fig { flex: none; min-width: 11ch; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }
 .fl-side { table-layout: fixed; }
 .fl-side td { font-size: calc(17px * var(--fs)); }
 .fl-side td.up, .fl-side td.down { font-weight: 700; }
