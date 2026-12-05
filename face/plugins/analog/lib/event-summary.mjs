@@ -1,7 +1,8 @@
 // face/plugins/analog/lib/event-summary.mjs
 /**
  * What a group of events did afterwards, at the horizons the call chose, against the benchmark or raw, the group's
- * median path, and the order its cases are shown in. Pure functions: no clock, no I/O.
+ * median path, and the order its cases are shown in (when the view holds deals, each deal's rows together by day 0,
+ * the deals before the group's other cases). Pure functions: no clock, no I/O.
  *
  * `n` counts a group's measured cases and each horizon's `n` those of them with a figure there: the change against
  * the benchmark (`x`) under `benchmark`, the raw change (`r`) under `raw`. A horizon reached by fewer than 8 cases gets
@@ -128,4 +129,36 @@ export function orderCases(cases, against) {
     .map((c) => ({ c, g: /** @type {number} */ (groups.get(c.group)), r: rank(c) }))
     .sort((a, b) => a.g - b.g || a.r[0] - b.r[0] || a.r[1] - b.r[1])
     .map(({ c }) => c);
+}
+
+/**
+ * The cases in the order they are shown when a view holds deals: groups in the order they first appear; inside a group
+ * its deals in the order their `deal` text first appears in `cases`, a deal's rows by `day0` (or `date` when it has no
+ * day 0) ascending, then as given; then the group's cases without a deal in {@link orderCases}' order.
+ * @template {{ group: string, state: string, measure: { changes: Change[] } | null, date: string,
+ *   day0?: string | null, deal?: unknown }} T
+ * @param {T[]} cases
+ * @param {Against} against
+ * @returns {T[]}
+ */
+export function orderWithDeals(cases, against) {
+  /** @type {Map<string, number>} */
+  const groups = new Map();
+  /** @type {Map<string, number>} */
+  const deals = new Map();
+  for (const c of cases) {
+    if (!groups.has(c.group)) groups.set(c.group, groups.size);
+    if (typeof c.deal === "string" && !deals.has(c.deal)) deals.set(c.deal, deals.size);
+  }
+  return [...groups.keys()].flatMap((group) => {
+    const inGroup = cases.map((c, i) => ({ c, i })).filter(({ c }) => c.group === group);
+    const dealt = inGroup
+      .filter(({ c }) => typeof c.deal === "string")
+      .map(({ c, i }) => ({ c, i, d: /** @type {number} */ (deals.get(/** @type {string} */ (c.deal))), day: c.day0 ?? c.date }))
+      .sort((a, b) => a.d - b.d || (a.day < b.day ? -1 : a.day > b.day ? 1 : 0) || a.i - b.i)
+      .map(({ c }) => c);
+    const loose = inGroup.filter(({ c }) => typeof c.deal !== "string").map(({ c }) => c);
+    // orderCases reads only `measure.changes`; its type names the whole Measure
+    return [...dealt, .../** @type {T[]} */ (orderCases(/** @type {any} */ (loose), against))];
+  });
 }
