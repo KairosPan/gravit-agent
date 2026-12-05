@@ -4,18 +4,19 @@
  * the keep, each event measured from the call's base at its horizons against its benchmark, and the view (version 2)
  * that holds what was measured, what could not be, and why.
  *
- * The input is refused at its first bad field, named by its path. Each text (the title, a label, a group, a note) is
- * put on one line before it is measured, every run of whitespace and control characters one space, so a text from a
- * page cannot start a line of the digest; a source URL that carries a username or a password is refused. Every history
- * is read in one call to the keep under the scan's deadline; the market's (`SPY`) is always read fresh, and so are the
- * benchmark and the present case's company (`query`) when there is one, so a new session drops what the keep held; the
- * past events' companies may come from the keep. A market that does not answer with nothing read is a refusal; a
- * company the market refuses, one not read before the deadline, an event whose day 0 has not traded, one whose day 0
- * SPY's sessions do not confirm, a price that cannot be tied to the bars and a base that cannot be had are kept as
- * unmeasured cases with the words that say why, never left out. Without the benchmark's own bars (refused, or `none`)
- * the view is raw: every change against it is null, the summaries read the raw changes, and each path is the stock's
- * own. The view says where the present case's, the market's and the benchmark's bars came from, where they start and
- * whether they were read short, and how many of the companies' histories end on a bar built from the session's minutes.
+ * The input is refused at its first bad field, named by its path. Each text (the title, a label, a group, a note, a
+ * deal, a stage) is put on one line before it is measured, every run of whitespace and control characters one space, so
+ * a text from a page cannot start a line of the digest; a source URL that carries a username or a password is refused.
+ * Every history is read in one call to the keep under the scan's deadline; the market's (`SPY`) is always read fresh,
+ * and so are the benchmark and the present case's company (`query`) when there is one, so a new session drops what the
+ * keep held; the past events' companies may come from the keep. A market that does not answer with nothing read is a
+ * refusal; a company the market refuses, one not read before the deadline, an event whose day 0 has not traded, one
+ * whose day 0 SPY's sessions do not confirm, a price that cannot be tied to the bars and a base that cannot be had are
+ * kept as unmeasured cases with the words that say why, never left out. Without the benchmark's own bars (refused, or
+ * `none`) the view is raw: every change against it is null, the summaries read the raw changes, and each path is the
+ * stock's own. The view says where the present case's, the market's and the benchmark's bars came from, where they
+ * start and whether they were read short, and how many of the companies' histories end on a bar built from the
+ * session's minutes.
  *
  * `verified` is the reader's claim checked by the face: an event marked verified whose source no reader opened is
  * stored unverified and flagged `unopened`; a split record whose page no reader opened is stored unverified and
@@ -50,8 +51,9 @@ import { refuse } from "./errors.mjs";
  * @typedef {{ price: number | null, statedOpen: number | null, splits: Split[] | null, splitsSource: string | null }}
  *   PriceIn a case's stated price, the first-day open its source states and the splits after it, under `base: price`
  *   only; all null under any other base
- * @typedef {{ symbol: string, label: string, group: string, date: string, timing: When["timing"], source: string,
- *   verified: boolean, note: string | null } & PriceIn} EventIn
+ * @typedef {{ symbol: string | null, label: string, group: string, date: string, timing: When["timing"], source: string,
+ *   verified: boolean, note: string | null, deal?: string, stage?: string, gone?: true } & PriceIn} EventIn a past event;
+ *   `deal`, `stage` and `gone` are present only when given, and `symbol` is null only on a `gone` event that gave none
  * @typedef {{ label: string, date: string, timing: When["timing"], source: string | null, verified: boolean,
  *   note: string | null } & PriceIn} AnchorIn
  * @typedef {import("./event-summary.mjs").Against} Against
@@ -100,7 +102,7 @@ export const GROUPS_MAX = 4;
 /** The most anchors the present case has. */
 export const ANCHORS_MAX = 3;
 /** The longest each text field may be, in characters. */
-export const LIMITS = { title: 120, label: 80, group: 24, note: 160, source: 500 };
+export const LIMITS = { title: 120, label: 80, group: 24, note: 160, source: 500, deal: 48, stage: 48 };
 
 /** The market's own symbol: the context every change is measured against. */
 const MARKET_SYMBOL = "SPY";
@@ -291,15 +293,16 @@ function priceIn(raw, at, base) {
 }
 
 /**
- * One event, checked in the order symbol, label, group, date, timing, source, verified, note, then its price's fields
- * ({@link priceIn}).
+ * One event, checked in the order symbol, label, group, date, timing, source, verified, note, deal, stage, gone, then
+ * its price's fields ({@link priceIn}). An event marked `gone` may leave its symbol out (null); `stage` comes only with
+ * `deal`; `deal`, `stage` and `gone` are on the event only when given.
  * @param {unknown} raw @param {number} i @param {Base} base
  * @returns {EventIn}
  */
 function eventIn(raw, i, base) {
   const at = `events[${i}]`;
   if (!isObject(raw)) throw refuse.invalidEvents(at, EVENT_SHAPE);
-  const symbol = symbolIn(raw.symbol, `${at}.symbol`);
+  const symbol = raw.gone === true && !given(raw.symbol) ? null : symbolIn(raw.symbol, `${at}.symbol`);
   const label = textOf(raw.label, `${at}.label`, LIMITS.label);
   const group = textOf(raw.group, `${at}.group`, LIMITS.group);
   const date = dateIn(raw.date, `${at}.date`);
@@ -307,7 +310,16 @@ function eventIn(raw, i, base) {
   const source = sourceIn(raw.source, `${at}.source`);
   if (typeof raw.verified !== "boolean") throw refuse.invalidEvents(`${at}.verified`, "true or false");
   const note = noteIn(raw.note, `${at}.note`);
-  return { symbol, label, group, date, timing, source, verified: raw.verified, note, ...priceIn(raw, at, base) };
+  const deal = given(raw.deal) ? textOf(raw.deal, `${at}.deal`, LIMITS.deal) : undefined;
+  const stage = given(raw.stage) ? textOf(raw.stage, `${at}.stage`, LIMITS.stage) : undefined;
+  if (stage !== undefined && deal === undefined) throw refuse.invalidEvents(`${at}.stage`, "only with deal");
+  if (given(raw.gone) && raw.gone !== true) throw refuse.invalidEvents(`${at}.gone`, "true, or left out");
+  return {
+    symbol, label, group, date, timing, source, verified: raw.verified, note,
+    ...(deal === undefined ? {} : { deal }), ...(stage === undefined ? {} : { stage }),
+    ...(raw.gone === true ? { gone: /** @type {true} */ (true) } : {}),
+    ...priceIn(raw, at, base),
+  };
 }
 
 /**
@@ -330,19 +342,26 @@ function anchorIn(raw, i, base) {
 }
 
 /**
- * The present case: its company and 1 to 3 anchors; null when left out.
+ * The present case: its company, the other side of its deal when given (`also`: another ticker, not under base
+ * `price`; on the result only when given) and 1 to 3 anchors; null when left out.
  * @param {unknown} raw @param {Base} base
- * @returns {{ symbol: string, anchors: AnchorIn[] } | null}
+ * @returns {{ symbol: string, also?: string, anchors: AnchorIn[] } | null}
  */
 function queryIn(raw, base) {
   if (raw === null || raw === undefined) return null;
   if (!isObject(raw)) throw refuse.invalidEvents("query", "an object with symbol and anchors, or left out");
   const symbol = symbolIn(raw.symbol, "query.symbol");
+  let also;
+  if (given(raw.also)) {
+    also = symbolIn(raw.also, "query.also");
+    if (also === symbol) throw refuse.invalidEvents("query.also", "a different ticker from query.symbol");
+    if (base === "price") throw refuse.invalidEvents("query.also", "only with a base other than price");
+  }
   const list = raw.anchors;
   if (!Array.isArray(list) || list.length === 0 || list.length > ANCHORS_MAX) {
     throw refuse.invalidEvents("query.anchors", `a list of 1 to ${ANCHORS_MAX} anchors, each ${ANCHOR_SHAPE}`);
   }
-  return { symbol, anchors: list.map((a, i) => anchorIn(a, i, base)) };
+  return { symbol, ...(also === undefined ? {} : { also }), anchors: list.map((a, i) => anchorIn(a, i, base)) };
 }
 
 /**
@@ -393,11 +412,12 @@ function benchmarkIn(raw) {
 
 /**
  * The scan's input as people give it, checked and normalized; the first problem found is the refusal, in the order
- * title, base, horizons, benchmark, events (the list, each event's fields then its price's, duplicates, groups), query
- * (each anchor the same).
+ * title, base, horizons, benchmark, events (the list, each event's fields then its price's, duplicates of a symbol and
+ * a date among the events not marked gone, a stage given twice to one stock in one deal, groups), query (its `also`,
+ * each anchor the same).
  * @param {{ title: unknown, events: unknown, query?: unknown, base?: unknown, horizons?: unknown, benchmark?: unknown }} raw
- * @returns {{ title: string, events: EventIn[], query: { symbol: string, anchors: AnchorIn[] } | null, base: Base,
- *   horizons: number[], benchmark: string | null }}
+ * @returns {{ title: string, events: EventIn[], query: { symbol: string, also?: string, anchors: AnchorIn[] } | null,
+ *   base: Base, horizons: number[], benchmark: string | null }}
  */
 export function normalizeEvents({ title: rawTitle, events: rawEvents, query: rawQuery, base: rawBase, horizons: rawHorizons, benchmark: rawBenchmark }) {
   const title = textOf(rawTitle, "title", LIMITS.title);
@@ -411,10 +431,20 @@ export function normalizeEvents({ title: rawTitle, events: rawEvents, query: raw
   /** @type {Map<string, number>} */
   const seen = new Map();
   events.forEach((e, i) => {
+    if (e.gone) return;
     const key = `${e.symbol} ${e.date}`;
     const first = seen.get(key);
     if (first !== undefined) throw refuse.invalidEvents(`events[${i}]`, `the same symbol and date as events[${first}]`);
     seen.set(key, i);
+  });
+  /** @type {Map<string, number>} */
+  const staged = new Map();
+  events.forEach((e, j) => {
+    if (e.stage === undefined || e.symbol === null) return;
+    const key = JSON.stringify([e.deal, e.symbol, e.stage]);
+    const i = staged.get(key);
+    if (i !== undefined) throw refuse.invalidEvents(`events[${j}].stage`, `the same stage of the same stock as events[${i}] in this deal`);
+    staged.set(key, j);
   });
   const groups = new Set(events.map((e) => e.group));
   if (groups.size > GROUPS_MAX) throw refuse.invalidEvents("events", `at most ${GROUPS_MAX} groups, got ${groups.size}`);

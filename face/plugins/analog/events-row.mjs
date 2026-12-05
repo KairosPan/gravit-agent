@@ -53,7 +53,7 @@ const PARAMETERS = {
       type: "object",
       additionalProperties: false,
       properties: {
-        symbol: { type: "string", description: "the company's current US ticker, such as NVDA", required: true },
+        symbol: { type: "string", description: "the company's current US ticker, such as NVDA; left out only on a row marked gone" },
         label: { type: "string", description: `a short label, at most ${LIMITS.label} characters`, required: true },
         group: { type: "string", description: `the event's group, at most ${LIMITS.group} characters`, required: true },
         date: { type: "string", description: "YYYY-MM-DD, the date the news first became public (a listing: its first trading day)", required: true },
@@ -61,6 +61,9 @@ const PARAMETERS = {
         source: { type: "string", description: `the source's http(s) URL without credentials, at most ${LIMITS.source} characters`, required: true },
         verified: { type: "boolean", description: "whether the source reader verified the date at the source", required: true },
         note: { type: "string", description: `optional, at most ${LIMITS.note} characters` },
+        deal: { type: "string", description: `optional: the transaction this row belongs to, at most ${LIMITS.deal} characters; rows with the same text are one deal` },
+        stage: { type: "string", description: `optional, with deal: which dated stage of the deal this row is, at most ${LIMITS.stage} characters` },
+        gone: { type: "boolean", description: "optional, true when this company's stock no longer trades (the reader's ticker NONE): the row is kept and never measured" },
         ...PRICE_FIELDS,
       },
     },
@@ -71,6 +74,7 @@ const PARAMETERS = {
     description: "optional: the present case, measured beside the events",
     properties: {
       symbol: { type: "string", description: "the present case's US ticker", required: true },
+      also: { type: "string", description: "optional: the other side of a present deal, a US ticker measured at the same anchors; not with base price" },
       anchors: {
         type: "array",
         description: `1 to ${ANCHORS_MAX} dates of the present case's news`,

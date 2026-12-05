@@ -342,3 +342,37 @@ test("an anchor's source must be http(s) without credentials", () => {
   }
   assert.throws(() => normalizeEvents({ title: "t", events: [ev()], query: q({ verified: "yes" }) }), invalid("query.anchors[0].verified"));
 });
+test("a deal's fields are normalized, and carried only when given", () => {
+  const got = normalizeEvents({
+    title: "t",
+    events: [ev({ deal: "  A–B   2020 ", stage: " offer " }), ev({ symbol: undefined, gone: true, label: "B (target)", deal: "A–B 2020" })],
+    query: { symbol: "evt", also: " tgt ", anchors: [{ label: "x", date: "2020-04-10", timing: "pre" }] },
+  });
+  assert.deepEqual([got.events[0].deal, got.events[0].stage, "gone" in got.events[0]], ["A–B 2020", "offer", false]);
+  assert.deepEqual([got.events[1].symbol, got.events[1].gone, got.events[1].deal], [null, true, "A–B 2020"]);
+  assert.equal(got.query?.also, "TGT");
+  const plain = normalizeEvents({ title: "t", events: [ev()], query: { symbol: "evt", anchors: [{ label: "x", date: "2020-04-10", timing: "pre" }] } });
+  for (const key of ["deal", "stage", "gone"]) assert.equal(key in plain.events[0], false, key);
+  assert.equal("also" in (plain.query ?? {}), false);
+});
+
+test("a deal's bad fields are refused by their path", () => {
+  const bad = (events: unknown, field: string, more: object = {}) => assert.throws(() => normalizeEvents({ title: "t", events, ...more }), invalid(field), field);
+  bad([ev({ deal: " " })], "events[0].deal");
+  bad([ev({ deal: "x".repeat(49) })], "events[0].deal");
+  bad([ev({ stage: "offer" })], "events[0].stage");                       // only with deal
+  bad([ev({ deal: "d", stage: "s".repeat(49) })], "events[0].stage");
+  bad([ev({ deal: "d", stage: "offer" }), ev({ deal: "d", stage: "offer", date: dateAt(120) })], "events[1].stage");
+  for (const gone of [false, "yes", 1]) bad([ev({ gone })], "events[0].gone");
+  bad([ev({ symbol: undefined })], "events[0].symbol");                    // only a gone row may leave it out
+  const q = (also: unknown, more: object = {}) => ({ query: { symbol: "EVT", also, anchors: [{ label: "x", date: "2020-04-10", timing: "pre", ...more }] } });
+  bad([ev()], "query.also", q("not a ticker"));
+  bad([ev()], "query.also", q("evt"));
+  bad([ev({ price: 10 })], "query.also", { base: "price", ...q("TGT", { price: 10 }) });
+});
+
+test("a gone row never collides, and deal texts are compared after the one-line fold alone", () => {
+  assert.equal(normalizeEvents({ title: "t", events: [ev(), ev({ gone: true })] }).events.length, 2);   // same symbol and date
+  const two = normalizeEvents({ title: "t", events: [ev({ deal: "A–B 2020" }), ev({ deal: "A-B 2020", date: dateAt(120) }), ev({ deal: "A–B  2020 ", date: dateAt(130) })] });
+  assert.deepEqual(two.events.map((e) => e.deal), ["A–B 2020", "A-B 2020", "A–B 2020"]);   // an en dash and a hyphen stay two deals
+});

@@ -111,6 +111,10 @@ test("the events schema names the base, the horizons, the benchmark and each cas
     assert.deepEqual([props.splits.items.properties.new.type, props.splits.items.properties.old.type], ["integer", "integer"]);
     assert.ok(!(item.required ?? []).includes("price"), "price stays optional");
   }
+  const item = schema.properties.events.items;
+  for (const key of ["deal", "stage", "gone"]) assert.ok(key in item.properties, key);
+  assert.ok(!(item.required ?? []).includes("symbol"), "a gone row may leave its symbol out; the scan asks it of every other row");
+  assert.ok("also" in schema.properties.query.properties);
 });
 
 test("the events description says what the tool is and is not", () => {
