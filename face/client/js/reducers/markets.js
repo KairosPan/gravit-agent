@@ -2,12 +2,14 @@
 // explore reads by tab and the search's, the quotes of the rows in view and of the market a page follows, a page's candles and
 // its base's compare rows, the Account keys starred and what each old us:/crypto: star was found as; the A shares' quotes, their
 // search hits' prices and China's state, the Account's too — and the screen's own view of it: the tab, its Region, Form and
-// Source and the popover open, the sort, the query, a page's range
-import { ACCOUNT_SORT_IDS, CANDLE_RANGES, MARKET_TABS, REGIONS, onLocal, isAccountKey, formsInView, formsOfSource, mainFormsOf, isSourceOf, computeFixed } from '../host/market-view.js';
+// Source and the popover open, the sort, the query, a page's range; and Flows' four choices with the tables it read, by query
+import { ACCOUNT_SORT_IDS, CANDLE_RANGES, MARKET_TABS, REGIONS, onLocal, isAccountKey, formsInView, formsOfSource, mainFormsOf, isSourceOf, computeFixed, FLOWS_TAB } from '../host/market-view.js';
 import { number } from '../wire/market-model.js';
 import { isCnKey } from '../wire/china.js';
 import { LOCAL_VENUES, localProviderOf, venueOfMarket, isLocalKey } from '../wire/local.js';
 import { isComputeKey } from '../wire/compute.js';
+import { FLOW_REGIONS, FLOW_SORTS, flowUnitsOf, flowWindowsOf, isStockTable } from '../wire/flows.js';
+import { FLOWS_FIRST, flowsChoiceOf, flowsQueryOf } from '../host/flows-view.js';
 
 const mk = (s, patch) => ({ ...s, markets: { ...s.markets, ...patch } });
 const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -57,6 +59,12 @@ const depth = (s, id, part, patch) => {
 const CHAIN_IDLE = { status: 'idle', query: null, data: null, at: null, message: null };
 // a tab starts from Most traded, as Linqi's does
 const onTab = tab => ({ tab, sort: 'volume' });
+// Markets › Flows (spec 2026-12-05-market-flows §5.6): its choices, and each table read by its query ({ status, data, at, message }); an
+// answer, a failure or a read asked for a query that is no longer the tab's (choices left behind, landing late) lands nowhere
+const flowsOn = (s, patch) => mk(s, { flows: { ...s.markets.flows, ...patch } });
+const FLOWS_IDLE = { status: 'idle', data: null, at: null, message: null };
+const isTabQuery = (s, query) => named(query) && query === flowsQueryOf(s.markets.flows);
+const flowsRead = (s, query, patch) => flowsOn(s, { read: { ...s.markets.flows.read, [query]: { ...FLOWS_IDLE, ...own(s.markets.flows.read, query), ...patch } } });
 
 export const reducers = {
   marketSourcesLoading: s => mk(s, { sources: { ...IDLE, ...s.markets.sources, status: 'loading', message: null } }),
@@ -223,8 +231,37 @@ export const reducers = {
   setMarketsTab(s, tab) {
     // the tab already open, no search: as it is, its filters kept
     if (!MARKET_TABS.includes(tab) || (tab === s.markets.tab && blank(s.markets.q))) return s;
-    return mk(s, { ...onTab(tab), region: 'us', form: '', source: 'main', open: null, q: '', results: { ...IDLE }, optionHits: { q: '', crypto: null, stocks: null } });
+    // Flows opens on US, its sectors, their first window, as Stocks and Indices open on US; the tables it read are kept
+    const flows = tab === FLOWS_TAB ? { flows: { ...s.markets.flows, ...FLOWS_FIRST } } : {};
+    return mk(s, { ...onTab(tab), region: 'us', form: '', source: 'main', open: null, q: '', results: { ...IDLE }, optionHits: { q: '', crypto: null, stocks: null }, ...flows });
   },
+  // Flows' four choices, each by its id (the switch's data-value): a region goes back to its first unit, that table's first window and the
+  // largest inflow first; a unit to its first window and the inflow first; a window the table carries; a sort on a stock table alone.
+  // One the tab does not have, or the one it is on, changes nothing — but a region picked from the Region popover closes it, as on the
+  // other tabs
+  setFlowsRegion(s, id) {
+    if (!FLOW_REGIONS.includes(id)) return s;
+    const closed = s.markets.open ? mk(s, { open: null }) : s;
+    return id === s.markets.flows.region ? closed : flowsOn(closed, flowsChoiceOf({ region: id }));
+  },
+  setFlowsUnit(s, id) {
+    const f = s.markets.flows;
+    if (!flowUnitsOf(f.region).includes(id) || id === f.unit) return s;
+    return flowsOn(s, flowsChoiceOf({ region: f.region, unit: id }));
+  },
+  setFlowsWindow(s, id) {
+    const f = s.markets.flows;
+    return flowWindowsOf(f.region, f.unit).includes(id) && id !== f.window ? flowsOn(s, { window: id }) : s;
+  },
+  setFlowsSort(s, id) {
+    const f = s.markets.flows;
+    return isStockTable(f.region, f.unit) && FLOW_SORTS.includes(id) && id !== f.sort ? flowsOn(s, { sort: id }) : s;
+  },
+  // the tab's table by the query it was read for: a failed read keeps the table it had, with the market's sentence when it refused; a
+  // read asked again drops the last failure's sentence, so a retry flying is not drawn beside it
+  flowsLoading: (s, { query } = {}) => (isTabQuery(s, query) ? flowsRead(s, query, { status: 'loading', message: null }) : s),
+  flowsLoaded: (s, { query, data, at = null } = {}) => (isTabQuery(s, query) && isRecord(data) ? flowsRead(s, query, { status: 'ready', data, at, message: null }) : s),
+  flowsFailed: (s, { query, at = null, message = null } = {}) => (isTabQuery(s, query) ? flowsRead(s, query, { status: 'error', at, message }) : s),
   setMarketsRegion(s, id) {
     const m = s.markets;
     if (!['stocks', 'indices'].includes(m.tab) || !REGIONS[m.tab].includes(id)) return s;

@@ -19,7 +19,7 @@ import {
   tencentIndexUrl, type IxLevel,
 } from "./index-parse.ts";
 import { HK_HOSTS, NAVER_HOSTS, politeHosts, TWSE_HOSTS } from "./local-http.ts";
-import { localSession, SESSIONS, type SessionHours } from "./local-session.ts";
+import { CN_HOURS, localSession, SESSIONS, type SessionHours } from "./local-session.ts";
 import { indexRow, quoteWord, rankTtlMs, type LocalHistory, type LocalMarket, type LocalRead, type LocalSort, type LocalStatus } from "./local.ts";
 import type { CnSession } from "./cn-session.ts";
 import type { CandleRange } from "./trade.ts";
@@ -38,7 +38,6 @@ export const IX_LIVE_MS = 15_000;
 export const IX_STEP_MS = 3_500;
 /** a level kept after its sources stopped answering is shown (flagged stale) for a day, then left out */
 export const IX_STALE_MS = 86_400_000;
-const CN_HOURS: SessionHours = { zone: "Asia/Shanghai", windows: [["09:30", "11:30"], ["13:00", "15:00"]] };
 const hoursOf = (h: WorldIndex["hours"]): SessionHours => (h === "cn" ? CN_HOURS : SESSIONS[h]);
 const NAMES: Record<SourceCode["from"], string> = { tencent: "Tencent", naver: "Naver", "naver-kr": "Naver", eastmoney: "Eastmoney", twse: "TWSE" };
 

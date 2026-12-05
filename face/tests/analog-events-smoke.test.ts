@@ -2,8 +2,9 @@
 /** The event analogs on a real boot (analogs spec §5.2, §6.5): the source reader's preset is listed whole, the running
  * registry lists `analog_events` and gravit's view `role_source_reader`, and the two analog rows are listed active,
  * with no `analog_chart` in the registry (withdrawn 2026-11-13);
- * Discover's abilities listing (src/abilities.ts) over the booted tree reads both shipped declarations, the event
- * analog and the read-through, `on`, every declared tool registered, `source-reader` and `analog-guide` present; a
+ * Discover's abilities listing (src/abilities.ts) over the booted tree reads the three shipped declarations, the event
+ * analog, the sector flows (the market row's `market_flows`, waited for) and the read-through, `on`, every declared tool
+ * registered, `source-reader`, `analog-guide` and `flows-guide` present; a
  * session created on `role-source-reader` sees exactly `web_fetch` and `web_search` - `web_fetch` in its own layer,
  * given by the face (src/source-reader.ts), proved here on the real tree; a gravit session, a PDF page reader's and a
  * bot's see no `web_fetch`, the last two no analog tool either, and neither the conversation's allow list nor the
@@ -44,6 +45,7 @@ import { isTrustedDataRequest } from "../src/http.ts";
 import { registerAnalogViewRoute, type AnalogViewService } from "../src/analog-view.ts";
 import { panelDeps, pluginListing } from "../src/panels.ts";
 import { PLUGINS_ROOT, abilityListing, readAbilities } from "../src/abilities.ts";
+import { MARKET_TOOL_PREFIX } from "../src/market-row.ts";
 import { ROLES_ROOT, readRoles } from "../src/roles.ts";
 import { ROUTER_ALLOW } from "../src/router-preset.ts";
 import { DESK_ALLOW } from "../src/desk-preset.ts";
@@ -159,22 +161,29 @@ test("analog events smoke: the reader's two tools and their fences, and analog_e
       assert.equal(row.phase, "active", id);
     }
     /* Discover's abilities over the booted tree, as main.ts lists them - the role ids from the roles the boot
-     * read, which are the library's: both shipped declarations on, every declared tool registered, the event
-     * analog's role and skill present. */
+     * read, which are the library's: the three shipped declarations on, every declared tool registered, the event
+     * analog's role and skill and the flows guide present. The flows ability's tool is the market row's: an MCP
+     * child lists it after the boot (src/market-row.ts), so it is waited for first, as the seat smoke waits. */
+    const flowsTool = `${MARKET_TOOL_PREFIX}market_flows`;
+    const marketBy = Date.now() + 30_000;
+    while (!tools.schemas().some((schema) => schema.name === flowsTool) && Date.now() < marketBy) await new Promise((r) => setTimeout(r, 100));
     assert.deepEqual(booted.roles.map((role) => role.id), readRoles(ROLES_ROOT).map((role) => role.id), "the boot hands back the role library");
     const { abilities } = await abilityListing({
       ...panelDeps(ctx, process.cwd(), home),
       abilities: readAbilities(PLUGINS_ROOT).abilities,
       roleIds: new Set(booted.roles.map((role) => role.id)),
     });
-    assert.deepEqual(abilities.map((a) => [a.id, a.state]), [["event-analogs", "on"], ["read-through", "on"]],
-      `both abilities are on; saw ${JSON.stringify(abilities.map((a) => ({ id: a.id, state: a.state, rows: a.rows })))}`);
+    assert.deepEqual(abilities.map((a) => [a.id, a.state]), [["event-analogs", "on"], ["sector-flows", "on"], ["read-through", "on"]],
+      `the three abilities are on; saw ${JSON.stringify(abilities.map((a) => ({ id: a.id, state: a.state, rows: a.rows, tools: a.tools })))}`);
     for (const ability of abilities) {
       for (const tool of ability.tools) assert.equal(tool.registered, true, `${ability.id}: ${tool.name} is registered`);
     }
     const eventAnalogs = abilities.find((a) => a.id === "event-analogs");
     assert.deepEqual(eventAnalogs?.roles, [{ id: "source-reader", present: true }], "the source reader is present");
     assert.deepEqual(eventAnalogs?.skills, [{ name: "analog-guide", present: true }], "the analog guide is present");
+    const sectorFlows = abilities.find((a) => a.id === "sector-flows");
+    assert.deepEqual(sectorFlows?.rows, [{ id: "mcp-market", enabled: true, phase: "active" }], "the market row, by its loader entry");
+    assert.deepEqual(sectorFlows?.skills, [{ name: "flows-guide", present: true }], "the flows guide is present");
 
     // 2. a session on the reader's preset sees exactly the two web tools, web_fetch in its own layer
     const reader = await create("role-source-reader");

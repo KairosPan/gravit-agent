@@ -86,6 +86,9 @@ export function emptyState() {
       optionHits: { q: '', crypto: null, stocks: null },
       // an index's quote on its page (spec 2026-11-22-markets-compute §5), by its key: { status, data, at, message }
       computeQuotes: {},
+      // Markets › Flows (spec 2026-12-05-market-flows §5.6): its four choices, and each table read by its query (host/flows-view.js
+      // flowsQueryOf): { status, data (wire/flows.js flowsOf's table), at, message }
+      flows: { region: 'us', unit: 'sector', window: '1d', sort: 'in', read: {} },
     },
     // the Account (host/account.js): its page with the sentence of its last refusal, its other reads, the history curve's
     // range, the Statement drawer, and the venue whose Details drawer is open (its id); and the connect sheet's reads — where

@@ -276,4 +276,22 @@ describe("the Taiwan source", () => {
     expect(misAsks(n)).toHaveLength(0);
     expect(n.sent.filter((u) => u.includes("STOCK_DAY_ALL"))).toHaveLength(1);
   });
+
+  it("day(): the day table the ranking keeps, not a second read; the kept one when TWSE stops answering; null before any", async () => {
+    let body = DAY_BODY;
+    const n = net([["STOCK_DAY_ALL", { get status() { return 200; }, get bytes() { return new TextEncoder().encode(body); } } as CnReply]]);
+    let t = SUN;
+    const s = taiwanSource({ http: n.http, clock: () => t });
+    answered(await s.rank("volume"));
+    const day = await s.day();
+    expect(day?.date).toBe("2026-11-20");
+    expect(day?.rows.find((r) => r.code === "2330")).toMatchObject({ name: "台積電", close: 2000 });
+    expect(n.sent.filter((u) => u.includes("STOCK_DAY_ALL"))).toHaveLength(1);
+    t += 3 * 86_400_000; // past the next close: the table is read again, and TWSE no longer answers
+    body = "<html>busy</html>";
+    expect((await s.day())?.date).toBe("2026-11-20");
+    expect(n.sent.filter((u) => u.includes("STOCK_DAY_ALL"))).toHaveLength(2);
+    const cold = taiwanSource({ http: net([["STOCK_DAY_ALL", text("oops", 500)]]).http, clock: () => SUN });
+    expect(await cold.day()).toBeNull();
+  });
 });

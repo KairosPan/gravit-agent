@@ -24,6 +24,7 @@ import { ZH } from '../../client/js/i18n/zh.js';
 import { deskPageStatus, deskRoutines } from './helpers/desk-page.js';
 import { deskFeed, feedAlert, feedRow, feedReason, FEED_ITEMS } from './helpers/desk-feed.js';
 import { memoryDecisions, memoryDecisionRows, memoryLessons, armedLesson, changedLesson, memoryWaiting, memoryWaitingProposals } from './helpers/memory-page.js';
+import { flowsAnswer, usSector, cnStock } from './helpers/flows.js';
 
 // every app booted here has its timers stopped after its test, so one that fails half-way never leaves Markets' polls running
 const booted = new Set();
@@ -1745,6 +1746,37 @@ test('a hidden Markets entry and tab and filter changes read once without starti
   await settle();
   assert.equal(publicReads().length, beforeHide, 'hiding a loaded page does not fetch again');
   noPolls();
+  store.timers.clear();
+});
+
+// Markets › Flows (spec 2026-12-05-market-flows §5.6): the tab's four choices, each its key, each read once
+test('Flows: its tab reads its table; Region, Unit, Window and Sort each set their choice and read it once; no other tab\'s rows are drawn', async () => {
+  const f = fakeWindow({ hash: '#/markets', storage: memoryStorage() });
+  f.doc.hidden = true;
+  const timers = new HeldTimers();
+  const h = accountHost({}, { answers: { '/data/market/flows': path => (askOf(path).get('region') === 'cn' ? flowsAnswer(cnStock()) : flowsAnswer(usSector())) } });
+  const store = boot(f.win, { editor: valueEditor, openMux: h.openMux, call: h.call, getJson: h.getJson, postJson: h.postJson, markdown: null, timers });
+  await h.ready();
+  const flowsReads = () => h.reads.filter(p => p.startsWith('/data/market/flows?'));
+  const choice = () => { const { region, unit, window, sort } = store.get().markets.flows; return { region, unit, window, sort }; };
+  const start = h.reads.length;   // the Watchlist's read, which Markets opens on, before
+  f.click({ tagName: 'BUTTON', dataset: { action: 'mkTab', value: 'flows' } });
+  await settle();
+  assert.deepEqual(flowsReads(), ['/data/market/flows?region=us&unit=sector&window=1d&sort=in']);
+  assert.match(f.html(), /data-value="flows" aria-pressed="true">Flows<\/button>/);
+  assert.doesNotMatch(f.html(), /<tr data-id=/, "no other tab's table under Flows");
+  const steps = [['flRegion', 'cn', { region: 'cn', unit: 'sector', window: '1d', sort: 'in' }], ['flUnit', 'stock', { region: 'cn', unit: 'stock', window: '1d', sort: 'in' }],
+    ['flWindow', '5d', { region: 'cn', unit: 'stock', window: '5d', sort: 'in' }], ['flSort', 'out', { region: 'cn', unit: 'stock', window: '5d', sort: 'out' }]];
+  for (const [action, value, want] of steps) {
+    const before = flowsReads().length;
+    f.click({ tagName: 'BUTTON', dataset: { action, value } });
+    await settle();
+    assert.deepEqual(choice(), want, action);
+    assert.equal(flowsReads().length, before + 1, `${action}: read once`);
+    assert.equal(flowsReads().at(-1), `/data/market/flows?region=${want.region}&unit=${want.unit}&window=${want.window}&sort=${want.sort}`);
+  }
+  assert.deepEqual(h.reads.slice(start).filter(p => p.startsWith('/data/market/') || p.startsWith('/data/account/connected/')), flowsReads(), 'the table alone, nothing the other tabs read');
+  assert.equal(timers.delays().some(ms => ms === 5_000 || ms === 20_000), false, 'hidden: one-shot reads, no poll');
   store.timers.clear();
 });
 

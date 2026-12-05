@@ -31,8 +31,10 @@ import {
   connectionWord, watchWord, basisWord, watchedOf,
   chinaWord, cnStateWord, notAnsweringWord, cnPageOf, cnTileOf, cnBoardOf, marketOriginOf, noSpotSourceWord,
   localPageOf, localWord, localDownWord, localRefreshWord, localStateWord, regionWord, optionPageOf, compactNumber, DOLLAR_UNITS,
-  computePageOf, computeCandleRanges,
+  computePageOf, computeCandleRanges, FLOWS_TAB,
 } from '../host/market-view.js';
+import { flowsHtml } from './flows.js';
+import { flowsViewOf } from '../host/flows-view.js';
 import { yuan, fix2 } from './lunhui/block.js';
 import { intradaySvg } from './lunhui/intraday.js';
 import { tradeableOf } from '../host/trade-view.js';
@@ -291,6 +293,9 @@ export function renderMarketsScreen(state, now) {
   const q = String(m.q ?? '').trim();
   const view = tableOf(m, now, state.account?.data);
   const { rows, tabs, sorts, sort, read, china, local, session, searching, filters } = view;
+  // Flows (spec 2026-12-05-market-flows §5.6): its own controls and table (render/flows.js), with no search and none of the other tabs'
+  // filters
+  if (m.tab === FLOWS_TAB) return screenHtml(m, tabsHtml(tabs, m.tab), flowsHtml(flowsViewOf(m.flows), m.open), { search: false });
   const tabWord = tabs.find(tab => tab.id === m.tab)?.label ?? '';
   // while searching (G5) the filters are set aside: the search's count and Back to <tab>, which ends it
   const left = searching
@@ -316,10 +321,10 @@ export function renderMarketsScreen(state, now) {
   return screenHtml(m, tabsHtml(tabs, m.tab), `${bar}${words}${body}`);
 }
 
-// the screen: its head with the search, the tabs, and what the tab draws
-const screenHtml = (m, tabs, inner) => `<main class="main mkts"><div class="mk-head"><h1 class="head-title">${th('nav.markets')}</h1>` +
-  `<div class="search"><label for="mq" class="sr-only">${th('markets.search.label')}</label>${icon('search', 18, 2)}<input id="mq" type="search" autocomplete="off" placeholder="${th('markets.search.label')}" data-action="mkQuery"${attrs({ value: m.q })}></div></div>` +
-  `<div class="mk">${tabs}${inner}</div></main>`;
+// the screen: its head with the search (none on Flows), the tabs, and what the tab draws
+const searchHtml = m => `<div class="search"><label for="mq" class="sr-only">${th('markets.search.label')}</label>${icon('search', 18, 2)}<input id="mq" type="search" autocomplete="off" placeholder="${th('markets.search.label')}" data-action="mkQuery"${attrs({ value: m.q })}></div>`;
+const screenHtml = (m, tabs, inner, { search = true } = {}) => `<main class="main mkts"><div class="mk-head"><h1 class="head-title">${th('nav.markets')}</h1>` +
+  `${search ? searchHtml(m) : ''}</div><div class="mk">${tabs}${inner}</div></main>`;
 
 // a level's mark (host/desk-view.js markOf): after a row's name, and on a market's page under its price with its plan and file
 const levelMark = mark => `<span class="mk-level">${esc(mark.label)}</span>`;
