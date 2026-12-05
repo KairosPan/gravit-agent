@@ -8,7 +8,7 @@
  *
  * Each part is kept in memory with the regions' keeper (cnKeeper: a flight shared per key, a refusal never kept): Eastmoney's tables 60 s in
  * their market's session (China A's; Hong Kong's for its shares and southbound; New York's for the funds' estimate) and until the next open
- * outside it, at most 6 h; State Street's files SSGA_KEEP_MS (SSGA_PARTIAL_KEEP_MS when some fund was not read: as long as a host's pause);
+ * outside it, at most 6 h; State Street's files SSGA_KEEP_MS (SSGA_PARTIAL_KEEP_MS, an hour, when some fund was not read);
  * Naver's 60 s in Korea's session, 30 minutes outside; DefiLlama's 30 minutes. Taiwan's two reads are kept in its own module, by the day
  * table's date. A stock table is kept by its window, sort and limit; any other table is one kept part, ordered as asked when the table is
  * made. An ask waits FLOWS_WAIT_MS at most: a part not in by then is said and lands in the keep for the next ask. A refusal is the part's,
@@ -35,8 +35,10 @@ export const FLOWS_WAIT_MS = 12_000;
 const MINUTE = 60_000, HOUR = 3_600_000;
 /** Eastmoney's tables in their market's session, and the most they are kept outside it */
 const EM_LIVE_MS = MINUTE, EM_MOST_MS = 6 * HOUR;
-/** State Street's files, a day behind: kept 6 h; a read that missed a fund, 15 minutes (a host's pause), so the fund is asked again soon */
-export const SSGA_KEEP_MS = 6 * HOUR, SSGA_PARTIAL_KEEP_MS = 15 * MINUTE;
+/** State Street's files, a day behind: kept 6 h. A read that missed a fund is kept an hour: soon enough that one hiccup does not hide the
+ * fund until the afternoon, seldom enough that a fund failing every time does not have all eleven files asked again every few minutes from
+ * the operator's shared address (a 429 pauses the host, and the US table then refuses) */
+export const SSGA_KEEP_MS = 6 * HOUR, SSGA_PARTIAL_KEEP_MS = 60 * MINUTE;
 const NAVER_LIVE_MS = MINUTE, NAVER_OUT_MS = 30 * MINUTE;
 const LLAMA_KEEP_MS = 30 * MINUTE;
 const ESTIMATE_NOT_READ = "Eastmoney's estimate was not read";
@@ -73,12 +75,12 @@ const measureOf = (id: FlowMeasureId, asOf: string): FlowMeasure => ({ id, metho
 /** a share of the whole, in percent to four places (never -0) */
 const percent = (share: number): number => Math.round(share * 1_000_000) / 10_000 + 0;
 
-/** the table: the ask's region, unit, sort and window, the region's currency, the measures and rows given, `read` and `total` from the
- * part, and the notes this source adds before the part's own */
-function tableOf(ask: FlowAsk, window: FlowWindow, measures: FlowMeasure[], rows: FlowRow[], part: Pick<FlowPart, "of" | "missing" | "total" | "notes">, added: string[]): FlowTable {
+/** the table: the ask's region, unit and window, its sort (`sort`: "in" for a table in its part's own order, which is not a ranking), the
+ * region's currency, the measures and rows given, `read` and `total` from the part, and the notes this source adds before the part's own */
+function tableOf(ask: FlowAsk, window: FlowWindow, sort: FlowAsk["sort"], measures: FlowMeasure[], rows: FlowRow[], part: Pick<FlowPart, "of" | "missing" | "total" | "notes">, added: string[]): FlowTable {
   return {
     region: ask.region, unit: ask.unit, currency: FLOW_CURRENCY[ask.region], window, windows: [...(FLOW_WINDOWS[`${ask.region}/${ask.unit}`] ?? [])],
-    sort: ask.sort, measures, rows, ...(part.total ? { total: part.total } : {}),
+    sort, measures, rows, ...(part.total ? { total: part.total } : {}),
     read: { rows: rows.length, of: part.of, ...(part.missing.length ? { missing: [...part.missing] } : {}) },
     notes: [...added, ...(part.notes ?? [])],
   };
@@ -151,8 +153,9 @@ export function flowsSource(deps: {
     try { got = await wait.by(t.keep ? parts.ask(key, read, isPart) : read()); } finally { wait.stop(); }
     if (got === LATE) return notInTime(t.by);
     if (isRefusal(got)) return worded(got, t);
+    // a table in its part's own order answers "in" whatever was asked, so it never reads as sorted
     const rows = t.ordered ? got.rows : sortRows(got.rows, t.measure, window, ask.sort);
-    return tableOf(ask, window, [measureOf(t.measure, got.asOf)], rows, got, []);
+    return tableOf(ask, window, t.ordered ? "in" : ask.sort, [measureOf(t.measure, got.asOf)], rows, got, []);
   }
 
   /** the eleven funds: their creations, which the table cannot do without, and Eastmoney's estimate beside them, which it can */
@@ -181,7 +184,7 @@ export function flowsSource(deps: {
     }
     const missing = c.missing.map((t) => US_SECTOR_FUNDS.find((f) => f.ticker === t)?.name ?? t);
     const measures = [measureOf("creations", asOf), ...(estimate ? [measureOf("estimate", estimate.asOf)] : [])];
-    return tableOf(ask, window, measures, sortRows(rows, "creations", window, ask.sort), { of: US_SECTOR_FUNDS.length, missing }, [...(estimate ? [] : [ESTIMATE_NOT_READ]), ...older]);
+    return tableOf(ask, window, ask.sort, measures, sortRows(rows, "creations", window, ask.sort), { of: US_SECTOR_FUNDS.length, missing }, [...(estimate ? [] : [ESTIMATE_NOT_READ]), ...older]);
   }
 
   return {

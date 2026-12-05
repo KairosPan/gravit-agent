@@ -189,8 +189,8 @@ describe("flowsSource: the US sector table", () => {
     expect(f.count("funds")).toBe(2);
   });
 
-  it("State Street's files are kept 6 h whatever the window or sort; a read that missed a fund 15 minutes", async () => {
-    expect([SSGA_KEEP_MS, SSGA_PARTIAL_KEEP_MS]).toEqual([6 * HOUR, 15 * MIN]);
+  it("State Street's files are kept 6 h whatever the window or sort; a read that missed a fund an hour", async () => {
+    expect([SSGA_KEEP_MS, SSGA_PARTIAL_KEEP_MS]).toEqual([6 * HOUR, HOUR]);
     const f = fake();
     await f.source.table(ask({ region: "us", unit: "sector" }));
     await f.source.table(ask({ region: "us", unit: "sector", window: "20d", sort: "out" }));
@@ -203,7 +203,7 @@ describe("flowsSource: the US sector table", () => {
 
     const p = fake({ funds: async () => fundsOf(["XLE"]) });
     await p.source.table(ask({ region: "us", unit: "sector" }));
-    p.clock.now += 15 * MIN - 1_000;
+    p.clock.now += HOUR - 1_000;
     await p.source.table(ask({ region: "us", unit: "sector" }));
     expect(p.count("funds")).toBe(1);
     p.clock.now += 1_000;
@@ -252,6 +252,22 @@ describe("flowsSource: the one-measure tables", () => {
     const kr = table(await fake().source.table(ask({ region: "kr", unit: "market" })));
     expect(kr.rows.map((r) => r.id)).toEqual(["individuals", "foreigners", "institutions"]);
     expect(kr).toMatchObject({ currency: "KRW", measures: [{ id: "investors", source: "Naver" }], read: { rows: 3, of: 3 } });
+  });
+
+  it("hk/market asked out answers sort in: its order is the part's, so the answer never reads as sorted", async () => {
+    const hk = table(await fake().source.table(ask({ region: "hk", unit: "market", sort: "out" })));
+    expect(hk.sort).toBe("in");
+    expect(hk.rows.map((r) => r.id)).toEqual(["southbound-sh", "southbound-sz"]);
+  });
+
+  it("kr/market asked out answers sort in: its order is the part's, so the answer never reads as sorted", async () => {
+    const kr = table(await fake().source.table(ask({ region: "kr", unit: "market", sort: "out" })));
+    expect(kr.sort).toBe("in");
+    expect(kr.rows.map((r) => r.id)).toEqual(["individuals", "foreigners", "institutions"]);
+  });
+
+  it("a ranked table answers the sort it was asked", async () => {
+    expect(table(await fake().source.table(ask({ region: "crypto", unit: "chain", sort: "out" }))).sort).toBe("out");
   });
 
   it("tw and crypto: the total and the part's notes pass through unchanged; the chains are sorted by the asked window", async () => {

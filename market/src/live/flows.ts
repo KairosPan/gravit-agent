@@ -25,7 +25,9 @@ export interface FlowRow {
 }
 export interface FlowTable {
   region: FlowRegion; unit: FlowUnit; currency: "USD" | "CNY" | "HKD" | "TWD" | "KRW";
-  window: FlowWindow; windows: FlowWindow[]; sort: "in" | "out";
+  window: FlowWindow; windows: FlowWindow[];
+  /** the order the rows are in; for a table that is not a ranking (`kr/market`, `hk/market`) always "in", and it means nothing */
+  sort: "in" | "out";
   measures: FlowMeasure[]; rows: FlowRow[]; total?: { name: string; amount?: number | null; flows: FlowRow["flows"] };
   read: { rows: number; of: number | null; missing?: string[] }; notes: string[];
 }
