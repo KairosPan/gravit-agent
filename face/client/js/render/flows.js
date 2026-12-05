@@ -5,7 +5,9 @@
 // with a bar left of the axis for an outflow and right of it for an inflow; Taiwan's net and its three groups; Korea's three investor types
 // side by side; Taiwan's and the chains' total last); a partial read's line under it in the warning colour; the market's notes as they
 // come. A read that failed with nothing kept is the tab's empty state, in the market's sentence. The view (host/flows-view.js) hands ids,
-// figures already in their words and the market's own strings: every sentence here is the page's, worded per id.
+// figures already in their words and the market's own strings: every sentence here is the page's, worded per id, and so is the name of a
+// row from a closed set (a US sector fund, a Korean investor type, a Stock Connect leg, a total); a share, an industry or a chain keeps
+// the market's name.
 import { esc, attrs, cls } from '../html.js';
 import { icon } from '../icons.js';
 import { seg } from './controls.js';
@@ -24,6 +26,25 @@ const windowWords = () => ({
 });
 const sortWords = () => ({ in: t('flows.sort.in'), out: t('flows.sort.out') });
 const wordOf = (words, id) => (Object.hasOwn(words, id) ? words[id] : id);
+// the rows of a closed set, which the page words itself by region and row id: the US sector funds (by ticker), Korea's investor types,
+// Hong Kong's two Stock Connect legs; any other row (a share, an industry, a chain) keeps the market's name
+function rowWords(region) {
+  if (region === 'us') {
+    return {
+      XLK: t('flows.row.xlk'), XLF: t('flows.row.xlf'), XLV: t('flows.row.xlv'), XLY: t('flows.row.xly'), XLP: t('flows.row.xlp'), XLE: t('flows.row.xle'),
+      XLI: t('flows.row.xli'), XLB: t('flows.row.xlb'), XLU: t('flows.row.xlu'), XLRE: t('flows.row.xlre'), XLC: t('flows.row.xlc'),
+    };
+  }
+  if (region === 'kr') return { individuals: t('flows.row.individuals'), foreigners: t('flows.row.foreigners'), institutions: t('flows.row.institutions') };
+  if (region === 'hk') return { 'southbound-sh': t('flows.row.southboundSh'), 'southbound-sz': t('flows.row.southboundSz') };
+  return {};
+}
+// a total's name by the table's region (Taiwan's listed companies, the chains' dollar stablecoins), else the market's
+const totalWords = () => ({ tw: t('flows.total.tw'), crypto: t('flows.total.crypto') });
+const ownWord = (words, id) => (Object.hasOwn(words, id) ? words[id] : null);
+const rowName = (row, view, total = false) => ownWord(total ? totalWords() : rowWords(view.region), total ? view.region : row.id) ?? row.name;
+// Taiwan's three groups: columns a total never has
+const GROUPS = new Set(['foreign', 'trusts', 'dealers']);
 
 // ---- the controls
 
@@ -93,37 +114,38 @@ const fill = bar => `<span class="fl-fill" style="width:${Math.round(bar.width *
 // the estimate's bar: an outflow left of the axis, an inflow right of it; a figure not given, the axis alone
 const barHtml = bar => `<span class="fl-bar" aria-hidden="true"><span class="fl-half fl-out">${bar?.side === 'out' ? fill(bar) : ''}</span>` +
   `<span class="fl-axis"></span><span class="fl-half fl-in">${bar?.side === 'in' ? fill(bar) : ''}</span></span>`;
-// a figure's cell, set right in its tone; the bar's with its bar before it. A total's figure the market does not give (Taiwan's three groups,
-// which the total has none of) is left empty, not dashed: the dash says a row's figure is missing, the total never had one
+// a figure's cell, set right in its tone; the bar's with its bar before it. A total's group columns (Taiwan's three groups, which a total
+// never has) are left empty, not dashed: the dash says a figure is missing, and a total's window the market withholds is one
 function cellHtml(row, c, total) {
   const cell = row.cells[c.id];
-  if (total && cell.value === null) return '<td class="r"></td>';
+  if (total && GROUPS.has(c.id)) return '<td class="r"></td>';
   const text = esc(cell.text);
   if (c.kind === 'bar') return `<td class="${cls('r fl-c-bar', cell.tone)}"><span class="fl-barcell">${barHtml(row.bar)}<span class="fl-fig">${text}</span></span></td>`;
   return `<td class="${cls('r', cell.tone)}">${text}</td>`;
 }
-// a row's name: a share's or a fund's code under it where the row opens its page (an industry's, a leg's or a chain's id is no word), the
-// market's sub, a sector's top share; the name a key to the page where the row has one
-function nameHtml(row) {
+// a row's name (the page's for a closed set, else the market's): a share's or a fund's code under it where the row opens its page (an
+// industry's, a leg's or a chain's id is no word), the market's sub, a sector's top share by the estimate; the name a key to the page
+// where the row has one
+function nameHtml(row, view, total) {
   const sub = words => (words ? `<span class="mk-sub">${esc(words)}</span>` : '');
-  const inner = `<span class="mk-nm"><b>${esc(row.name)}</b>${sub(row.opens ? row.id : null)}${sub(row.sub)}${row.lead ? sub(t('flows.lead', { name: row.lead.name })) : ''}</span>`;
+  const inner = `<span class="mk-nm"><b>${esc(rowName(row, view, total))}</b>${sub(row.opens ? row.id : null)}${sub(row.sub)}${row.lead ? sub(t('flows.lead', { name: row.lead.name })) : ''}</span>`;
   return `<td class="mk-c-name">${row.opens
     ? `<button type="button" class="mk-name" data-action="openMarket" data-id="${esc(row.opens)}">${inner}</button>`
     : `<span class="mk-who">${inner}</span>`}</td>`;
 }
-const rowHtml = (row, columns, total = false) => `<tr${total ? ' class="fl-total"' : ''}>${columns.map(c => (c.kind === 'name' ? nameHtml(row) : cellHtml(row, c, total))).join('')}</tr>`;
+const rowHtml = (row, view, total = false) => `<tr${total ? ' class="fl-total"' : ''}>${view.columns.map(c => (c.kind === 'name' ? nameHtml(row, view, total) : cellHtml(row, c, total))).join('')}</tr>`;
 const card = table => `<section class="cardbox mk-tcard" aria-label="${th('markets.tab.flows')}"><div class="mk-wrap">${table}</div></section>`;
 // Korea's three investor types: one figure each, side by side, under its name
 function sideBySide(view) {
   const c = view.columns.find(x => x.kind !== 'name');
-  const head = view.rows.map(r => `<th scope="col" class="r">${esc(r.name)}</th>`).join('');
+  const head = view.rows.map(r => `<th scope="col" class="r">${esc(rowName(r, view))}</th>`).join('');
   const cells = view.rows.map(r => `<td class="${cls('r', r.cells[c.id].tone)}">${esc(r.cells[c.id].text)}</td>`).join('');
   return card(`<table class="mk-t fl-t fl-side"><thead><tr>${head}</tr></thead><tbody><tr>${cells}</tr></tbody></table>`);
 }
 function tableHtml(view) {
   if (view.measure === 'investors') return sideBySide(view);
   const head = view.columns.map(c => `<th scope="col" class="${cls(c.kind === 'name' ? 'mk-c-name' : 'r', c.kind === 'bar' && 'fl-c-bar')}">${esc(headWords(c, view))}</th>`).join('');
-  const body = view.rows.map(r => rowHtml(r, view.columns)).join('') + (view.total ? rowHtml(view.total, view.columns, true) : '');
+  const body = view.rows.map(r => rowHtml(r, view)).join('') + (view.total ? rowHtml(view.total, view, true) : '');
   return card(`<table class="mk-t fl-t"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`);
 }
 

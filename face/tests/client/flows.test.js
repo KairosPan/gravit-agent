@@ -63,7 +63,7 @@ test("US: no unit switch and no sort; the window switch of its table's windows; 
   assert.match(creations, /^Creations less redemptions: /);
   assert.match(creations, /State Street/);
   assert.match(creations, /2026-12-03/);
-  assert.match(estimate, /Eastmoney's estimate from order sizes/);
+  assert.match(estimate, /^Est\. main inflow: Eastmoney's estimate from order sizes/);
   assert.match(estimate, /not money counted in or out/);
   assert.match(estimate, /a different measure from the creations/);
   assert.match(estimate, /2026-12-04/);
@@ -82,7 +82,7 @@ test('China A, sectors: Sectors pressed beside Stocks; the estimate with its bar
   assert.deepEqual(heads(html), ['Sector', 'Change', 'Est. main inflow, 1 day', 'Of turnover, 1 day', '5 days', '10 days']);
   const [line] = lines(html);
   assert.equal(lines(html).length, 1);
-  assert.match(line, /Eastmoney's estimate from order sizes/);
+  assert.match(line, /^Est\. main inflow: Eastmoney's estimate from order sizes/, 'the estimate has one label wherever its line names it');
   assert.match(line, /A vendor's estimate, not money counted in or out/);
   assert.match(line, /2026-12-04/);
   // the largest figure fills its side; an outflow's bar is on the left of the axis, an inflow's on the right
@@ -90,7 +90,7 @@ test('China A, sectors: Sectors pressed beside Stocks; the estimate with its bar
   assert.match(top, /<span class="fl-half fl-out"><span class="fl-fill" style="width:100%"><\/span><\/span><span class="fl-axis"><\/span><span class="fl-half fl-in"><\/span>/);
   const farm = rowOf(html, '农林牧渔');
   assert.match(farm, /<span class="fl-half fl-out"><\/span><span class="fl-axis"><\/span><span class="fl-half fl-in"><span class="fl-fill" style="width:4.8%"><\/span><\/span>/);
-  assert.match(farm, /<span class="mk-sub">Top inflow: 东方海洋<\/span>/);
+  assert.match(farm, /<span class="mk-sub">Top est\. inflow: 东方海洋<\/span>/);
   assert.doesNotMatch(farm, /data-action="openMarket"/, 'a sector opens no page');
   assert.match(farm, /<span class="mk-who"><span class="mk-nm"><b>农林牧渔<\/b>/);
   assert.deepEqual(cellsOf(farm).slice(1).map(c => [c.cls, c.text]), [['r down', `${MINUS}2.04%`], ['r fl-c-bar up', '+¥996M'], ['r up', '+4.05%'], ['r up', '+¥520M'], ['r down', `${MINUS}¥68M`]]);
@@ -178,9 +178,10 @@ test('Crypto: each chain in circulation, then each window; all dollar stablecoin
   assert.match(line, /not buying of any coin/);
   assert.match(line, /2026-12-05/);
   assert.match(html, /<p class="fl-note">A window&#39;s change counts only the stablecoins that have a figure at its start\.<\/p>/);
-  // a total's window the market does not give is empty, as Taiwan's groups are
+  // a total's window the market withholds is a figure not given: the dash, as on any row (only Taiwan's groups, which a total never has,
+  // are empty)
   const total = cellsOf(rowOf(draw(cryptoChain({ total: { name: 'All dollar stablecoins', amount: 280e9, flows: { supply: { '1d': -410e6, '7d': null, '30d': null } } } })), 'All dollar stablecoins'));
-  assert.deepEqual(total.slice(1).map(c => c.text), ['$280.00B', `${MINUS}$410M`, '', '']);
+  assert.deepEqual(total.slice(1).map(c => [c.cls, c.text]), [['r', '$280.00B'], ['r down', `${MINUS}$410M`], ['r flat', NONE], ['r flat', NONE]]);
 });
 
 test('every figure cell is set right; only the name cells are not', () => {
@@ -242,7 +243,60 @@ test("in Chinese: the estimate is 估算 and the southbound line says it is no e
     assert.match(lines(draw(twSector()))[0], /TWSE/);
     // the market's notes, as they come
     assert.match(draw(twSector()), /<p class="fl-note">212 of TWSE&#39;s rows/);
+    // the estimate's one label on both lines; the lead says it ranks by the estimate
+    assert.match(lines(cn)[0], /^主力净流入估算：Eastmoney /);
+    assert.match(lines(draw(usSector()))[1], /^主力净流入估算：Eastmoney /);
+    assert.match(rowOf(cn, '农林牧渔'), /<span class="mk-sub">估算流入最多：东方海洋<\/span>/);
   });
+});
+
+test("a row of a closed set is the page's word by its id, in both languages; any other row keeps the market's name", () => {
+  const US = { XLK: ['Technology', '科技'], XLF: ['Financials', '金融'], XLV: ['Health care', '医疗保健'], XLY: ['Consumer discretionary', '可选消费'],
+    XLP: ['Consumer staples', '必需消费'], XLE: ['Energy', '能源'], XLI: ['Industrials', '工业'], XLB: ['Materials', '原材料'], XLU: ['Utilities', '公用事业'],
+    XLRE: ['Real estate', '房地产'], XLC: ['Communication services', '通信服务'] };
+  // the market's names put aside: what is drawn is the page's
+  const renamed = t => ({ ...t, rows: t.rows.map(r => ({ ...r, name: `market ${r.id}` })), ...(t.total ? { total: { ...t.total, name: 'market total' } } : {}) });
+  for (const [lang, table, i] of [['en', EN, 0], ['zh', ZH, 1]]) {
+    withTable(table, () => {
+      const us = draw(renamed(usSector()));
+      for (const [id, words] of Object.entries(US)) {
+        assert.match(us, new RegExp(`data-id="stock:${id}"><span class="mk-nm"><b>${words[i]}</b><span class="mk-sub">${id}</span>`), `${lang} ${id}`);
+      }
+      assert.deepEqual(heads(draw(renamed(krMarket()))), [['Individuals', 'Foreigners', 'Institutions'], ['个人', '外资', '机构']][i]);
+      const legs = draw(renamed(hkMarket()));
+      for (const leg of [['Southbound · Shanghai', 'Southbound · Shenzhen'], ['港股通（沪）', '港股通（深）']][i]) assert.match(legs, new RegExp(`<b>${leg}</b>`), `${lang} ${leg}`);
+      assert.match(draw(renamed(twSector())), new RegExp(`<tr class="fl-total"><td class="mk-c-name"><span class="mk-who"><span class="mk-nm"><b>${['All listed companies', '全部上市公司'][i]}</b>`));
+      assert.match(draw(renamed(cryptoChain())), new RegExp(`<tr class="fl-total"><td class="mk-c-name"><span class="mk-who"><span class="mk-nm"><b>${['All dollar stablecoins', '全部美元稳定币'][i]}</b>`));
+      assert.doesNotMatch(us + draw(renamed(krMarket())) + legs, /market /, "none of these rows draws the market's name");
+      // an industry, a share and a chain keep theirs
+      assert.match(draw(renamed(twSector())), /<b>market 24<\/b>/);
+      assert.match(draw(renamed(cnStock())), /<b>market 600519<\/b>/);
+      assert.match(draw(renamed(cryptoChain())), /<b>market base<\/b>/);
+    });
+  }
+  // a fund the page does not know: the market's name, escaped, its ticker under it
+  const extra = { id: 'XLSR', name: 'Semis <new> & co', changePct: 0.5, flows: { creations: { '1d': 1e6, '5d': 2e6, '20d': 3e6 }, estimate: { '1d': 1e5 } }, opens: { venue: 'cboe', symbol: 'XLSR' } };
+  const html = draw(usSector({ rows: [extra, ...usSector().rows] }));
+  assert.match(html, /data-id="stock:XLSR"><span class="mk-nm"><b>Semis &lt;new&gt; &amp; co<\/b><span class="mk-sub">XLSR<\/span>/);
+});
+
+test("US with Eastmoney down (Review Focus 5): the creations' line alone; the estimate column and Change kept, each a dash; the market's note; no partial line", () => {
+  // as the market answers it (market/src/live/flows-source.ts usSectorTable): creations alone, no change, turnover or estimate on a row,
+  // and the note saying whose figure was not read
+  const rows = usSector().rows.map(({ changePct: _c, turnover: _t, flows: { estimate: _e, ...flows }, ...r }) => ({ ...r, flows }));
+  const down = usSector({ measures: [usSector().measures[0]], rows, notes: ["Eastmoney's estimate was not read"] });
+  const html = draw(down);
+  assert.equal(lines(html).length, 1);
+  assert.match(lines(html)[0], /^Creations less redemptions: /);
+  assert.deepEqual(heads(html), ['Sector', 'Change', '1 day', '5 days', '20 days', 'Est. main inflow, 1 day']);
+  for (const [id, words] of [['XLK', 'Technology'], ['XLF', 'Financials'], ['XLV', 'Health care']]) {
+    const cells = cellsOf(rowOf(html, words));
+    assert.deepEqual([cells[1], cells.at(-1)], [{ cls: 'r flat', text: NONE }, { cls: 'r flat', text: NONE }], `${id}: change and estimate not given`);
+    assert.notEqual(cells[2].text, NONE, `${id}: its creations drawn`);
+  }
+  assert.doesNotMatch(html, />[^<]*\$0</, 'no figure drawn as 0');
+  assert.match(html, /<p class="fl-note">Eastmoney&#39;s estimate was not read<\/p>/);
+  assert.doesNotMatch(html, /fl-partial/);
 });
 
 test('Markets › Flows on the screen: no search box and no other tab\'s filter, the Region pill alone', () => {
