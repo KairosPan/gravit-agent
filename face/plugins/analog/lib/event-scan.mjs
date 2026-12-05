@@ -23,6 +23,13 @@
  * flagged `splitsUnopened`, and still measured, the bars having confirmed its factor. The present case's anchors are
  * measured like the events, are in no group, and may carry a source, `verified` and a note, checked the same way; an
  * anchor's source may be left out.
+ *
+ * Deals, each part only when the call uses it, so a call that names no `deal`, `stage`, `gone` or `also` gets the view
+ * it always got: a case carries the `deal`, `stage` and `gone` its event named; a `gone` event's history is never read,
+ * its symbol (given or null) is never asked of the keep, and it is kept unmeasured with `GONE_WORDS` under the id
+ * `ev-gone<i>-<date>`, `i` its index in the call; when any event names a deal the cases are in `orderWithDeals`' order
+ * and the view holds `deals` and `coverage.deals`; the present case's other side (`query.also`) is read fresh and
+ * measured at the same anchors, its anchors numbered `q2-1`, `q2-2`, ….
  */
 import {
   BASES, DEFAULT_HORIZONS, DEFAULT_HORIZONS_DAY0_CLOSE, ELSEWHERE, ELSEWHERE_OVER, HORIZONS_MAX, HORIZON_MAX,
@@ -30,7 +37,8 @@ import {
 } from "./events.mjs";
 import { SPLITS_MAX, TIE_TOLERANCE, tiePrice } from "./price-tie.mjs";
 import { CALENDAR_DAYS, checkDayZero } from "./sessions.mjs";
-import { groupPaths, orderCases, summarizeEvents } from "./event-summary.mjs";
+import { groupPaths, orderCases, orderWithDeals, summarizeEvents } from "./event-summary.mjs";
+import { GONE_WORDS, dealCounts, dealsOf } from "./deals.mjs";
 import { normalizeSymbol } from "./symbols.mjs";
 import { MIN_GROUP } from "./stats.mjs";
 import { POST, PRE, dateOf } from "./windows.mjs";
@@ -67,17 +75,24 @@ import { refuse } from "./errors.mjs";
  *   `rel` is against (`self`: the stock's own path); `factor` the split factor a price was divided by, under `price`
  * @typedef {{ price: number | null, statedOpen: number | null }} PriceOut a case's stated price and first-day open,
  *   as given (null under any base but `price`)
- * @typedef {{ id: string, symbol: string, label: string, group: string, date: string, timing: string, source: string,
- *   note: string | null, claimed: boolean, opened: boolean, verified: boolean } & PriceOut & Measured} EventCase
+ * @typedef {{ id: string, symbol: string | null, label: string, group: string, date: string, timing: string,
+ *   source: string, note: string | null, claimed: boolean, opened: boolean, verified: boolean, deal?: string,
+ *   stage?: string, gone?: true } & PriceOut & Measured} EventCase `deal`, `stage` and `gone` as its event named them,
+ *   absent when it named none; `symbol` null only on a `gone` case that gave none
  * @typedef {{ claimed: boolean, opened: boolean, verified: boolean }} Checked
  * @typedef {{ id: string, label: string, date: string, timing: string, source: string | null, note: string | null }
  *   & Checked & PriceOut & Measured} Anchor
  * @typedef {{ symbol: string | null, source: string | null, words: string | null, firstBar: string | null,
  *   short: boolean }} BenchmarkRead
+ * @typedef {{ symbol: string, latest: string | null, today: string | null, sessionOpen: boolean, words: string | null,
+ *   source: string | null, short: boolean, firstBar: string | null, anchors: Anchor[] }} AlsoRead the present deal's
+ *   other side, read fresh and measured at the present case's anchors
+ * @typedef {import("./deals.mjs").Deal} Deal
+ * @typedef {import("./deals.mjs").DealCounts} DealCounts
  * @typedef {{ kind: "events", version: 2, at: string, title: string,
  *   query: null | { symbol: string, readDate: string, latest: string | null, today: string | null,
  *     sessionOpen: boolean, words: string | null, source: string | null, short: boolean, firstBar: string | null,
- *     anchors: Anchor[] },
+ *     anchors: Anchor[], also?: AlsoRead },
  *   parameters: { base: Base, horizons: number[], benchmark: string | null, against: Against, volumeBase: number,
  *     minVolumes: number, quiet: number, elsewhere: number, elsewhereOver: number, neighbours: number,
  *     minGroup: number, pre: number, post: number, tieTolerance: number, calendarDays: number },
@@ -87,12 +102,13 @@ import { refuse } from "./errors.mjs";
  *     short: Array<{ symbol: string, source: string, firstBar: string }>, adjustment: string[],
  *     market: { source: string | null, words: string | null, firstBar: string | null, short: boolean },
  *     benchmark: BenchmarkRead, skipped: number, listed: number,
- *     sessionBars: number, readFrom: string | null, deadline: boolean },
+ *     sessionBars: number, readFrom: string | null, deadline: boolean, deals?: DealCounts },
  *   groups: { all: EventSummary, named: Array<{ name: string, summary: EventSummary, paths: Paths | null }> },
- *   cases: EventCase[], windowsDropped: 0 }} EventsView `against` is `benchmark` when a benchmark was asked and its
+ *   cases: EventCase[], windowsDropped: 0, deals?: Deal[] }} EventsView `against` is `benchmark` when a benchmark was asked and its
  *   history read, else `raw`; `market` is SPY's read, `benchmark` the benchmark's; `noContext` counts the measured
  *   cases whose first change has no figure against the benchmark; `skipped` and `listed` count cases, the unmeasured
- *   ones included (an unmeasured case keeps the `listed` and `skipped` day 0's check found, when it ran)
+ *   ones included (an unmeasured case keeps the `listed` and `skipped` day 0's check found, when it ran); `query.also`
+ *   is there only when the call named the other side, `deals` and `coverage.deals` only when an event named a deal
  */
 
 /** The most events one scan takes. */
@@ -549,9 +565,13 @@ export async function scanEvents({
   const { title, events, query, base, horizons, benchmark } = normalizeEvents({
     title: rawTitle, events: rawEvents, query: rawQuery, base: rawBase, horizons: rawHorizons, benchmark: rawBenchmark,
   });
-  const companies = [...new Set(events.map((e) => e.symbol))];
-  /** @type {string[]} SPY always, the present case's company and the benchmark, each read fresh */
-  const fresh = [...new Set([...(query === null ? [] : [query.symbol]), MARKET_SYMBOL, ...(benchmark === null ? [] : [benchmark])])];
+  /** @type {string[]} the companies of the events not marked gone */
+  const companies = [...new Set(events.flatMap((e) => (e.gone || e.symbol === null ? [] : [e.symbol])))];
+  /** @type {string[]} SPY always, the present case's company, its other side and the benchmark, each read fresh */
+  const fresh = [...new Set([
+    ...(query === null ? [] : [query.symbol, ...(query.also === undefined ? [] : [query.also])]), MARKET_SYMBOL,
+    ...(benchmark === null ? [] : [benchmark]),
+  ])];
   const got = await keep.histories([...new Set([...companies, ...fresh])], { fresh, deadlineMs });
   if (got.down && got.read.size === 0) {
     throw refuse.marketUnreachable([...got.refused.values()][0] ?? "the market did not answer");
@@ -573,15 +593,19 @@ export async function scanEvents({
   };
 
   /** @type {EventCase[]} */
-  const asked = events.map((e) => {
-    const m = measure(e.symbol, e, e);
+  const asked = events.map((e, i) => {
+    const m = e.gone || e.symbol === null ? unmeasured(GONE_WORDS) : measure(e.symbol, e, e);
     return {
-      id: `ev-${e.symbol}-${e.date}`, symbol: e.symbol, label: e.label, group: e.group, date: e.date, timing: e.timing,
-      source: e.source, note: e.note, price: e.price, statedOpen: e.statedOpen, ...m,
-      ...checkClaim(e.verified, e.source, opened, m),
+      id: e.gone ? `ev-gone${i}-${e.date}` : `ev-${e.symbol}-${e.date}`, symbol: e.symbol, label: e.label,
+      group: e.group, date: e.date, timing: e.timing, source: e.source, note: e.note,
+      ...(e.deal === undefined ? {} : { deal: e.deal }), ...(e.stage === undefined ? {} : { stage: e.stage }),
+      ...(e.gone ? { gone: /** @type {true} */ (true) } : {}),
+      price: e.price, statedOpen: e.statedOpen, ...m, ...checkClaim(e.verified, e.source, opened, m),
     };
   });
-  const cases = orderCases(asked, against);
+  const dealt = events.some((e) => e.deal !== undefined);
+  const cases = dealt ? orderWithDeals(asked, against) : orderCases(asked, against);
+  const deals = dealt ? dealsOf(cases) : null;
   const measured = cases.filter((c) => c.state === "measured");
 
   /** @type {History[]} every history the view was measured on */
@@ -606,22 +630,34 @@ export async function scanEvents({
   /** @type {EventsView["query"]} */
   let present = null;
   if (query !== null) {
-    const h = got.read.get(query.symbol);
-    if (h !== undefined) used.push(h);
+    /**
+     * A company of the present case read and measured at the present case's anchors, its anchors' ids `<prefix>-1`, ….
+     * @param {string} symbol @param {string} prefix
+     * @returns {AlsoRead}
+     */
+    const readAt = (symbol, prefix) => {
+      const h = got.read.get(symbol);
+      if (h !== undefined) used.push(h);
+      return {
+        symbol,
+        latest: h === undefined ? null : dateOf(h.bars[h.bars.length - 1].t),
+        today: h === undefined ? null : h.today, sessionOpen: h === undefined ? false : h.sessionOpen,
+        words: h === undefined ? wordsOf(symbol) : null,
+        source: h === undefined ? null : h.source, short: h === undefined ? false : h.short,
+        firstBar: h === undefined ? null : h.firstBar,
+        anchors: query.anchors.map((a, i) => {
+          const m = measure(symbol, a, a);
+          return {
+            id: `${prefix}-${i + 1}`, label: a.label, date: a.date, timing: a.timing, source: a.source, note: a.note,
+            price: a.price, statedOpen: a.statedOpen, ...m, ...checkClaim(a.verified, a.source, opened, m),
+          };
+        }),
+      };
+    };
+    const { symbol, ...read } = readAt(query.symbol, "q");
     present = {
-      symbol: query.symbol, readDate: NEW_YORK.format(now()),
-      latest: h === undefined ? null : dateOf(h.bars[h.bars.length - 1].t),
-      today: h === undefined ? null : h.today, sessionOpen: h === undefined ? false : h.sessionOpen,
-      words: h === undefined ? wordsOf(query.symbol) : null,
-      source: h === undefined ? null : h.source, short: h === undefined ? false : h.short,
-      firstBar: h === undefined ? null : h.firstBar,
-      anchors: query.anchors.map((a, i) => {
-        const m = measure(query.symbol, a, a);
-        return {
-          id: `q-${i + 1}`, label: a.label, date: a.date, timing: a.timing, source: a.source, note: a.note,
-          price: a.price, statedOpen: a.statedOpen, ...m, ...checkClaim(a.verified, a.source, opened, m),
-        };
-      }),
+      symbol, readDate: NEW_YORK.format(now()), ...read,
+      ...(query.also === undefined ? {} : { also: readAt(query.also, "q2") }),
     };
   }
   if (spy !== undefined) used.push(spy);
@@ -646,7 +682,7 @@ export async function scanEvents({
     coverage: {
       asked: cases.length,
       measured: measured.length,
-      unmeasured: cases.filter((c) => c.state === "unmeasured").map((c) => ({ id: c.id, symbol: c.symbol, words: /** @type {string} */ (c.words) })),
+      unmeasured: cases.filter((c) => c.state === "unmeasured").map((c) => ({ id: c.id, symbol: c.symbol ?? "", words: /** @type {string} */ (c.words) })),
       verified,
       unverified: cases.length - verified,
       unopened: cases.filter((c) => c.flags.includes("unopened")).length,
@@ -673,6 +709,7 @@ export async function scanEvents({
       sessionBars,
       readFrom,
       deadline: timedOut.size > 0,
+      ...(deals === null ? {} : { deals: dealCounts(deals) }),
     },
     groups: {
       all: summarizeEvents(cases, horizons, against),
@@ -683,5 +720,6 @@ export async function scanEvents({
     },
     cases,
     windowsDropped: 0,
+    ...(deals === null ? {} : { deals }),
   };
 }
