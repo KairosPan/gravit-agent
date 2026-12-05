@@ -56,6 +56,24 @@ test("the header and a group row follow the horizons", async () => {
   assert.equal(otherLines.find((l) => l.startsWith("hired  "))!.split("  ").length, 2 + 6 + 1 + 2);
 });
 
+test("a median over fewer cases than its group says how many it is over", async () => {
+  // fourteen measured cases: eight reach +60, six (from index 120) end before it
+  const dates = [...Array.from({ length: 8 }, (_, i) => dateAt(92 + i)), ...Array.from({ length: 6 }, (_, i) => dateAt(120 + i))];
+  const view = await scanEvents({ title: "t", events: dates.map((date) => ev({ date })), keep: keepOf() });
+  assert.deepEqual(view.groups.named[0]!.summary.at.map((h) => h.n), [14, 14, 14, 14, 8]);
+  const fields = eventsDigest({ ...view, id: ID }).split("\n").find((l) => l.startsWith("hired  "))!.split("  ");
+  assert.equal(fields[1], "14");
+  assert.doesNotMatch(fields[2]!, / of /, "day 0 is over all fourteen");
+  assert.match(fields[6]!, /^[+−]?\d+\.\d% of 8$/, fields.join("  "));
+  assert.equal(fields.length, 2 + 5 + 1 + 2);
+});
+
+test("a group whose horizons all hold its count is written as before", async () => {
+  const view = await scanEvents({ title: "t", events: Array.from({ length: 8 }, (_, i) => ev({ date: dateAt(92 + i) })), keep: keepOf() });
+  const row = eventsDigest({ ...view, id: ID }).split("\n").find((l) => l.startsWith("hired  "))!;
+  assert.doesNotMatch(row, / of /, row);
+});
+
 test("the measurement line names the base, the benchmark and the horizons", async () => {
   const third = async (args: Record<string, unknown>, events = [ev()]) =>
     eventsDigest({ ...(await scanEvents({ title: "t", events, keep: keepOf(), ...args })), id: ID }).split("\n")[2];

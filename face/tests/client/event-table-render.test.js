@@ -197,6 +197,13 @@ test('a version 2 group with medians shows its first and last horizon', () => {
   assert.match(drawV2(), /不足 8 例/);
 });
 
+test('a version 2 group median over fewer cases than the group says how many, in parentheses after the figure', () => {
+  const at = EVENT_VIEW_V2.groups.named[0].summary.at.map(a => ({ ...a, n: a.k === 250 ? 8 : 14, median: a.k === 0 ? -0.05 : a.k === 250 ? 0.031 : 0.5 }));
+  const view = { ...EVENT_VIEW_V2, groups: { ...EVENT_VIEW_V2.groups, named: [{ ...EVENT_VIEW_V2.groups.named[0], summary: { ...EVENT_VIEW_V2.groups.named[0].summary, n: 14, at } }] } };
+  assert.match(drawV2(view), /<div class="et-median"><span class="et-median-label">中位数<\/span><span class="et-chip down"><span class="et-chip-label">当天<\/span>−5\.0%<\/span><span class="et-chip up"><span class="et-chip-label">250 天<\/span>\+3\.1% \(8 例\)<\/span><\/div>/);
+  assert.match(drawV2(view, EN), /<span class="et-chip-label">250 days?<\/span>\+3\.1% \(8 cases\)<\/span>/);
+});
+
 test('a case older than the benchmark\'s bars shows its raw chips, said to be raw, never a row of 尚无', () => {
   const old = c => (c.id === 'ev-SKPD-2021-03-10' ? { ...c, measure: { ...c.measure, changes: c.measure.changes.map(ch => ({ ...ch, x: null })) } } : c);
   const h = drawV2({ ...EVENT_VIEW_V2, cases: EVENT_VIEW_V2.cases.map(old) });

@@ -435,6 +435,7 @@ export const ZH = Object.freeze({
   'analog.table.ungrouped': '未分组',
   'analog.table.few': '不足 8 例，不给中位数，只看个案',
   'analog.table.median': '中位数',
+  'analog.table.medianOver': '{n} 例',
   'analog.table.caveats': '有幸存者偏差：已消失的公司量不到；各案例并不独立；这些只是一次搜索找到的事件；不是交易依据。',
   // a view with deals: its deals' coverage in the head (one deal's in words), a group whose rows of one deal stand
   // together, the present case with the other side of its deal, the caveats for deals

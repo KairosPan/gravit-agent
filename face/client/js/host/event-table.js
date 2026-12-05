@@ -6,7 +6,7 @@
 // A version 1 view is against the market (SPY) at fixed chips. A version 2 view (event analog redesign §4.5) says its base
 // and its benchmark in the head, has one chip per horizon it was measured at (each change against the benchmark, or raw
 // when the benchmark was not read), and a row its price, its split and whether its day 0 was a listing, the session after
-// its first bar, or skipped sessions.
+// its first bar, or skipped sessions; a group's median over fewer cases than its measured count carries that count.
 // A view with deals (event analogs for deals) counts its deals' coverage, and inside a group draws a deal's rows that share
 // a day as one block (numbered when the view holds several deals, headed by their stage or the deal, and knowing its deal
 // and the stage every line shares); a `gone` row is unmeasured with no link; a group with two measured rows of one deal is
@@ -175,13 +175,19 @@ function summaryOf(s) {
   return x0 === null && x60 === null ? null : { x0, x60 };
 }
 
-// version 2's: at its first and its last horizon, each labelled
+// version 2's: at its first and its last horizon, each labelled; a median over fewer cases than the group's measured
+// count (the summary's `n`) carries its horizon's count as `n`
 function summaryAtOf(s) {
   const at = list(s?.at).filter(a => Number.isInteger(a?.k));
   if (!at.length) return null;
   const ends = at.length === 1 ? [at[0]] : [at[0], at[at.length - 1]];
   if (ends.every(a => num(a.median) === null)) return null;
-  return ends.map(a => ({ label: horizonLabel(a.k), value: num(a.median) }));
+  const measured = num(s?.n);
+  return ends.map(a => {
+    const value = num(a.median);
+    const n = num(a.n);
+    return { label: horizonLabel(a.k), value, ...(value !== null && n !== null && measured !== null && n !== measured ? { n } : {}) };
+  });
 }
 
 // the base's words, one function per base the view may name; under no benchmark, day 0's open names no benchmark's open

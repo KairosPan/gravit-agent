@@ -4,7 +4,8 @@
  * Coverage first, then the title, the measurement line (the base, the benchmark, or `raw` and why, the horizons), one
  * line per anchor of the present case, where the benchmark's bars start when they were read short (a benchmark that
  * could not be read is said once, with its words, on the measurement line), the header and one row per group and
- * `all` with one figure per horizon, the measured cases in the view's order with one figure per horizon, the
+ * `all` with one figure per horizon (a median over fewer cases than the group's count says how many: `+52.9% of 8`),
+ * the measured cases in the view's order with one figure per horizon, the
  * unmeasured ones with the words that say why (or, cut, by their reason), what the flags mean, under `price` the price
  * sentence, and the fixed sentences. Every figure is the change against the benchmark, or the raw change when the view
  * is raw (`valueOf`).
@@ -150,11 +151,16 @@ export function header(horizons) {
   return ["group", "n", ...horizons.map(horizonName), `[${last} quartiles]`, `below 0 at ${first}`, `at ${last}`].join("  ");
 }
 
-/** @param {string} name @param {EventSummary} s */
+/**
+ * A group's row: its name, its count, its median at each horizon (with the horizon's count when that is not the group's),
+ * its quartiles and its two shares below zero.
+ * @param {string} name @param {EventSummary} s
+ */
 export function groupRow(name, s) {
   if (s.at.every((h) => h.median === null)) return `${name}  ${s.n}  too few to summarize`;
   return [
-    name, String(s.n), ...s.at.map((h) => pct(h.median)), `[${pct(s.q1)} … ${pct(s.q3)}]`,
+    name, String(s.n), ...s.at.map((h) => (h.median !== null && h.n !== s.n ? `${pct(h.median)} of ${h.n}` : pct(h.median))),
+    `[${pct(s.q1)} … ${pct(s.q3)}]`,
     whole(s.at[0]?.down), whole(s.at.at(-1)?.down),
   ].join("  ");
 }

@@ -4,7 +4,8 @@
 // A measured row carries its labelled chips and its link to the market page at its event; an unmeasured one is muted, with the
 // market's words as they came. Every text from the view is escaped and masked as a worker's words. A view still being read
 // is one line, a failed read its words, a view the face no longer keeps one line saying so and nothing else. A version 2
-// view (event analog redesign §4.5) says its base and benchmark in the head and has a chip per horizon; its row adds its
+// view (event analog redesign §4.5) says its base and benchmark in the head and has a chip per horizon; a group's median
+// over fewer cases than the group's measured count says that count after it; its row adds its
 // price, its split with the split record's link and that record's own badge, a listing day, a day 0 after the first bar, the
 // sessions day 0 skipped, no volume check (never on a listing day), an open far under its price among its flags and, for a
 // case older than the benchmark's bars, its raw chips said to be raw.
@@ -116,8 +117,10 @@ function groupHtml(group, foldId) {
   const name = group.name === null ? th('analog.table.ungrouped') : text(group.name);
   const heading = `<span class="et-group-name">${name}</span><span class="et-group-count">${thn('analog.table.group', group.count, { measured: group.measured })}</span>`;
   const s = group.summary;
-  // version 2's medians come labelled, at its first and last horizon; version 1's at day 0 and 60
-  const medians = s === null ? null : Array.isArray(s) ? s.map(m => chip({ label: m.label, text: pct(m.value), tone: toneOf(m.value) })).join('')
+  // version 2's medians come labelled, at its first and last horizon, one over fewer cases than the group's with their
+  // count after it; version 1's at day 0 and 60
+  const over = m => (Number.isInteger(m.n) ? ` (${t('analog.table.medianOver', { n: m.n })})` : '');
+  const medians = s === null ? null : Array.isArray(s) ? s.map(m => chip({ label: m.label, text: pct(m.value) + over(m), tone: toneOf(m.value) })).join('')
     : chip({ label: t('analog.chip.day0'), text: pct(s.x0), tone: toneOf(s.x0) }) + chip({ label: t('analog.chip.d60'), text: pct(s.x60), tone: toneOf(s.x60) });
   const summary = group.dependent === true ? `<div class="et-few">${th('analog.table.dependent')}</div>`
     : medians !== null ? `<div class="et-median"><span class="et-median-label">${th('analog.table.median')}</span>${medians}</div>`

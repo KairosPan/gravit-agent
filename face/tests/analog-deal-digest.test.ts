@@ -80,6 +80,16 @@ test("forty one-row deals of 48 characters, with the other side and three anchor
   for (let n = 1; n <= 40; n++) assert.ok(lines.some((l) => l.startsWith(`${n} ${"并".repeat(16)}…`)), `deal ${n} is named`);
 });
 
+test("the deals digest's group row says how many cases a median is over, as the event digest's does", async () => {
+  const dates = [...Array.from({ length: 8 }, (_, i) => dateAt(92 + i)), ...Array.from({ length: 6 }, (_, i) => dateAt(120 + i))];
+  const view = await scan(dates.map((date, i) => ev({ deal: `D${i}`, date })));
+  const row = dealsDigest(view).split("\n").find((l) => l.startsWith("one holder  "))!;
+  const fields = row.split("  ");
+  assert.equal(fields[1], "14");
+  assert.doesNotMatch(fields[2]!, / of /, row);
+  assert.match(fields[6]!, / of 8$/, row);
+});
+
 test("the deals refusal names its own bound and what to change", () => {
   const e = refuse.dealsDigestOverBound();
   assert.ok(e instanceof AnalogError && e.code === "INTERNAL");

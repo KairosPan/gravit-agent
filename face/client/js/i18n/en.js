@@ -434,6 +434,7 @@ export const EN = Object.freeze({
   'analog.table.ungrouped': 'No group',
   'analog.table.few': 'Fewer than 8 cases: no median, read each case',
   'analog.table.median': 'Median',
+  'analog.table.medianOver': '{n} cases',
   'analog.table.caveats': 'Survivorship leans these: companies that are gone cannot be measured. The cases are not independent. These are the events one search found. Not a basis for a trade.',
   // a view with deals: its deals' coverage in the head (one deal's in words), a group whose rows of one deal stand
   // together, the present case with the other side of its deal, the caveats for deals

@@ -208,6 +208,13 @@ test("a version 2 group's medians at its first and last horizon", () => {
   assert.equal(eventTableOf(EVENT_VIEW_V2_ID, EVENT_VIEW_V2).groups[0].summary, null, 'no medians, none');
 });
 
+test("a version 2 group's median over fewer cases than the group carries its horizon's count", () => {
+  // fourteen measured, eight of them reach 250 天
+  const at = EVENT_VIEW_V2.groups.named[0].summary.at.map(a => ({ ...a, n: a.k === 250 ? 8 : 14, median: a.k === 0 ? -0.0312 : a.k === 250 ? 0.0841 : 0.5 }));
+  const view = { ...EVENT_VIEW_V2, groups: { ...EVENT_VIEW_V2.groups, named: [{ ...EVENT_VIEW_V2.groups.named[0], summary: { ...EVENT_VIEW_V2.groups.named[0].summary, n: 14, at } }] } };
+  assert.deepEqual(zh(() => eventTableOf(EVENT_VIEW_V2_ID, view)).groups[0].summary, [{ label: '当天', value: -0.0312 }, { label: '250 天', value: 0.0841, n: 8 }]);
+});
+
 test('marketHref adds after only past 60', () => {
   const id = EVENT_VIEW_V2_ID;
   assert.equal(marketHref(id, 'IPO', '2026-11-19', 'ev-IPO-2026-11-19', 250), `#/markets/stock:IPO?at=2026-11-19&view=${id}&case=ev-IPO-2026-11-19&after=250`);
