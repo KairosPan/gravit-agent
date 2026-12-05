@@ -1,0 +1,135 @@
+/** STATE STREET: the US sector funds' creations and redemptions for the flows read (flows.ts), from the issuer's daily file of each of the
+ * eleven Select Sector SPDRs (`navhist-us-en-<ticker>.xlsx`: Date, NAV, Shares Outstanding, Total Net Assets, one row a day, newest first,
+ * a day behind). A day's creation is (shares that day − shares the day before) × NAV that day, the day before being the next row down
+ * that has a shares figure; 1d, 5d and 20d are the sums of the latest one, five and twenty days, to the cent; `asOf` is the latest day's
+ * date. A figure the file does not give is null, never 0: a day without shares is skipped, and a window holding a day without its NAV,
+ * or reaching past the file's days, is null. The files are read one at a time, SSGA_PACE_MS apart, each bounded at 8 s and 2 MB, through
+ * `politeHosts` limited to State Street's host (inside whatever shared guard the core hands in as `http`): a 403, a 429, a 451 or a
+ * redirect stops the read, and every fund not read by then is missing, as is a fund whose file does not answer or is not such a file. */
+import type { CnHttp, CnReply } from "./cn-http.ts";
+import { politeHosts, retryOnce, SSGA_HOST } from "./local-http.ts";
+import { XLSX_MAX_FILE_BYTES, xlsxRows } from "./xlsx-rows.ts";
+
+/** the eleven Select Sector SPDRs, each named by its sector, in the US table's order */
+export const US_SECTOR_FUNDS: readonly { ticker: string; name: string }[] = [
+  { ticker: "XLK", name: "Technology" }, { ticker: "XLF", name: "Financials" }, { ticker: "XLE", name: "Energy" },
+  { ticker: "XLV", name: "Health care" }, { ticker: "XLY", name: "Consumer discretionary" }, { ticker: "XLP", name: "Consumer staples" },
+  { ticker: "XLI", name: "Industrials" }, { ticker: "XLB", name: "Materials" }, { ticker: "XLU", name: "Utilities" },
+  { ticker: "XLRE", name: "Real estate" }, { ticker: "XLC", name: "Communication services" },
+];
+
+/** the pause between two files */
+export const SSGA_PACE_MS = 300;
+export const SSGA_TIMEOUT_MS = 8_000;
+const BASE = `https://${SSGA_HOST}/us/en/intermediary/library-content/products/fund-data/etfs/us`;
+const HEADERS = { accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, */*" };
+
+/** a fund's daily file */
+export const ssgaUrl = (ticker: string): string => `${BASE}/navhist-us-en-${ticker.toLowerCase()}.xlsx`;
+
+/** one fund's creations less redemptions in dollars by window, as of its latest day, with that day's NAV and total net assets */
+export interface FundCreations { asOf: string; nav: number; assets: number; d1: number | null; d5: number | null; d20: number | null }
+
+/** the header's four columns, found by name */
+const COLUMNS = { date: "Date", nav: "NAV", shares: "Shares Outstanding", assets: "Total Net Assets" } as const;
+/** the most days a window reaches back: twenty creations need twenty-one days with shares */
+const DAYS = 21;
+const MONTHS: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+
+/** a date as the file writes it (`03-Dec-2026`) as an ISO date, or null */
+function isoDate(s: string | undefined): string | null {
+  const m = /^([0-9]{1,2})-([A-Za-z]{3})-([0-9]{4})$/.exec((s ?? "").trim());
+  if (!m) return null;
+  const month = MONTHS[m[2]!.toLowerCase()];
+  const date = Number(m[1]);
+  if (month === undefined) return null;
+  const t = new Date(Date.UTC(Number(m[3]), month, date));
+  return t.getUTCMonth() === month && t.getUTCDate() === date ? t.toISOString().slice(0, 10) : null;
+}
+/** a cell's number, written plain or with an exponent (`6.83011794E8`); a blank, a dash or words are none, never 0 */
+function numberOf(s: string | undefined): number | null {
+  const t = (s ?? "").trim();
+  if (!/^-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/.test(t)) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+/** dollars to the cent (never -0) */
+const cents = (x: number): number => Math.round(x * 100) / 100 + 0;
+
+/** a fund's creations from its file's rows (xlsx-rows.ts): the header found by its four names, then the latest 21 days that have a shares
+ * figure, newest first. Null when there is no header, no such day, the latest day has no NAV or total net assets, or the days are not
+ * newest first. */
+export function creationsOf(rows: string[][]): FundCreations | null {
+  const names = Object.values(COLUMNS);
+  const h = rows.findIndex((r) => names.every((name) => r.some((c) => c.trim() === name)));
+  if (h < 0) return null;
+  const head = rows[h]!.map((c) => c.trim());
+  const col = { date: head.indexOf(COLUMNS.date), nav: head.indexOf(COLUMNS.nav), shares: head.indexOf(COLUMNS.shares), assets: head.indexOf(COLUMNS.assets) };
+  const days: Array<{ date: string; nav: number | null; shares: number; assets: number | null }> = [];
+  for (const r of rows.slice(h + 1)) {
+    if (days.length === DAYS) break;
+    // an empty row, a footnote, a day without shares: not a day of the read
+    const date = isoDate(r[col.date]), shares = numberOf(r[col.shares]);
+    if (date === null || shares === null) continue;
+    if (days.length > 0 && date >= days[days.length - 1]!.date) return null;
+    days.push({ date, nav: numberOf(r[col.nav]), shares, assets: numberOf(r[col.assets]) });
+  }
+  const latest = days[0];
+  if (!latest || latest.nav === null || latest.assets === null) return null;
+  /** the latest `n` days' creations summed; null when the file has fewer than n + 1 days with shares or one of the n has no NAV */
+  const sum = (n: number): number | null => {
+    if (days.length < n + 1) return null;
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      const day = days[i]!, before = days[i + 1]!;
+      if (day.nav === null) return null;
+      total += (day.shares - before.shares) * day.nav;
+    }
+    return cents(total);
+  };
+  return { asOf: latest.date, nav: latest.nav, assets: latest.assets, d1: sum(1), d5: sum(5), d20: sum(DAYS - 1) };
+}
+
+/** a status by which the host has said no: the read stops */
+const saysNo = (status: number): boolean => status === 403 || status === 429 || status === 451 || (status >= 300 && status < 400);
+
+export function usCreations(deps: { http: CnHttp; clock?: () => number; paceMs?: number }): {
+  funds(): Promise<{ got: Map<string, FundCreations>; missing: string[] }>;
+} {
+  const http = politeHosts(deps.http, [SSGA_HOST], deps.clock ? { clock: deps.clock } : {});
+  const paceMs = deps.paceMs ?? SSGA_PACE_MS;
+  const sleep = (ms: number): Promise<void> => new Promise((go) => { const h = setTimeout(go, ms); (h as { unref?: () => void }).unref?.(); });
+
+  /** one fund's file: its creations; null when it does not answer or is not such a file; "stop" when the host has said no or is paused */
+  async function read(ticker: string): Promise<FundCreations | null | "stop"> {
+    let reply: CnReply;
+    try {
+      reply = await retryOnce(() => http(ssgaUrl(ticker), { timeoutMs: SSGA_TIMEOUT_MS, maxBytes: XLSX_MAX_FILE_BYTES, headers: HEADERS }));
+    } catch (e) {
+      return (e as Error)?.message === "paused" ? "stop" : null;
+    }
+    if (saysNo(reply.status)) return "stop";
+    if (reply.status !== 200) return null;
+    const rows = xlsxRows(reply.bytes);
+    return rows === null ? null : creationsOf(rows);
+  }
+
+  return {
+    /** the eleven files, one at a time in the table's order: each fund read by its ticker, the rest missing by ticker */
+    async funds() {
+      const got = new Map<string, FundCreations>();
+      const missing: string[] = [];
+      let stopped = false;
+      for (const [i, fund] of US_SECTOR_FUNDS.entries()) {
+        if (!stopped) {
+          if (i > 0 && paceMs > 0) await sleep(paceMs);
+          const r = await read(fund.ticker);
+          if (r === "stop") stopped = true;
+          else if (r !== null) { got.set(fund.ticker, r); continue; }
+        }
+        missing.push(fund.ticker);
+      }
+      return { got, missing };
+    },
+  };
+}
