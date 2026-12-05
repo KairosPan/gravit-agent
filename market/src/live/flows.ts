@@ -17,6 +17,8 @@ export interface FlowMeasure { id: FlowMeasureId; method: string; source: string
 export type FlowFigures = Partial<Record<FlowWindow, number | null>> & { ofTurnover?: number | null; ofAssets?: number | null };
 export interface FlowRow {
   id: string; name: string; sub?: string; changePct?: number | null; turnover?: number | null;
+  /** what is there now, where the measure is a change in a stock of something: a chain's dollar stablecoins in circulation */
+  amount?: number | null;
   flows: Partial<Record<FlowMeasureId, FlowFigures>>;
   parts?: { foreign: number; trusts: number; dealers: number };
   lead?: { id: string; name: string }; opens?: { venue: string; symbol: string };
@@ -24,7 +26,7 @@ export interface FlowRow {
 export interface FlowTable {
   region: FlowRegion; unit: FlowUnit; currency: "USD" | "CNY" | "HKD" | "TWD" | "KRW";
   window: FlowWindow; windows: FlowWindow[]; sort: "in" | "out";
-  measures: FlowMeasure[]; rows: FlowRow[]; total?: { name: string; flows: FlowRow["flows"] };
+  measures: FlowMeasure[]; rows: FlowRow[]; total?: { name: string; amount?: number | null; flows: FlowRow["flows"] };
   read: { rows: number; of: number | null; missing?: string[] }; notes: string[];
 }
 /** a checked ask; no `window` when the ask named none (the table's first is read) */

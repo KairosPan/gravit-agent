@@ -18,6 +18,8 @@ export const OPTION_HOSTS: readonly string[] = [DERIBIT_HOST, OKX_HOST, NASDAQ_H
 export const ORNN_HOSTS: readonly string[] = ["data.ornn.com", "api.ornnai.com"];
 /** State Street's daily fund files (flows-us.ts): the sector funds' shares outstanding and NAV */
 export const SSGA_HOST = "www.ssga.com";
+/** DefiLlama's stablecoins (flows-crypto.ts): each dollar stablecoin's supply by chain */
+export const LLAMA_HOST = "stablecoins.llama.fi";
 
 export const PAUSE_MS = 900_000;
 
@@ -53,9 +55,9 @@ export function politeHosts(
   };
 }
 
-/** every local source's hosts but Eastmoney's (whose one client the core hands Hong Kong and the indices alike), the option sources', Ornn's
- * and State Street's */
-export const LOCAL_HOSTS: readonly string[] = [...HK_HOSTS, ...NAVER_HOSTS, ...TWSE_HOSTS, ...OPTION_HOSTS, ...ORNN_HOSTS, SSGA_HOST];
+/** every local source's hosts but Eastmoney's (whose one client the core hands Hong Kong and the indices alike), the option sources', Ornn's,
+ * State Street's and DefiLlama's */
+export const LOCAL_HOSTS: readonly string[] = [...HK_HOSTS, ...NAVER_HOSTS, ...TWSE_HOSTS, ...OPTION_HOSTS, ...ORNN_HOSTS, SSGA_HOST, LLAMA_HOST];
 /** THE ONE GUARD the market's core builds over every local host and hands to Hong Kong, Korea, Taiwan and the indices as their `http`, so a
  * host that pauses for one source (Tencent for Hong Kong's shares and the indices, Naver for Korea and the indices, TWSE for Taiwan and TAIEX)
  * is paused for all; the option sources (Deribit, OKX, Nasdaq) and Ornn take it too, so each of their hosts has one pause; each source's own `politeHosts` inside it still limits that source to its own hosts */
