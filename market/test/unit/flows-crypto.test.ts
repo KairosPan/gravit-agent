@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { isRefusal, type Refusal } from "../../src/core/errors.ts";
 import type { CnHttp, CnReply } from "../../src/live/cn-http.ts";
-import { cryptoFlows, LLAMA_URL } from "../../src/live/flows-crypto.ts";
+import { cryptoFlows, LLAMA_URL, SUPPLY_LEFT_OUT_MAX } from "../../src/live/flows-crypto.ts";
 import type { FlowPart, FlowRow } from "../../src/live/flows.ts";
 import { LLAMA_HOST, LOCAL_HOSTS } from "../../src/live/local-http.ts";
 
@@ -11,6 +11,7 @@ type Asset = { symbol: string; pegType: string; chainCirculating: Record<string,
 type Reply = { peggedAssets: Asset[] };
 const BODY = readFileSync(new URL("../fixtures/flows/crypto-stablecoins.json", import.meta.url), "utf8");
 const LLAMA = JSON.parse(BODY) as Reply;
+const PARTIAL = "A window's change counts only the stablecoins that have a figure at its start.";
 
 const text = (s: string, status = 200): CnReply => ({ status, bytes: new TextEncoder().encode(s) });
 const part = (v: FlowPart | Refusal): FlowPart => { if (isRefusal(v)) throw new Error(`refused: ${v.message}`); return v; };
@@ -28,27 +29,43 @@ function net(answer: (n: number) => CnReply = () => text(BODY)) {
 const read = async (reply: Reply | string = BODY): Promise<FlowPart | Refusal> =>
   cryptoFlows({ http: net(() => text(typeof reply === "string" ? reply : JSON.stringify(reply))).http, clock: CLOCK }).chains();
 
-// ---- a chain's figures, worked out here apart from the module -----------------------------------------------------------------------
-const PREVIOUS = { "1d": "circulatingPrevDay", "7d": "circulatingPrevWeek", "30d": "circulatingPrevMonth" } as const;
-/** over the dollar-pegged assets on the chain: what is in circulation now, and each window's current less the previous figure, summed
- * over the assets that have that figure (null when none has) */
-function chainOf(reply: Reply, chain: string): { amount: number; "1d": number | null; "7d": number | null; "30d": number | null } {
-  const out = { amount: 0, "1d": null as number | null, "7d": null as number | null, "30d": null as number | null };
+/** a hand-made asset: on each chain its figure now and a day, a week and a month before (undefined: no figure, written `{}` as DefiLlama does) */
+type Held = [now: number, day: number | undefined, week: number | undefined, month: number | undefined];
+function asset(symbol: string, on: Record<string, Held>, pegType = "peggedUSD"): Asset {
+  const fig = (n: number | undefined): Figure => (n === undefined ? {} : { [pegType]: n });
+  return { symbol, pegType, chainCirculating: Object.fromEntries(Object.entries(on).map(([chain, [now, day, week, month]]) =>
+    [chain, { current: fig(now), circulatingPrevDay: fig(day), circulatingPrevWeek: fig(week), circulatingPrevMonth: fig(month) }])) };
+}
+
+// ---- the figures, worked out here apart from the module -----------------------------------------------------------------------------
+type W = "1d" | "7d" | "30d";
+const PREVIOUS: Record<W, string> = { "1d": "circulatingPrevDay", "7d": "circulatingPrevWeek", "30d": "circulatingPrevMonth" };
+const WINDOWS = Object.keys(PREVIOUS) as W[];
+/** over the dollar-pegged assets on the chains `keep` passes: what is in circulation now; each window's current less the previous figure,
+ * summed over the assets that have it (null when none has); and what the assets without it hold now */
+function tallyOf(reply: Reply, keep: (chain: string) => boolean) {
+  const t = { amount: 0, change: { "1d": null, "7d": null, "30d": null } as Record<W, number | null>, leftOut: { "1d": 0, "7d": 0, "30d": 0 } as Record<W, number> };
   for (const a of reply.peggedAssets) {
-    const on = a.pegType === "peggedUSD" ? a.chainCirculating[chain] : undefined;
-    const current = on?.current?.peggedUSD;
-    if (typeof current !== "number") continue;
-    out.amount += current;
-    for (const [w, key] of Object.entries(PREVIOUS) as Array<[keyof typeof PREVIOUS, string]>) {
-      const before = on![key]?.peggedUSD;
-      if (typeof before === "number") out[w] = (out[w] ?? 0) + current - before;
+    if (a.pegType !== "peggedUSD") continue;
+    for (const [chain, on] of Object.entries(a.chainCirculating)) {
+      const current = on.current?.peggedUSD;
+      if (!keep(chain) || typeof current !== "number") continue;
+      t.amount += current;
+      for (const w of WINDOWS) {
+        const before = on[PREVIOUS[w]]?.peggedUSD;
+        if (typeof before === "number") t.change[w] = (t.change[w] ?? 0) + current - before;
+        else t.leftOut[w] += current;
+      }
     }
   }
-  return out;
+  return t;
 }
+const chainOf = (reply: Reply, chain: string) => tallyOf(reply, (c) => c === chain);
 const chainsOf = (reply: Reply): string[] =>
   [...new Set(reply.peggedAssets.filter((a) => a.pegType === "peggedUSD").flatMap((a) => Object.keys(a.chainCirculating)))];
+const largestOf = (reply: Reply): string[] => chainsOf(reply).sort((a, b) => chainOf(reply, b).amount - chainOf(reply, a).amount).slice(0, 12);
 const supply = (r: { flows: FlowRow["flows"] }) => r.flows.supply!;
+const rowNamed = (p: FlowPart, name: string): FlowRow => p.rows.find((r) => r.name === name)!;
 
 describe("cryptoFlows().chains()", () => {
   it("asks DefiLlama's stablecoins once, bounded at 8 s and 2 MB; the host joins the shared guard", async () => {
@@ -63,8 +80,7 @@ describe("cryptoFlows().chains()", () => {
 
   it("the 12 chains with the most dollar stablecoins, largest first; each id the name lower-cased with dashes; asOf the read's UTC date", async () => {
     const p = part(await read());
-    const largest = chainsOf(LLAMA).sort((a, b) => chainOf(LLAMA, b).amount - chainOf(LLAMA, a).amount).slice(0, 12);
-    expect(p.rows.map((r) => r.name)).toEqual(largest);
+    expect(p.rows.map((r) => r.name)).toEqual(largestOf(LLAMA));
     expect(p.rows.map((r) => r.id)).toEqual(["ethereum", "tron", "bsc", "solana", "hyperliquid-l1", "base", "arbitrum", "polygon", "arc", "x-layer", "tempo", "plasma"]);
     expect(p).toMatchObject({ asOf: "2026-12-06", of: 12, missing: [] });
     expect(p.rows.every((r) => r.sub === undefined && Object.keys(r.flows).join() === "supply")).toBe(true);
@@ -73,10 +89,9 @@ describe("cryptoFlows().chains()", () => {
   it("Ethereum: the amount in circulation, and 1d, 7d and 30d each current less the previous figure", async () => {
     const eth = part(await read()).rows.find((r) => r.id === "ethereum")!;
     const want = chainOf(LLAMA, "Ethereum");
+    expect(WINDOWS.map((w) => want.leftOut[w])).toEqual([0, 0, 0]);
     expect(eth.amount).toBeCloseTo(want.amount, 2);
-    expect(supply(eth)["1d"]).toBeCloseTo(want["1d"]!, 2);
-    expect(supply(eth)["7d"]).toBeCloseTo(want["7d"]!, 2);
-    expect(supply(eth)["30d"]).toBeCloseTo(want["30d"]!, 2);
+    for (const w of WINDOWS) expect(supply(eth)[w]).toBeCloseTo(want.change[w]!, 2);
     expect(Object.keys(supply(eth))).toEqual(["1d", "7d", "30d"]);
   });
 
@@ -90,36 +105,98 @@ describe("cryptoFlows().chains()", () => {
     expect(LLAMA.peggedAssets.filter((a) => a.pegType !== "peggedUSD").map((a) => a.pegType)).toEqual(["peggedVAR", "peggedVAR"]);
   });
 
-  it("an asset without a previous figure is not in that window's change; a chain where no asset has it is null there, never minus its current", async () => {
-    const reply: Reply = { peggedAssets: [
-      { symbol: "AAA", pegType: "peggedUSD", chainCirculating: {
-        Alpha: { current: { peggedUSD: 100 }, circulatingPrevDay: { peggedUSD: 90 }, circulatingPrevWeek: { peggedUSD: 120 }, circulatingPrevMonth: {} },
-        "Beta Chain": { current: { peggedUSD: 50 }, circulatingPrevDay: { peggedUSD: 50 }, circulatingPrevWeek: {}, circulatingPrevMonth: { peggedUSD: 10 } },
-      } },
-      { symbol: "BBB", pegType: "peggedUSD", chainCirculating: {
-        "Beta Chain": { current: { peggedUSD: 30 }, circulatingPrevDay: { peggedUSD: 20 }, circulatingPrevWeek: {}, circulatingPrevMonth: {} },
-      } },
-      { symbol: "EEE", pegType: "peggedEUR", chainCirculating: {
-        Alpha: { current: { peggedEUR: 1e9 }, circulatingPrevDay: { peggedEUR: 1 }, circulatingPrevWeek: { peggedEUR: 1 }, circulatingPrevMonth: { peggedEUR: 1 } },
-      } },
-    ] };
-    const p = part(await read(reply));
-    expect(p.rows).toEqual([
-      { id: "alpha", name: "Alpha", amount: 100, flows: { supply: { "1d": 10, "7d": -20, "30d": null } } },
-      { id: "beta-chain", name: "Beta Chain", amount: 80, flows: { supply: { "1d": 10, "7d": null, "30d": 40 } } },
-    ]);
-    expect(p.total).toEqual({ name: "All dollar stablecoins", amount: 180, flows: { supply: { "1d": 20, "7d": -20, "30d": 40 } } });
+  it("a window no asset has a figure for is null, with no note, never minus its current", async () => {
+    const p = part(await read({ peggedAssets: [asset("AAA", { Alpha: [100, 90, 120, undefined] }), asset("EEE", { Alpha: [1e9, 1, 1, 1] }, "peggedEUR")] }));
+    expect(p.rows).toEqual([{ id: "alpha", name: "Alpha", amount: 100, flows: { supply: { "1d": 10, "7d": -20, "30d": null } } }]);
+    expect(p.total).toEqual({ name: "All dollar stablecoins", amount: 100, flows: { supply: { "1d": 10, "7d": -20, "30d": null } } });
+    expect(p.notes).toEqual([]);
   });
 
-  it("the total row sums every chain, not only the 12 drawn", async () => {
+  it("an asset holding 25% of a chain's supply has no figure a month before: the chain's 30d is not given and a note says so; the total, under 5% left out, gives its own and says it counts only the coins with a figure", async () => {
+    const p = part(await read({ peggedAssets: [
+      asset("AAA", { Alpha: [75, 70, 60, 50], Big: [10_000, 9_000, 8_000, 7_000] }),
+      asset("BBB", { Alpha: [25, 20, 10, undefined] }),
+    ] }));
+    expect(p.rows).toEqual([
+      { id: "big", name: "Big", amount: 10_000, flows: { supply: { "1d": 1_000, "7d": 2_000, "30d": 3_000 } } },
+      { id: "alpha", name: "Alpha", amount: 100, flows: { supply: { "1d": 10, "7d": 30, "30d": null } } },
+    ]);
+    // the total leaves out 25 of 10,100 a month back: its 30d is the change of the rest
+    expect(p.total).toEqual({ name: "All dollar stablecoins", amount: 10_100, flows: { supply: { "1d": 1_010, "7d": 2_030, "30d": 3_025 } } });
+    expect(p.notes).toEqual(["Alpha's 30d change is not given: 25% of its supply has no figure a month before", PARTIAL]);
+  });
+
+  it("an asset holding 2% of a chain's supply has no figure: the window is the others' change, and the general note is said once", async () => {
+    const p = part(await read({ peggedAssets: [
+      asset("AAA", { Alpha: [98, 90, 80, 70], Beta: [49, 50, 40, 30] }),
+      asset("BBB", { Alpha: [2, 1, undefined, undefined], Beta: [1, 1, 1, undefined] }),
+    ] }));
+    expect(p.rows).toEqual([
+      { id: "alpha", name: "Alpha", amount: 100, flows: { supply: { "1d": 9, "7d": 18, "30d": 28 } } },
+      { id: "beta", name: "Beta", amount: 50, flows: { supply: { "1d": -1, "7d": 9, "30d": 19 } } },
+    ]);
+    expect(p.total).toEqual({ name: "All dollar stablecoins", amount: 150, flows: { supply: { "1d": 8, "7d": 27, "30d": 47 } } });
+    expect(p.notes).toEqual([PARTIAL]);
+  });
+
+  it("chains where every asset has every figure have no note", async () => {
+    const p = part(await read({ peggedAssets: [asset("AAA", { Alpha: [100, 90, 80, 70] }), asset("BBB", { Alpha: [50, 50, 50, 50], Beta: [10, 5, 5, 5] })] }));
+    expect(p.rows.map((r) => supply(r))).toEqual([{ "1d": 10, "7d": 20, "30d": 30 }, { "1d": 5, "7d": 5, "30d": 5 }]);
+    expect(p.notes).toEqual([]);
+  });
+
+  it("the bound is exactly 5%: 5% left out still gives the window, just over does not", async () => {
+    expect(SUPPLY_LEFT_OUT_MAX).toBe(0.05);
+    const at = part(await read({ peggedAssets: [asset("AAA", { Alpha: [95, 95, 95, 90] }), asset("BBB", { Alpha: [5, 5, 5, undefined] })] }));
+    expect(supply(at.rows[0]!)["30d"]).toBe(5);
+    expect(supply(at.total!)["30d"]).toBe(5);
+    expect(at.notes).toEqual([PARTIAL]);
+    const over = part(await read({ peggedAssets: [asset("AAA", { Alpha: [94.99, 94.99, 94.99, 90] }), asset("BBB", { Alpha: [5.01, 5.01, 5.01, undefined] })] }));
+    expect(supply(over.rows[0]!)["30d"]).toBeNull();
+    expect(supply(over.total!)["30d"]).toBeNull();
+    expect(over.notes).toEqual([
+      "Alpha's 30d change is not given: 5% of its supply has no figure a month before",
+      "All dollar stablecoins' 30d change is not given: 5% of its supply has no figure a month before",
+    ]);
+  });
+
+  it("notes speak of the twelve drawn chains and the total alone: a thirteenth chain short of figures has none, the total short of them has its own", async () => {
+    const twelve = Object.fromEntries(Array.from({ length: 12 }, (_, i): [string, Held] => [`C${String(i + 1).padStart(2, "0")}`, [100, 100, 100, 100]]));
+    const p = part(await read({ peggedAssets: [
+      asset("AAA", { ...twelve, Thirteen: [0.5, 0.5, 0.5, 0.5] }),
+      asset("BBB", { Thirteen: [99, 99, 99, undefined] }),
+    ] }));
+    expect(p.rows.map((r) => r.name)).toEqual(Object.keys(twelve));
+    // 99 of 1,299.5 has no figure a month before: 7.6%, over the bound for the total
+    expect(supply(p.total!)).toEqual({ "1d": 0, "7d": 0, "30d": null });
+    expect(p.notes).toEqual(["All dollar stablecoins' 30d change is not given: 8% of its supply has no figure a month before"]);
+  });
+
+  it("the fixture: Tempo's 30d is not given (an asset with no figure a month before holds a quarter of it); the other drawn windows are, some counting only part", async () => {
     const p = part(await read());
-    const all = chainsOf(LLAMA).map((c) => chainOf(LLAMA, c));
-    const sumOf = (xs: Array<number | null>): number => xs.reduce<number>((s, x) => s + (x ?? 0), 0);
-    expect(all.length).toBeGreaterThan(100);
+    const drawn = largestOf(LLAMA).flatMap((chain) => {
+      const t = chainOf(LLAMA, chain);
+      return WINDOWS.map((w) => ({ chain, w, share: t.leftOut[w] / t.amount, change: t.change[w] }));
+    });
+    const over = drawn.filter((d) => d.share > 0.05);
+    expect(over.map((d) => `${d.chain} ${d.w}`)).toEqual(["Tempo 30d"]);
+    expect(Math.round(over[0]!.share * 100)).toBe(26);
+    const all = tallyOf(LLAMA, () => true);
+    expect(WINDOWS.every((w) => all.leftOut[w] / all.amount <= 0.05)).toBe(true);
+    expect(drawn.some((d) => d.share > 0 && d.share <= 0.05)).toBe(true);
+    expect(p.notes).toEqual([`Tempo's 30d change is not given: ${Math.round(over[0]!.share * 100)}% of its supply has no figure a month before`, PARTIAL]);
+    expect(supply(rowNamed(p, "Tempo"))["30d"]).toBeNull();
+    for (const d of drawn.filter((x) => x.share <= 0.05)) expect(supply(rowNamed(p, d.chain))[d.w], `${d.chain} ${d.w}`).toBeCloseTo(d.change!, 2);
+  });
+
+  it("the total row is every chain together, not only the 12 drawn", async () => {
+    const p = part(await read());
+    const all = tallyOf(LLAMA, () => true);
+    expect(chainsOf(LLAMA).length).toBeGreaterThan(100);
     expect(p.total!.name).toBe("All dollar stablecoins");
-    expect(p.total!.amount).toBeCloseTo(sumOf(all.map((c) => c.amount)), 0);
-    expect(p.total!.amount! - sumOf(p.rows.map((r) => r.amount!))).toBeGreaterThan(1e9);
-    for (const w of ["1d", "7d", "30d"] as const) expect(supply(p.total!)[w]).toBeCloseTo(sumOf(all.map((c) => c[w])), 0);
+    expect(p.total!.amount).toBeCloseTo(all.amount, 0);
+    expect(p.total!.amount! - p.rows.reduce((s, r) => s + r.amount!, 0)).toBeGreaterThan(1e9);
+    for (const w of WINDOWS) expect(supply(p.total!)[w]).toBeCloseTo(all.change[w]!, 0);
   });
 
   it("a status other than 200, a body that does not parse, no dollar stablecoins, a thrown ask: refused in the market's words", async () => {
