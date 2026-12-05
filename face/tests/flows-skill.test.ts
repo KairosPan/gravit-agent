@@ -1,13 +1,14 @@
 // face/tests/flows-skill.test.ts
 // The flows guide (flows spec 2026-12-05 §5.5): the mechanics skill a worker loads for a question about where money
 // moved in a market, and the one the sector-flows ability names. It is prose; these pins hold what the prose must
-// carry, its size and its frontmatter, as tests/analog-skill.test.ts holds the analog guide's.
+// carry, its size, its frontmatter and the README's row that names it, as tests/analog-skill.test.ts holds the analog guide's.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const SKILL = fileURLToPath(new URL("../../dsh/skills/mechanics/flows-guide/SKILL.md", import.meta.url));
+const README = fileURLToPath(new URL("../../dsh/README.md", import.meta.url));
 /** The whole file's budget, in bytes (the flows plan's Task 7). */
 const FILE_MAX = 5000;
 
@@ -87,6 +88,12 @@ test("the flows guide says what a longer piece may add and may not, and how an a
   for (const phrase of ["several windows side by side", "its own index", "a cross-market total", "main force", "three columns"]) {
     assert.ok(body.includes(phrase), phrase);
   }
+});
+
+test("dsh/README.md's mechanics row names the flows guide", () => {
+  const row = readFileSync(README, "utf8").split("\n").find((line) => line.startsWith("| `skills/mechanics/` |"));
+  assert.ok(row, "the README has a mechanics row");
+  assert.ok(row.includes("`flows-guide`"));
 });
 
 test("no word of the flows guide names a side or advises a trade", () => {

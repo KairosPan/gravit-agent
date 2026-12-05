@@ -18,7 +18,7 @@ Auditability, forward paper trading, and the operator's final judgment are how g
 
 ## How it works today
 
-**MARKET** is the market service in `market/` (`127.0.0.1:4821`). It serves keyless public reads, including US shares and A shares (China, via Tencent), an AKShare sidecar for A-share data, the Lunhui relay, and iFinD. It holds no wallet and writes nothing. The agent reads it through `mcp__market__*` (`market_explore`, `market_quotes`, `market_candles`, `market_book`, `market_akshare`). Those reads are live. Since 2026-10-24 the tree has no lookahead guard: a number read today is today's.
+**MARKET** is the market service in `market/` (`127.0.0.1:4821`). It serves keyless public reads, including US shares and A shares (China, via Tencent), an AKShare sidecar for A-share data, the Lunhui relay, and iFinD. It holds no wallet and writes nothing. The agent reads it through `mcp__market__*` (`market_explore`, `market_quotes`, `market_candles`, `market_book`, `market_option_chain`, `market_flows`, `market_akshare`, `market_wencai`). Those reads are live. Since 2026-10-24 the tree has no lookahead guard: a number read today is today's.
 
 **ACCOUNT** is the wallet service in `account/` (`127.0.0.1:4820`), the operator's Account. It serves no page of its own. The agent reaches it through a seat (`mcp__account__*`) on paper venues only. Every seat write stops for a card in the face (Gate 2) and again for the Account's own card. The operator uses the same Account by hand from the face's Trade screen, each act signed with the browser's device key under the Account's cap. A real venue the operator connects and trades by hand is the operator's own act. A strategy's evidence is the forward paper trade.
 

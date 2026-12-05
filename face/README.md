@@ -797,7 +797,7 @@ cd face && FACE_SMOKE=1 npx tsx --test tests/account-seat-smoke.test.ts
 
 It starts the Account's own stand-in (no network, no money), mounts the seat against it and
 proves the chain up to the Account's card (`DEVELOPMENT.md` §7.3); it also waits for the market
-row's six `mcp__market__market_*` tools and calls `market_explore` against the stand-in's own
+row's eight `mcp__market__market_*` tools and calls `market_explore` against the stand-in's own
 market, with no card.
 
 ### The market row — gravit's market reads
@@ -806,14 +806,17 @@ Since plan A2 (2026-11-03) the face composes a second project-owned MCP row, `mc
 (`src/market-row.ts`), right after the seat's: the market's own MCP server (`market/src/mcp.ts`,
 `npm run market:mcp`, stdio, server name `market`), spawned from the repo's `../market/` with this
 process's node and `market/`'s own `tsx`, against the market you run at `FACE_MARKET_URL`
-(default `http://127.0.0.1:4821`). Six reads, each marked read-only and never carded
+(default `http://127.0.0.1:4821`). Eight reads, each marked read-only and never carded
 (`mcp__market__` is not the seat's prefix): `market_explore` (what there is to trade, by tab or
 search), `market_quotes` (1–12 `venue|symbol` pairs; A shares by venue `china`),
-`market_candles`, `market_book` (the book and the latest trades) and `market_akshare`, the five
-keyless, and `market_wencai` (iFinD 问财 on the iFinD token the market alone holds, one
-natural-language question, `stock` or `fund` rows; the conversation and its workers hold it, the
-desk and the roles do not, and the market budgets its upstream calls per day). The market
-holds no key and no wallet; what the owner connected, and every write, stays the seat's — a
+`market_candles`, `market_book` (the book and the latest trades), `market_option_chain` (one
+option chain, view-only), `market_flows` (one region's flows table in its own measure,
+`../market/README.md` "Flows"; the conversation, its workers and the desk hold it, so a routine
+can read it after a close) and `market_akshare`, the seven keyless, and `market_wencai` (iFinD
+问财 on the iFinD token the market alone holds, one natural-language question, `stock` or `fund`
+rows; the conversation and its workers hold it, the desk and the roles do not, and the market
+budgets its upstream calls per day). The market holds no key and no wallet; what the owner
+connected, and every write, stays the seat's — a
 connected venue's own bars and book are `portfolio_live_candles` and `portfolio_live_book`. A
 market not answering is the market's one sentence, never a stall. `cd market && npm ci` once; a
 missing install is a logged spawn failure and a row with no tools. An operator patch may point it
@@ -2340,12 +2343,13 @@ keys are absent, not disabled, and the device line under the Account head says w
 Markets is organised by underlying (spec `docs/superpowers/specs/2026-11-19-markets-by-underlying-design.md`,
 G1–G8). One row of tabs under the search box (`Search markets`): the **Watchlist** first, a
 five-pointed star with no word on screen (`Watchlist` to a screen reader and on hover; filled
-while open), then **Crypto · Stocks · Indices · Commodities · Compute · FX · Pre-IPO · Macro & events**. The
+while open), then **Crypto · Stocks · Indices · Commodities · Compute · FX · Pre-IPO · Macro & events · Flows**. The
 list is fixed and no tab carries a count; an empty one shows its empty state. Markets opens on the
 Watchlist. The tab row scrolls sideways on a narrow screen; nothing else does.
 
-Every tab but the Watchlist draws up to three filters as pills, each opening a popover of single
-choices (`client/js/render/markets.js`; the view is `filtersOf` in `client/js/host/market-view.js`):
+Every tab but the Watchlist and Flows (its own controls, below) draws up to three filters as
+pills, each opening a popover of single choices (`client/js/render/markets.js`; the view is
+`filtersOf` in `client/js/host/market-view.js`):
 
 - **Region** (Stocks and Indices only): US by default, no "All"; US, China A, Hong Kong, Japan,
   Korea, Taiwan and India on both, Europe on Indices (greyed on Stocks: no source for European
@@ -2577,6 +2581,43 @@ dropped. The page: the settle with its unit and the change `vs previous settle`,
 their UTC dates with the market's three-month note, and Hand to gravit. A GPU's current value not
 answering leaves the settle facts drawn under the market's sentence (`Ornn's current value did not
 answer: the latest settle is shown`). All of it is view-only: no star, no Buy or Sell, never in All.
+
+#### Flows (spec 2026-12-05-market-flows §5.6)
+
+The **Flows** tab (`资金流向`), last in the row, is where money moved in one region, in that region's own
+measure: the market's `/api/flows` (`../market/README.md` "Flows") through the proxy's
+`/data/market/flows?region=&unit=&window=&sort=` (`client/js/wire/flows.js`; the view
+`client/js/host/flows-view.js`, the page `client/js/render/flows.js`; the choices are the store's
+`markets.flows`, set by the actions `flRegion`, `flUnit`, `flWindow` and `flSort`). It draws its own
+controls, not the other tabs' filters: **Region**, the pill and popover the other tabs use, listing
+US, China A, Hong Kong, Taiwan, Korea and Crypto (the tab opens on US each time it is chosen, as
+Stocks and Indices do); **Unit** where the region has two
+(China A and Taiwan `Sectors | Stocks`, Hong Kong `Stocks | Southbound`); **Window** where the table
+carries more than one (US 1, 5 and 20 days; China A 1, 5 and 10; Crypto 1, 7 and 30); **Sort**
+(`Inflow | Outflow`) on a stock table alone. No search box on this tab. Above the table, one line a
+measure says what its number is, whose and as of when, in the page's words per measure (the
+estimate's says it is a vendor's estimate from order sizes, not money counted; beside the US funds'
+creations it says it is the funds' own trading, another measure). The table is in the measure's own
+columns: the US funds' day change, creations at each window and the estimate's day; an estimate
+table's figure at the window asked with its bar (an outflow left of the axis, an inflow right),
+its share of turnover headed `Of turnover, 1 day`, and its other windows, a sector's top share by
+the estimate under its name (`Top est. inflow: <name>`); Taiwan's net, then foreign investors,
+investment trusts and dealers; Korea's three investor types side by side in one row; the two
+Stock Connect legs' net buying; a chain's amount in circulation and each window. Taiwan's and
+the chains' totals close their tables (a total's group cells empty: it has none). A row of a
+closed set is worded by the page in its language, by id — the eleven US sectors, Korea's three
+types, the two legs, the two totals; a share, an industry or a chain keeps the market's name. A
+figure the market did not give is —. A share's or a fund's row opens its page (`#/markets/stock:XLF`,
+`cn:600519`, `hk:02318`, `tw:2330`). Under the table, a partial read's line in the warning colour
+(`10 of 11 read. State Street did not answer for the other 1.`), then the market's notes as they
+come, in its English in both languages. A read that failed with nothing kept is the market's
+sentence alone (`Eastmoney is not answering: A-share flows cannot be read now`; `Flows cannot be
+read now.` when it gave none); a failure over a kept table is that sentence above it, and a table
+the proxy re-served is marked `As of the last read`. The tab keeps a table 20 s a query, as the
+proxy does, and reads again on the Markets screen's beat while it is open (about every 40 s, since a
+kept table is a few seconds younger than its keep at the next beat); an answer for choices the tab
+has left is dropped. All of it is view-only. The nine golden states are `markets-flows-us`, `-cn`,
+`-cn-stock`, `-hk`, `-tw`, `-kr`, `-crypto`, `-partial` and `-failed`, in each language.
 
 ### A market's page
 
@@ -3088,7 +3129,7 @@ asks `/data/market…`, and `src/market-proxy.ts` asks the market with the same 
 at the URL of the `mcp-market` row as composed (`FACE_MARKET_URL`, default
 `http://127.0.0.1:4821`, unless a patch moved it); a disabled market row answers 503 `disabled` on
 every valid request and leaves the account's half alone; a malformed query is 400 `invalid market
-request`. Eight exact routes, none naming the account:
+request`. Ten exact routes, none naming the account:
 
 | Route | What it reads at the market | TTL | Abort | Query names |
 |---|---|---|---|---|
@@ -3098,6 +3139,8 @@ request`. Eight exact routes, none naming the account:
 | `GET /data/market/candles` | `GET /api/candles`: a public line's or an A share's price history — by range, a page back (`before`), or, since 2026-11-12, a dated window (`since` and `before` together, a public line's alone: a stock's page at an event) | 30 s | 25 s | `venue`, `symbol`, `interval`, `range`, `before`, `since`, `limit` |
 | `GET /data/market/book` | `GET /api/book`: a public line's order book | 2 s | 7 s | `venue`, `symbol`, `depth` |
 | `GET /data/market/trades` | `GET /api/trades`: a public line's latest trades | 2 s | 7 s | `venue`, `symbol`, `limit` |
+| `GET /data/market/options` | `GET /api/options`: one underlying's option chain at one expiry (Options, above) | 15 s | 25 s | `underlying`, `venue`, `expiry` |
+| `GET /data/market/flows` | `GET /api/flows`: one region's flows table, in its own measure (Flows, above); the abort outlasts the market's own 12 s wait for its parts | 20 s | 15 s | `region`, `unit`, `window`, `sort`, `limit` |
 | `GET /data/market/stream` | `GET /api/stream`: the market's push channel (`snapshot`, `quote`, `trades`, `book`, `hb`), one upstream request per browser connection | — | — | `client` (required), `since`, `markets` (4,000 characters) |
 | `POST /data/market/stream/markets` | `POST /api/stream/markets`: the public markets a stream follows | — | 7 s | none |
 
@@ -3330,9 +3373,10 @@ the retired alpaca-kit's `earnings`, `daily_bars`, `calendar` and `corp_actions`
 tool since `alpaca_kit` left the tree), `read_through` (the read-through row's, which an alert's
 annotation calls: "The watch" below), and since the routines' engine (2026-11-14) two of the
 market row's reads, `mcp__market__market_explore` (what there is to trade, by tab or query) and
-`mcp__market__market_candles` (a market's bars) — present when the face mounts the `mcp-market`
-row, which `market/`'s dependencies must be installed for. No shell and no
-background jobs: an unattended turn on untrusted text — a forwarded message, a web page, a
+`mcp__market__market_candles` (a market's bars), and since the flows read (2026-12-05) a third,
+`mcp__market__market_flows` (one region's flows table, so a routine can read it after a close) —
+present when the face mounts the `mcp-market` row, which `market/`'s dependencies must be
+installed for. No shell and no background jobs: an unattended turn on untrusted text — a forwarded message, a web page, a
 filing — must not read the key files. No order or account tool, no
 question tool, no goals, no delegation, no AKShare. Each desk agent is given four tools in its
 own layer: dsh's `web_fetch` (below, "The desk opens web pages"), which a source reader's child is
@@ -4849,7 +4893,9 @@ Messages.)
 
 **Abilities** (since 2026-11-13) is one card per plugin that says what gravit can do with it, in
 its own `ability.json` ("Giving a plugin a card" below), in the order the face read them: today
-**Event analogs** (`face/plugins/analog/`) and **Read-through** (`face/plugins/readthrough/`). A card
+**Event analogs** (`face/plugins/analog/`), **Sector flows** (`face/plugins/flows/`, the market
+row's `market_flows` and the `flows-guide` skill: a card with no plugin code of its own) and
+**Read-through** (`face/plugins/readthrough/`). A card
 is the declared icon, the name, the blurb and `ABILITY`; an ability that is not On is dim, its
 state on a chip beside the kind. Its page, `#/plugin/ability:<id>`, is its **State** (On, Off,
 Starting or Failed), **About**, **Ask gravit**, **What it does not tell you** and **Made of** —
@@ -5044,8 +5090,8 @@ absent or `null`. A key the table does not name is ignored and never served, so 
 manifest's `kind`, `url`, `homepage`, `by`, `needs` and `writes` pass unread. The top-level text
 is English; `zh` overlays it on the Chinese page, a field it lacks read from the top level, and
 its `asks` and `limits` replace their lists whole. `face/tests/abilities-shipped.test.ts` reads
-the repo's declarations as the face does — none refused, the two shipped ones in order, so a
-third plugin's card joins that test with its file — and holds each to its plugin: its tools and
+the repo's declarations as the face does — none refused, the three shipped ones in order, so a
+fourth plugin's card joins that test with its file — and holds each to its plugin: its tools and
 rows the ones the plugin registers and composes, its roles under `roles/`, its skills under
 `dsh/skills/`, its icon one of the client's, a `zh` with a name, a blurb and an about, and no
 string holding `做多`.
@@ -7243,6 +7289,117 @@ steps 7–8 in its event table row.
 
 **Not yet run.** The automated half passes 2026-11-11, and with the event table 2026-11-12; the
 live half is the operator's.
+
+## The flows drill (run after the flows plan lands, and after any change to plugins/flows/, ../dsh/skills/mechanics/flows-guide/, ../market/src/live/flows*.ts, market_flows in ../market/src/mcp.ts, the flows read of src/market-proxy.ts or client/js/{wire/flows,host/flows-view,render/flows}.js)
+
+PASS is the flows spec's drill (`docs/superpowers/specs/2026-12-05-market-flows-design.md` §7):
+each region's table on Markets › Flows says what its number is, whose it is and as of when, in its
+session and after its close; gravit answers a flows question from one `market_flows` read, in a
+sentence or two and a short table, in the browser and from the phone, calls Eastmoney's figure an
+estimate, never compares two markets and never reads a flow as a forecast; a routine reports after
+a close; and a source that does not answer is said, never guessed around.
+
+**The automated half, no network.** The market's `npm test` runs `flows`, `flows-eastmoney`,
+`flows-us`, `xlsx-rows`, `flows-tw`, `flows-kr`, `flows-crypto`, `flows-source`, `reads` (the
+route) and `mcp` (the tool's words and its one read); the face's `npm test` runs `market-proxy`
+(the flows route), `router-preset`, `desk-preset`, `desk-guard`, `abilities-shipped`,
+`abilities-listing` and `flows-skill`, and the client's `wire-flows`, `flows-view`, `flows`,
+`host-markets`, `markets`, `discover`, `discover-view` and `app-dom`, with the nine golden states
+`markets-flows-*` in both languages; `FACE_SMOKE=1 npm test` boots `analog-events-smoke` (the Sector
+flows card On, `market_flows` registered, `flows-guide` listed), `routines-smoke` (a desk session
+holds the market row's three reads) and `account-seat-smoke` (the market row's eight tools). No test
+reaches a source, the open web or a model. What only this drill checks: each source's real reply in
+and out of its session, a real model's answer, the phone, and the page in a real browser.
+
+**Before the drill**, once: restart the market (`npm run market:service -- restart` in `../market/`)
+and the face (`npm run service -- restart`) on this code, and hard-reload the page. One read a
+table a step: the Market keeps a table a minute in its session and longer outside, so a choice
+pressed again inside a keep asks no source; never reload in a loop (the keyless sources see the
+operator's one address). The Asian sessions are New York's evening and night.
+
+1. **US.** Markets › Flows opens on US. PASS: eleven rows named by sector, creations at 1, 5 and 20
+   days under the line `Creations less redemptions … through <date> (a day behind)`, the date the
+   session before the last; the estimate's line with its own date, `delayed`, saying it is the
+   funds' own trading and a different measure; Window switches 1, 5 and 20 days and the order
+   follows the creations at it. In a New York session (09:30–16:00), two reads a minute or more
+   apart: the estimate and the day change move, the creations do not. A row opens the fund's page
+   cold (`#/markets/stock:XLK`).
+2. **China A's sectors**, in China A's session (09:30–11:30 and 13:00–15:00 Beijing) and after it.
+   PASS: the 31 level-one industries in their Chinese names, sorted by the day's estimate, the line
+   calling it an estimate from order sizes as of that Beijing date, each industry's top share under
+   it (`Top est. inflow: <name>`), the bar left of the axis for an outflow and right for an inflow,
+   `Of turnover, 1 day` beside it; in the session the figures move between reads a minute or more
+   apart, after the close they stand under the same date.
+3. **China A's shares.** Unit › Stocks, then each window, then Outflow. PASS: 30 shares a table,
+   each opening its page (`#/markets/cn:600519`); Outflow led by the largest outflow; a share whose
+   figure Eastmoney left blank drawn — and last, never as 0. Record where the blank rows land on the
+   Outflow ask (owed since 2026-12-05, when `clist` did not answer).
+4. **Hong Kong**, in its session (09:30–12:00 and 13:00–16:00 Hong Kong). PASS: Stocks, one window
+   (no Window switch), the estimate's line; Southbound, the two legs in HKD, the line saying the
+   figure is counted by the exchanges, not an estimate, and no Sort switch. Record whether the legs
+   move during the session. Owed beside it: whether Eastmoney fills `f164` and `f174` for a Hong
+   Kong share, asked once by hand on a day `clist` answers
+   (`../market/test/fixtures/flows/README.md`); if it does, Hong Kong's shares can carry 5 and 10
+   days.
+5. **Taiwan**, after its close (13:30 Taipei) and before TWSE publishes the institutions' table.
+   PASS: the tab's sentence `TWSE has not published the institutions' table for <date> yet`, the
+   date the day table's; asked again inside five minutes, the same sentence at once. Record TWSE's
+   own reply in that stretch (owed since 2026-12-05). Once the table is out, PASS: Sectors, the
+   industries in TWSE's Chinese names with net, foreign investors, investment trusts and dealers,
+   the line saying the industry totals are summed here from TWSE's per-share figures,
+   `All listed companies` last with its group cells empty, the notes counting the rows left out;
+   Stocks, 30 shares each opening its page (`#/markets/tw:2330`).
+6. **Korea**, in its session (09:00–15:30 Seoul) and after it. PASS: one row of three figures side
+   by side, Individuals, Foreigners, Institutions, in won, the line saying the three do not sum to
+   zero. Record whether they move between reads a minute or more apart in the session.
+7. **Crypto.** PASS: twelve chains and `All dollar stablecoins` last, in circulation then 1, 7 and
+   30 days, the line saying money parked on a chain, not buying of any coin, the date UTC's; a
+   window the Market withheld is — with the Market's note naming the chain.
+8. **The two languages.** Switch Settings' language to Chinese and back on two regions. PASS: every
+   word of the controls, the lines and the heads changes, and so do the eleven US sectors, Korea's
+   three types, the two legs and the two totals; an industry's, a share's and a chain's name, the
+   Market's notes and a refusal's sentence stay as the Market wrote them.
+9. **The conversation.** In Messages: `Where did money go in A shares today, by industry?`. PASS: no
+   task starts; the conversation's session log has one `market_flows` call (`region: cn`) for it;
+   the answer is a sentence or two, a pipe table of at most three columns and a few rows, then the
+   measure in a sentence — an estimate from order sizes, Eastmoney's, as of the date the tab shows —
+   its figures the tab's, no word of where a price goes next, and Markets › Flows named for the
+   full table. Then `And in Korea?`. PASS: the answer opens by saying Korea's measure differs, and
+   nothing compares, sums or converts the two.
+10. **The phone.** From the phone: `今天外资在台股买了哪些行业、卖了哪些行业？`. PASS: the text reaches
+    gravit's conversation through the desk's phone bridge (in the browser under a `Phone · <network>`
+    chip, no new `desk-turn` line in `events.jsonl`), and the answer comes back to the phone from one
+    `market_flows` read (`region: tw`) in the same shape, readable there, the sum said to be the
+    Market's own from TWSE's figures, the date TWSE's. With `FACE_ROUTER=0` the desk session answers
+    instead, from the same one read (`DESK_ALLOW` holds the tool).
+11. **A routine after the close.** In Messages: `Every weekday at 07:00, report where money went in
+    A shares by industry today. Place no orders.` and ✓ the card (07:00 New York is after China A's
+    close). PASS, at its next slot: Succeeded in its run history; the Feed's report card, from one
+    `market_flows` read, the Beijing date that just closed, the figure called an estimate; nothing
+    on the phone. Delete it after (the routines drill's step 9).
+12. **Eastmoney not answering**, on a day it does not (as its `clist` did all of 2026-12-05; never
+    brought about by asking in a loop). PASS: a China A or Hong Kong table that cannot be read is
+    the Market's sentence alone (`Eastmoney is not answering: A-share flows cannot be read now`);
+    US draws the creations with the estimate column and the day change each —, no estimate line,
+    and the note `Eastmoney's estimate was not read`; asked the failed table's question, gravit says
+    Eastmoney's figures did not answer and gives no figure of its own or another source's in their
+    place.
+13. **Discover.** Abilities, in English and in Chinese. PASS: the Sector flows card (资金流向, the
+    wave icon) between Event analogs and Read-through; its page On, About, the four asks (pressing
+    one puts its words in the composer and sends nothing), the four limits — the second `The A-share
+    and Hong Kong share figures are a vendor's estimate from order sizes, not money counted in or
+    out` — and Made of: `mcp__market__market_flows` registered, the `mcp-market` row's phase, and
+    `flows-guide` (`missing` on a home whose skill registry does not list the mechanics root, as
+    `analog-guide` is there).
+
+**PASS is steps 1–13**; the sessions spread them over a day and a night. Record the date, the
+commit and each step's outcome in `DEVELOPMENT.md` §7.4 (a manual flows row), with what steps 3, 4
+and 5 recorded.
+
+**Not yet run.** On 2026-12-05 (a Saturday, every market shut) the tab was seen on a scratch face
+over this branch's Market, each region on its last session's figures, China A's and Hong Kong's
+share tables in their failed state (Eastmoney's `clist` answered 502 all day), and the Discover card
+and page; the sessions, a real model, the phone and the routine are the operator's.
 
 ## The cycle drill (run after any change to cycle.md, roles/ or the dsh pins)
 
