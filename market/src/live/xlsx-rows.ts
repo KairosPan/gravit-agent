@@ -2,8 +2,9 @@
  * this reads its end record and central directory to find two entries, `xl/sharedStrings.xml` and the lowest-numbered `xl/worksheets/sheetN.xml`,
  * inflates them with node:zlib, and reads the sheet's rows, each cell's text at its column (a shared string resolved, an inline string's
  * text, a number as it is written). Nothing else of the format is read: no workbook, no styles, no dates turned from serials. The file is
- * bounded at 2 MB and each entry at 8 MB inflated; a zip64 file, an encrypted entry, a size or an offset that does not check out against
- * the bytes, or a checksum that does not match, and the answer is null, as it is for anything that is not such a file. No dependency. */
+ * bounded at 2 MB, each entry at 8 MB inflated and the rows at a million cells, padding counted; past a bound, a zip64 file, an encrypted
+ * entry, a size or an offset that does not check out against the bytes, or a checksum that does not match, and the answer is null, as it
+ * is for anything that is not such a file. No dependency. */
 import { crc32, inflateRawSync } from "node:zlib";
 
 /** the most bytes a file may have */
@@ -12,6 +13,8 @@ export const XLSX_MAX_FILE_BYTES = 2_000_000;
 export const XLSX_MAX_ENTRY_BYTES = 8_000_000;
 /** the most columns a sheet has (XFD) */
 const MAX_COLUMNS = 16_384;
+/** the most cells the rows may hold in all, a missing cell's padding counted (an 8 MB sheet of far columns would otherwise pad billions) */
+export const XLSX_MAX_CELLS = 1_000_000;
 
 const END = 0x06054b50;
 const END_ZIP64_LOCATOR = 0x07064b50;
@@ -115,11 +118,14 @@ function columnOf(ref: string): number | null {
 function sharedStrings(xml: string): string[] {
   return [...xml.matchAll(/<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/g)].map((m) => textOf(m[1] ?? ""));
 }
-/** the sheet's rows in order: each cell's text at its column, a missing cell an empty string */
+/** the sheet's rows in order: each cell's text at its column, a missing cell an empty string; past XLSX_MAX_CELLS cells in all (the padding
+ * counted, before it is built) the sheet is not read */
 function sheetRows(xml: string, strings: readonly string[]): string[][] {
   const data = /<sheetData\b[^>]*?(?:\/>|>([\s\S]*?)<\/sheetData>)/.exec(xml);
   if (!data) return notXlsx();
   const rows: string[][] = [];
+  /** the cells the rows before this one hold */
+  let held = 0;
   for (const r of (data[1] ?? "").matchAll(/<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g)) {
     const row: string[] = [];
     for (const c of (r[1] ?? "").matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
@@ -127,6 +133,7 @@ function sheetRows(xml: string, strings: readonly string[]): string[][] {
       const ref = attr(attrs, "r");
       const col = ref === null ? row.length : columnOf(ref);
       if (col === null || col >= MAX_COLUMNS || col < row.length) notXlsx();
+      if (held + col + 1 > XLSX_MAX_CELLS) notXlsx();
       const type = attr(attrs, "t");
       let text: string;
       if (type === "inlineStr") text = textOf(/<is\b[^>]*>([\s\S]*?)<\/is>/.exec(body)?.[1] ?? "");
@@ -141,6 +148,7 @@ function sheetRows(xml: string, strings: readonly string[]): string[][] {
       row.push(text);
     }
     rows.push(row);
+    held += row.length;
   }
   return rows;
 }

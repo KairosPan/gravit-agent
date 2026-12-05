@@ -103,8 +103,8 @@ describe("the funds and their files", () => {
       "XLI Industrials", "XLB Materials", "XLU Utilities", "XLRE Real estate", "XLC Communication services",
     ]);
   });
-  it("each file's URL is State Street's navhist file, the ticker in lower case; the host joins the shared guard", () => {
-    expect(ssgaUrl("XLRE")).toBe("https://www.ssga.com/us/en/intermediary/library-content/products/fund-data/etfs/us/navhist-us-en-xlre.xlsx");
+  it("each file's URL is State Street's navhist file at its own address (not the one that redirects), the ticker in lower case; the host joins the shared guard", () => {
+    expect(ssgaUrl("XLRE")).toBe("https://www.ssga.com/library-content/products/fund-data/etfs/us/navhist-us-en-xlre.xlsx");
     expect(SSGA_HOST).toBe("www.ssga.com");
     expect(LOCAL_HOSTS).toContain(SSGA_HOST);
   });
@@ -184,6 +184,19 @@ describe("usCreations().funds()", () => {
     const r = await usCreations({ http: n.http, paceMs: 0 }).funds();
     expect(n.sent.filter((u) => u === urlOf("XLK"))).toHaveLength(2);
     expect(r.missing).toEqual([]);
+  });
+  it("a file that never answers (a timeout, or a network error, after its retry) stops the read: it and the rest are missing", async () => {
+    for (const failure of [() => new Error("timeout"), () => new TypeError("fetch failed")]) {
+      const n = net((url) => {
+        if (url === urlOf("XLE")) throw failure();
+        return { status: 200, bytes: XLC };
+      });
+      const r = await usCreations({ http: n.http, paceMs: 0 }).funds();
+      // three files asked, the third twice (its one retry), none after it
+      expect(n.sent).toEqual([urlOf("XLK"), urlOf("XLF"), urlOf("XLE"), urlOf("XLE")]);
+      expect([...r.got.keys()]).toEqual(["XLK", "XLF"]);
+      expect(r.missing).toEqual(TICKERS.slice(2));
+    }
   });
   it("a 403 pauses the host: the rest are missing and never asked, and the next read asks nothing for 15 minutes", async () => {
     let t = Date.parse("2026-12-05T15:00:00Z");

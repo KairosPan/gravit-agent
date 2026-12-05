@@ -5,7 +5,8 @@
  * date. A figure the file does not give is null, never 0: a day without shares is skipped, and a window holding a day without its NAV,
  * or reaching past the file's days, is null. The files are read one at a time, SSGA_PACE_MS apart, each bounded at 8 s and 2 MB, through
  * `politeHosts` limited to State Street's host (inside whatever shared guard the core hands in as `http`): a 403, a 429, a 451 or a
- * redirect stops the read, and every fund not read by then is missing, as is a fund whose file does not answer or is not such a file. */
+ * redirect stops the read, as does a file that times out (or fails on the network) after its one retry, and every fund not read by then is
+ * missing; a fund whose file answers another status, or is not such a file, is missing and the read goes on. */
 import type { CnHttp, CnReply } from "./cn-http.ts";
 import { politeHosts, retryOnce, SSGA_HOST } from "./local-http.ts";
 import { XLSX_MAX_FILE_BYTES, xlsxRows } from "./xlsx-rows.ts";
@@ -21,7 +22,8 @@ export const US_SECTOR_FUNDS: readonly { ticker: string; name: string }[] = [
 /** the pause between two files */
 export const SSGA_PACE_MS = 300;
 export const SSGA_TIMEOUT_MS = 8_000;
-const BASE = `https://${SSGA_HOST}/us/en/intermediary/library-content/products/fund-data/etfs/us`;
+/** the files' own address (`/us/en/intermediary/library-content/…` answers a redirect to it, which would pause the host) */
+const BASE = `https://${SSGA_HOST}/library-content/products/fund-data/etfs/us`;
 const HEADERS = { accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, */*" };
 
 /** a fund's daily file */
@@ -100,13 +102,14 @@ export function usCreations(deps: { http: CnHttp; clock?: () => number; paceMs?:
   const paceMs = deps.paceMs ?? SSGA_PACE_MS;
   const sleep = (ms: number): Promise<void> => new Promise((go) => { const h = setTimeout(go, ms); (h as { unref?: () => void }).unref?.(); });
 
-  /** one fund's file: its creations; null when it does not answer or is not such a file; "stop" when the host has said no or is paused */
+  /** one fund's file: its creations; null when it answers another status, fails otherwise or is not such a file; "stop" when the host
+   * has said no or is paused, or has not answered (a timeout or a network error, after the one retry): the next file would wait as long */
   async function read(ticker: string): Promise<FundCreations | null | "stop"> {
     let reply: CnReply;
     try {
       reply = await retryOnce(() => http(ssgaUrl(ticker), { timeoutMs: SSGA_TIMEOUT_MS, maxBytes: XLSX_MAX_FILE_BYTES, headers: HEADERS }));
     } catch (e) {
-      return (e as Error)?.message === "paused" ? "stop" : null;
+      return (e as Error)?.message === "paused" || (e as Error)?.message === "timeout" || e instanceof TypeError ? "stop" : null;
     }
     if (saysNo(reply.status)) return "stop";
     if (reply.status !== 200) return null;

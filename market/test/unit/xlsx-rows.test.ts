@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { xlsxRows } from "../../src/live/xlsx-rows.ts";
+import { XLSX_MAX_CELLS, xlsxRows } from "../../src/live/xlsx-rows.ts";
 
 // every inflate the reader does is counted, so a refusal can be shown to come before any inflating
 vi.mock("node:zlib", async (importOriginal) => {
@@ -195,5 +195,21 @@ describe("xlsxRows answers null for anything that is not such a file", () => {
       { name: "xl/worksheets/sheet1.xml", data: sheet(`<row r="1"><c r="A1" t="s"><v>7</v></c></row>`) },
     ]);
     expect(xlsxRows(rows)).toBeNull();
+  });
+  it("a sheet whose cells, its padding counted, would pass a million: refused before the padded rows are built", () => {
+    /** `n` rows, each one empty cell in the last column (XFD): 16,384 cells a row once padded */
+    const far = (n: number): Uint8Array => zip([{
+      name: "xl/worksheets/sheet1.xml",
+      data: sheet(Array.from({ length: n }, (_, i) => `<row r="${i + 1}"><c r="XFD${i + 1}"/></row>`).join("")),
+    }]);
+    expect(XLSX_MAX_CELLS).toBe(1_000_000);
+    // 61 such rows hold 999,424 cells and read; 62 hold 1,015,808 and do not
+    expect(xlsxRows(far(61))?.length).toBe(61);
+    expect(xlsxRows(far(62))).toBeNull();
+    // ten thousand would hold 163,840,000 once padded: the answer comes at the 62nd row, before any of that is built
+    const many = far(10_000);
+    const t0 = performance.now();
+    expect(xlsxRows(many)).toBeNull();
+    expect(performance.now() - t0).toBeLessThan(1_000);
   });
 });
