@@ -85,7 +85,7 @@ test("under base price a case states its price, and its splits with the page tha
   p({ stated_open: -1 }, "events[0].stated_open: a positive number");
   p({ stated_open: "56.5" }, "events[0].stated_open: a positive number");
   const S = "https://investor.visa.com/x";
-  for (const splits of [[], "4:1", Array.from({ length: 21 }, () => ({ date: "2015-03-19", new: 4, old: 1 }))]) {
+  for (const splits of ["4:1", Array.from({ length: 21 }, () => ({ date: "2015-03-19", new: 4, old: 1 }))]) {
     p({ splits, splits_source: S }, "events[0].splits: a list of 1 to 20 splits, each {date, new, old}");
   }
   p({ splits: ["4:1"], splits_source: S }, "events[0].splits[0]: a split {date, new, old}");
@@ -525,4 +525,20 @@ test("under price, day 0's open 45% or more under the case's price is flagged; u
   const prior = await noTradeScan(gapped, EVENT_MARKET);
   near(prior.measure!.gap, 20 / 50 - 1);
   assert.ok(!prior.flags.includes("openFarUnderPrice"));
+});
+
+test("an empty split list is no split list, and a splits_source beside it is ignored", async () => {
+  const S = "https://ir.example.com/splits";
+  const got = normalizeEvents({ title: "t", base: "price", events: [
+    ev({ price: 44, stated_open: 45, splits: [], splits_source: S }),
+    ev({ date: "2020-04-11", price: 44, stated_open: 45, splits: [] }),
+    ev({ date: "2020-04-12", price: 44, stated_open: 45, splits: [], splits_source: "" }),
+  ], query: { symbol: "EVT", anchors: [{ label: "x", date: "2020-04-10", timing: "pre", price: 7, splits: [], splits_source: S }] } });
+  for (const e of [...got.events, ...got.query!.anchors]) assert.deepEqual([e.splits, e.splitsSource], [null, null]);
+  for (const base of [undefined, "day0_open"]) {
+    const plain = normalizeEvents({ title: "t", base, events: [ev({ splits: [] }), ev({ date: "2020-04-11", splits: [], splits_source: S })] });
+    assert.ok(plain.events.every((e) => e.splits === null && e.splitsSource === null), String(base));
+  }
+  const c = await listingScan({ timing: "open", price: 40, stated_open: 45, splits: [], splits_source: S }, { base: "price" });
+  assert.deepEqual([c.state, c.factor, c.splits, c.flags.includes("splitsUnopened")], ["measured", 1, null, false]);
 });

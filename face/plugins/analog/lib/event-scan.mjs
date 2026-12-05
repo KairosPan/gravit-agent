@@ -293,13 +293,17 @@ function splitsIn(raw, field) {
 
 /**
  * A case's price fields: under any base but `price` each is refused when given and all are null; under `price` the
- * price is required, the stated open optional, and the splits and the page that lists them come together.
+ * price is required, the stated open optional, and the splits and the page that lists them come together. An empty
+ * split list is no split list (a reader's `splits: none`): taken as not given, and a `splits_source` beside it ignored.
  * @param {Record<string, unknown>} raw @param {string} at @param {Base} base
  * @returns {PriceIn}
  */
 function priceIn(raw, at, base) {
+  const noSplits = Array.isArray(raw.splits) && raw.splits.length === 0;
+  /** @param {string} key */
+  const isGiven = (key) => (noSplits && (key === "splits" || key === "splits_source") ? false : given(raw[key]));
   if (base !== "price") {
-    const stray = PRICE_FIELDS.find((key) => given(raw[key]));
+    const stray = PRICE_FIELDS.find(isGiven);
     if (stray !== undefined) throw refuse.invalidEvents(`${at}.${stray}`, "only with base price");
     return { ...NO_PRICE };
   }
@@ -308,13 +312,13 @@ function priceIn(raw, at, base) {
   const statedOpen = given(raw.stated_open) ? positiveIn(raw.stated_open, `${at}.stated_open`) : null;
   let splits = null;
   let splitsSource = null;
-  if (given(raw.splits)) {
+  if (isGiven("splits")) {
     splits = splitsIn(raw.splits, `${at}.splits`);
     if (!given(raw.splits_source)) {
       throw refuse.invalidEvents(`${at}.splits_source`, "the URL of the page that lists the splits, given with splits");
     }
     splitsSource = sourceIn(raw.splits_source, `${at}.splits_source`);
-  } else if (given(raw.splits_source)) {
+  } else if (isGiven("splits_source")) {
     throw refuse.invalidEvents(`${at}.splits`, "given with splits_source");
   }
   return { price, statedOpen, splits, splitsSource };
