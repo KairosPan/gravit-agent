@@ -63,7 +63,7 @@ const PARAMETERS = {
         note: { type: "string", description: `optional, at most ${LIMITS.note} characters` },
         deal: { type: "string", description: `optional: the transaction this row belongs to, at most ${LIMITS.deal} characters; rows with the same text are one deal` },
         stage: { type: "string", description: `optional, with deal: which dated stage of the deal this row is, at most ${LIMITS.stage} characters` },
-        gone: { type: "boolean", description: "optional, true when this company's stock no longer trades (the reader's ticker NONE): the row is kept and never measured" },
+        gone: { type: "boolean", description: "optional: true when this company's stock no longer trades (the reader's ticker NONE): the row is kept and never measured; false or left out otherwise" },
         ...PRICE_FIELDS,
       },
     },

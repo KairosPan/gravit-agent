@@ -78,7 +78,8 @@ import { refuse } from "./errors.mjs";
  * @typedef {{ id: string, symbol: string | null, label: string, group: string, date: string, timing: string,
  *   source: string, note: string | null, claimed: boolean, opened: boolean, verified: boolean, deal?: string,
  *   stage?: string, gone?: true } & PriceOut & Measured} EventCase `deal`, `stage` and `gone` as its event named them,
- *   absent when it named none; `symbol` null only on a `gone` case that gave none
+ *   absent when it named none; `symbol` null only on a `gone` case that gave none, and the digest's line helpers never
+ *   receive one (gone rows are filtered out before them)
  * @typedef {{ claimed: boolean, opened: boolean, verified: boolean }} Checked
  * @typedef {{ id: string, label: string, date: string, timing: string, source: string | null, note: string | null }
  *   & Checked & PriceOut & Measured} Anchor
@@ -310,8 +311,9 @@ function priceIn(raw, at, base) {
 
 /**
  * One event, checked in the order symbol, label, group, date, timing, source, verified, note, deal, stage, gone, then
- * its price's fields ({@link priceIn}). An event marked `gone` may leave its symbol out (null); `stage` comes only with
- * `deal`; `deal`, `stage` and `gone` are on the event only when given.
+ * its price's fields ({@link priceIn}). An event marked `gone` may leave its symbol out (null); `gone: false` is the
+ * same as leaving it out; `stage` comes only with `deal`; `deal` and `stage` are on the event only when given, `gone`
+ * only when true.
  * @param {unknown} raw @param {number} i @param {Base} base
  * @returns {EventIn}
  */
@@ -329,7 +331,7 @@ function eventIn(raw, i, base) {
   const deal = given(raw.deal) ? textOf(raw.deal, `${at}.deal`, LIMITS.deal) : undefined;
   const stage = given(raw.stage) ? textOf(raw.stage, `${at}.stage`, LIMITS.stage) : undefined;
   if (stage !== undefined && deal === undefined) throw refuse.invalidEvents(`${at}.stage`, "only with deal");
-  if (given(raw.gone) && raw.gone !== true) throw refuse.invalidEvents(`${at}.gone`, "true, or left out");
+  if (given(raw.gone) && typeof raw.gone !== "boolean") throw refuse.invalidEvents(`${at}.gone`, "true, or left out");
   return {
     symbol, label, group, date, timing, source, verified: raw.verified, note,
     ...(deal === undefined ? {} : { deal }), ...(stage === undefined ? {} : { stage }),
@@ -429,8 +431,8 @@ function benchmarkIn(raw) {
 /**
  * The scan's input as people give it, checked and normalized; the first problem found is the refusal, in the order
  * title, base, horizons, benchmark, events (the list, each event's fields then its price's, duplicates of a symbol and
- * a date among the events not marked gone, a stage given twice to one stock in one deal, groups), query (its `also`,
- * each anchor the same).
+ * a date among the events not marked gone, a stage given twice to one stock in one deal among them, groups), query
+ * (its `also`, each anchor the same).
  * @param {{ title: unknown, events: unknown, query?: unknown, base?: unknown, horizons?: unknown, benchmark?: unknown }} raw
  * @returns {{ title: string, events: EventIn[], query: { symbol: string, also?: string, anchors: AnchorIn[] } | null,
  *   base: Base, horizons: number[], benchmark: string | null }}
@@ -456,7 +458,7 @@ export function normalizeEvents({ title: rawTitle, events: rawEvents, query: raw
   /** @type {Map<string, number>} */
   const staged = new Map();
   events.forEach((e, j) => {
-    if (e.stage === undefined || e.symbol === null) return;
+    if (e.gone || e.stage === undefined || e.symbol === null) return;
     const key = JSON.stringify([e.deal, e.symbol, e.stage]);
     const i = staged.get(key);
     if (i !== undefined) throw refuse.invalidEvents(`events[${j}].stage`, `the same stage of the same stock as events[${i}] in this deal`);
@@ -654,9 +656,9 @@ export async function scanEvents({
         }),
       };
     };
-    const { symbol, ...read } = readAt(query.symbol, "q");
+    const { symbol, ...rest } = readAt(query.symbol, "q");
     present = {
-      symbol, readDate: NEW_YORK.format(now()), ...read,
+      symbol, readDate: NEW_YORK.format(now()), ...rest,
       ...(query.also === undefined ? {} : { also: readAt(query.also, "q2") }),
     };
   }

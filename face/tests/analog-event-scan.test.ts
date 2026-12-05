@@ -363,9 +363,11 @@ test("a deal's bad fields are refused by their path", () => {
   bad([ev({ stage: "offer" })], "events[0].stage");                       // only with deal
   bad([ev({ deal: "d", stage: "s".repeat(49) })], "events[0].stage");
   bad([ev({ deal: "d", stage: "offer" }), ev({ deal: "d", stage: "offer", date: dateAt(120) })], "events[1].stage");
-  for (const gone of [false, "yes", 1]) bad([ev({ gone })], "events[0].gone");
+  for (const gone of ["yes", 1]) bad([ev({ gone })], "events[0].gone");
+  bad([ev({ symbol: undefined, gone: false })], "events[0].symbol");      // gone false asks for the symbol as any row does
   bad([ev({ symbol: undefined })], "events[0].symbol");                    // only a gone row may leave it out
   const q = (also: unknown, more: object = {}) => ({ query: { symbol: "EVT", also, anchors: [{ label: "x", date: "2020-04-10", timing: "pre", ...more }] } });
+  assert.equal("gone" in normalizeEvents({ title: "t", events: [ev({ gone: false })] }).events[0], false);   // false is not gone
   bad([ev()], "query.also", q("not a ticker"));
   bad([ev()], "query.also", q("evt"));
   bad([ev({ price: 10 })], "query.also", { base: "price", ...q("TGT", { price: 10 }) });
@@ -373,6 +375,9 @@ test("a deal's bad fields are refused by their path", () => {
 
 test("a gone row never collides, and deal texts are compared after the one-line fold alone", () => {
   assert.equal(normalizeEvents({ title: "t", events: [ev(), ev({ gone: true })] }).events.length, 2);   // same symbol and date
+  // the acquirer took the target's ticker: the gone side's last ticker is the live side's, at the same stage of one deal
+  const took = normalizeEvents({ title: "t", events: [ev({ deal: "A–B", stage: "close" }), ev({ deal: "A–B", stage: "close", gone: true, date: dateAt(120) })] });
+  assert.deepEqual(took.events.map((e) => [e.symbol, e.stage, e.gone ?? false]), [["EVT", "close", false], ["EVT", "close", true]]);
   const two = normalizeEvents({ title: "t", events: [ev({ deal: "A–B 2020" }), ev({ deal: "A-B 2020", date: dateAt(120) }), ev({ deal: "A–B  2020 ", date: dateAt(130) })] });
   assert.deepEqual(two.events.map((e) => e.deal), ["A–B 2020", "A-B 2020", "A–B 2020"]);   // an en dash and a hyphen stay two deals
 });
@@ -403,6 +408,8 @@ test("a gone row is kept, never read and never measured", async () => {
   assert.deepEqual(view.deals!.map((d) => [d.n, d.name, d.coverage]), [[1, "A–B", "some"], [2, "C–D", "none"]]);
   assert.deepEqual(view.coverage.deals, { asked: 2, all: 0, some: 1, none: 1 });
   assert.deepEqual([view.coverage.asked, view.coverage.measured, view.coverage.unmeasured.length], [3, 1, 2]);
+  assert.deepEqual(view.coverage.unmeasured.map((u) => u.symbol), ["TGT", ""]);   // a gone case without a symbol is ""
+  assert.deepEqual(view.coverage.companies, { asked: 1, read: 1 });               // no gone row's symbol is a company
 });
 
 test("both sides of a deal at one stage make its group dependent, in deal order", async () => {
@@ -425,4 +432,25 @@ test("the present case's other side is measured at the same anchors, or says why
   const refused = await scanEvents({ title: "t", events: [ev()], query: { symbol: "EVT", also: "NOPE", anchors }, keep: keepOf(dealMarket()) });
   assert.equal(refused.query!.anchors[0].state, "measured");
   assert.deepEqual([refused.query!.also!.anchors[0].state, typeof refused.query!.also!.words], ["unmeasured", "string"]);
+});
+
+test("a deal's two sides in two groups: neither group is dependent, all of them is", async () => {
+  const view = await scanEvents({
+    title: "t", keep: keepOf(dealMarket()),
+    events: [ev({ symbol: "TGT", deal: "A–B", label: "B", group: "targets" }), ev({ deal: "A–B", label: "A", group: "acquirers" })],
+  });
+  assert.deepEqual(view.groups.named.map((g) => [g.name, "dependent" in g.summary]), [["targets", false], ["acquirers", false]]);
+  assert.equal(view.groups.all.dependent, true);
+});
+
+test("the other side's bars starting after an anchor's date leave that anchor unmeasured, saying where they start", async () => {
+  const m = fakeMarket({ EVT: { bars: EVENT }, LATE: { bars: EVENT.slice(105) }, SPY: { bars: EVENT_MARKET } });
+  const view = await scanEvents({
+    title: "t", keep: keepOf(m), events: [ev()],
+    query: { symbol: "EVT", also: "LATE", anchors: [{ label: "x", date: "2020-04-10", timing: "pre" }] },
+  });
+  assert.equal(view.query!.anchors[0].state, "measured");
+  const late = view.query!.also!.anchors[0];
+  assert.equal(late.state, "unmeasured");
+  assert.equal(late.words, `its bars start ${dateAt(105)}, 5 sessions after 2020-04-10: the date's session is not in its bars`);
 });
