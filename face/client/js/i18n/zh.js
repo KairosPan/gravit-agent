@@ -436,9 +436,12 @@ export const ZH = Object.freeze({
   'analog.table.few': '不足 8 例，不给中位数，只看个案',
   'analog.table.median': '中位数',
   'analog.table.caveats': '有幸存者偏差：已消失的公司量不到；各案例并不独立；这些只是一次搜索找到的事件；不是交易依据。',
-  // a view with deals: its deals' coverage in the head, a group whose rows of one deal stand together, the present case with
-  // the other side of its deal, the caveats for deals
+  // a view with deals: its deals' coverage in the head (one deal's in words), a group whose rows of one deal stand
+  // together, the present case with the other side of its deal, the caveats for deals
   'analog.table.deals': '{n} 笔交易：{all} 笔列出的各方都量到了，{some} 笔量到一部分，{none} 笔都没量到',
+  'analog.table.dealAll': '1 笔交易：列出的各方都量到了',
+  'analog.table.dealSome': '1 笔交易：列出的各方只量到一部分',
+  'analog.table.dealNone': '1 笔交易：列出的各方都没量到',
   'analog.table.dependent': '同一笔交易在这里占了多行，不给中位数',
   'analog.table.presentBoth': '本次 · {symbol} 和 {also}',
   'analog.table.caveatsDeals': '被收购的公司已不再交易，量不到，所以量到的被收购方多半来自没做成的交易；同一笔交易的各行并不独立；这些只是一次搜索找到的交易；这是对过去的读数，不是预测。',

@@ -435,9 +435,12 @@ export const EN = Object.freeze({
   'analog.table.few': 'Fewer than 8 cases: no median, read each case',
   'analog.table.median': 'Median',
   'analog.table.caveats': 'Survivorship leans these: companies that are gone cannot be measured. The cases are not independent. These are the events one search found. Not a basis for a trade.',
-  // a view with deals: its deals' coverage in the head, a group whose rows of one deal stand together, the present case with
-  // the other side of its deal, the caveats for deals
-  'analog.table.deals': { one: '{n} deal: {all} with every listed side measured, {some} with some, {none} with none', other: '{n} deals: {all} with every listed side measured, {some} with some, {none} with none' },
+  // a view with deals: its deals' coverage in the head (one deal's in words), a group whose rows of one deal stand
+  // together, the present case with the other side of its deal, the caveats for deals
+  'analog.table.deals': '{n} deals: {all} with every listed side measured, {some} with some, {none} with none',
+  'analog.table.dealAll': '1 deal: every listed side measured',
+  'analog.table.dealSome': '1 deal: some of its listed sides measured',
+  'analog.table.dealNone': '1 deal: no listed side measured',
   'analog.table.dependent': 'One deal has several rows here: no median',
   'analog.table.presentBoth': 'This time · {symbol} and {also}',
   'analog.table.caveatsDeals': 'A company that was bought no longer trades and cannot be measured, so the measured targets come mostly from deals that broke. The rows of one deal are not independent. These are the deals one search found. A reading of the past, not a forecast.',

@@ -128,9 +128,10 @@ export function eventTableHtml(entry, viewId, { fold } = {}) {
   if (entry?.status !== 'loaded') return `<div class="et-state">${th('analog.table.loading')}</div>`;
   const table = eventTableOf(viewId, entry.view);
   const { asked, measured, unmeasured, deals } = table.counts;
-  // a view with deals counts its deals; one without (or no view) its events
-  const counts = deals ? thn('analog.table.deals', deals.asked, { all: deals.all, some: deals.some, none: deals.none })
-    : thn('analog.table.counts', asked, { measured, unmeasured });
+  // a view with deals counts its deals (one deal says its coverage in words); one without (or no view) its events
+  const counts = !deals ? thn('analog.table.counts', asked, { measured, unmeasured })
+    : deals.asked !== 1 ? th('analog.table.deals', { n: deals.asked, all: deals.all, some: deals.some, none: deals.none })
+    : deals.all === 1 ? th('analog.table.dealAll') : deals.some === 1 ? th('analog.table.dealSome') : th('analog.table.dealNone');
   const head = `<div class="et-head"><div class="et-title">${text(table.title)}</div>` +
     `<div class="et-counts">${counts}</div><div class="et-basis">${table.basis === null ? th('analog.table.basis') : text(table.basis.line)}</div></div>`;
   const presentHead = name => `<div class="et-group-head"><span class="et-group-name">${name}</span></div>`;

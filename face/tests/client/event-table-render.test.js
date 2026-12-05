@@ -269,6 +269,23 @@ test('a line does not repeat its block\'s head: the present anchor\'s label is d
   assert.match(eventTableHtml(loaded(dealsListView()), 'v'), /<span class="et-symbol">AAA<\/span><span class="et-label">acquirer<\/span>/);
 });
 
-test('one deal looked at closer counts its deal in the head', () => {
-  assert.match(eventTableHtml(loaded(dealCloserView()), 'v'), /<div class="et-counts">1 deal: 1 with every listed side measured, 0 with some, 0 with none<\/div>/);
+test('one deal looked at closer says its coverage in the head, and that its rows give no median', () => {
+  const html = eventTableHtml(loaded(dealCloserView()), 'v');
+  assert.match(html, /<div class="et-counts">1 deal: every listed side measured<\/div>/);
+  assert.match(html, /<div class="et-few">One deal has several rows here: no median<\/div>/);
+  assert.ok(!html.includes('Fewer than 8 cases'), 'a dependent group says why, not that it is small');
+});
+
+test('one deal with a gone side says some of its sides were measured; with only a gone side, none', () => {
+  const gone = over => caseOf({ id: 'g', symbol: null, label: 'B (target)', deal: 'A–B 2016', gone: true, state: 'unmeasured', measure: null, day0: null, words: 'no longer trades: there are no bars to measure', ...over });
+  const deals = [{ n: 1, name: 'A–B 2016', sides: [], coverage: 'some' }];
+  const some = v2View({ cases: [caseOf({ id: 'a', label: 'acquirer', deal: 'A–B 2016' }), gone({})], deals, coverage: { deals: { asked: 1, all: 0, some: 1, none: 0 } } });
+  const none = v2View({ cases: [gone({})], deals: [{ ...deals[0], coverage: 'none' }], coverage: { deals: { asked: 1, all: 0, some: 0, none: 1 } } });
+  assert.match(eventTableHtml(loaded(some), 'v'), /<div class="et-counts">1 deal: some of its listed sides measured<\/div>/);
+  assert.match(eventTableHtml(loaded(none), 'v'), /<div class="et-counts">1 deal: no listed side measured<\/div>/);
+  assert.match(draw(loaded(some), 'v'), /<div class="et-counts">1 笔交易：列出的各方只量到一部分<\/div>/);
+  assert.match(draw(loaded(none), 'v'), /<div class="et-counts">1 笔交易：列出的各方都没量到<\/div>/);
+  assert.match(draw(loaded(dealCloserView()), 'v'), /<div class="et-counts">1 笔交易：列出的各方都量到了<\/div>/);
+  // two or more deals keep the counted line
+  assert.match(eventTableHtml(loaded(dealsListView()), 'v'), /<div class="et-counts">2 deals: 1 with every listed side measured, 1 with some, 0 with none<\/div>/);
 });

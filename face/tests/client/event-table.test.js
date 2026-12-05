@@ -253,6 +253,7 @@ test('one deal looked at closer: a block per stage, headed by the stage, unnumbe
     ],
     deals: [{ n: 1, name: 'C–D 2022', sides: [], coverage: 'all' }],
     coverage: { deals: { asked: 1, all: 1, some: 0, none: 0 } },
+    dependentGroups: true,
   });
   assert.deepEqual(view, dealCloserView(), 'the named view the render tests and goldens draw is this one');
   const blocks = eventTableOf('v', view).groups[0].blocks;

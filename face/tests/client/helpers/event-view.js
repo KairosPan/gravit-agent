@@ -150,5 +150,6 @@ export const dealCloserView = () => v2View({
   ],
   deals: [{ n: 1, name: 'C–D 2022', sides: [], coverage: 'all' }],
   coverage: { deals: { asked: 1, all: 1, some: 0, none: 0 } },
+  dependentGroups: true,
 });
 export const presentBothView = () => v2View({ cases: [caseOf({})], query: { symbol: 'TSLA', anchors: [anchorOf({ id: 'q-1', label: 'committees disclosed' })], also: { symbol: 'SPCX', anchors: [anchorOf({ id: 'q2-1', label: 'committees disclosed', state: 'unmeasured', measure: null, day0: null, words: 'its bars start 2026-06-12' })] } } });
