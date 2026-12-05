@@ -6,6 +6,11 @@
 // A version 1 view is against the market (SPY) at fixed chips. A version 2 view (event analog redesign §4.5) says its base
 // and its benchmark in the head, has one chip per horizon it was measured at (each change against the benchmark, or raw
 // when the benchmark was not read), and a row its price, its split and whether its day 0 was a listing or skipped sessions.
+// A view with deals (event analogs for deals) counts its deals' coverage, and inside a group draws a deal's rows that share
+// a day as one block (numbered when the view holds several deals, headed by their stage or the deal); a `gone` row is
+// unmeasured with no link; a group with two measured rows of one deal is `dependent`; the present case with the other side
+// of its deal is one block per anchor, a line per symbol. A view of today's kind gets these at their empty values (a version
+// 1 view's counts as they were); no view gets none of them.
 import { t, tn } from '../i18n/words.js';
 
 const str = v => (typeof v === 'string' ? v : null);
@@ -94,7 +99,8 @@ function rowOf(viewId, c, symbol, { chips: chipsOf, after = 60, benchmark = null
   const day0 = str(c?.day0);
   const date = str(c?.date);
   const source = sourceOf(c?.source);
-  const measured = c?.state === 'measured' && c?.measure !== null && typeof c?.measure === 'object';
+  const gone = c?.gone === true;
+  const measured = !gone && c?.state === 'measured' && c?.measure !== null && typeof c?.measure === 'object';
   const changes = measured ? list(c.measure.changes).filter(ch => Number.isInteger(ch?.k)) : [];
   // raw only when some horizon has a raw change to show: with every horizon still ahead, the row stays as it is
   const raw = rawChips !== null && changes.some(ch => valueOf(ch, 'raw') !== null) && changes.every(ch => valueOf(ch, 'benchmark') === null);
@@ -116,7 +122,46 @@ function rowOf(viewId, c, symbol, { chips: chipsOf, after = 60, benchmark = null
     raw: raw ? benchmark : null,
     noVolume: measured && c?.tapeRan === false && c?.listed !== true,
     skipped: skipped !== null && skipped > 0 ? skipped : 0,
+    gone, deal: str(c?.deal), stage: str(c?.stage),
   };
+}
+
+// one block: built rows of one day, in their order. Its head is their common stage, else `name`; its day 0 the first a line
+// has; a note every line shares is the block's, and then no line's
+function blockOf(n, name, rows) {
+  const [first] = rows;
+  const stage = first.stage;
+  const note = first.note !== null && rows.every(r => r.note === first.note) ? first.note : null;
+  const day0 = rows.find(r => r.day0 !== null)?.day0 ?? null;
+  return {
+    n, head: stage !== null && rows.every(r => r.stage === stage) ? stage : name,
+    date: first.date, timing: first.timing, day0,
+    shifted: day0 !== null && first.date !== null && day0 !== first.date,
+    verified: rows.every(r => r.verified), note,
+    lines: note === null ? rows : rows.map(r => ({ ...r, note: null })),
+  };
+}
+
+// a group's rows of a deal as blocks: one per deal, date and timing, in the order they come; numbered from the view's
+// deals, unless it holds one deal or does not name this one
+function blocksOf(rows, deals) {
+  const days = new Map();
+  for (const r of rows) {
+    if (r.deal === null) continue;
+    const key = JSON.stringify([r.deal, r.date, r.timing]);
+    if (!days.has(key)) days.set(key, []);
+    days.get(key).push(r);
+  }
+  return [...days.values()].map(day => {
+    const n = deals.length === 1 ? null : num(deals.find(d => d?.name === day[0].deal)?.n);
+    return blockOf(n, day[0].deal, day);
+  });
+}
+
+// a view's deal counts, when it has them
+function dealCountsOf(d) {
+  if (d === null || typeof d !== 'object') return null;
+  return { asked: num(d.asked) ?? 0, all: num(d.all) ?? 0, some: num(d.some) ?? 0, none: num(d.none) ?? 0 };
 }
 
 // a group's medians, when its summary gives any (a group under eight cases has none): version 1's at day 0 and 60
@@ -182,10 +227,31 @@ export function eventTableOf(viewId, view) {
     const name = str(c?.group);
     if (!order.includes(name)) order.push(name);
   }
+  const deals = list(view?.deals);
   const groups = order.map(name => {
     const rows = cases.filter(c => str(c?.group) === name).map(c => rowOf(viewId, c, str(c?.symbol) ?? '', drawn(CASE_CHIPS)));
     const s = named.find(g => g.name === name)?.summary;
-    return { name, count: rows.length, measured: rows.filter(r => r.measured).length, summary: v2 ? summaryAtOf(s) : summaryOf(s), rows };
+    return {
+      name, count: rows.length, measured: rows.filter(r => r.measured).length, summary: v2 ? summaryAtOf(s) : summaryOf(s),
+      rows: rows.filter(r => r.deal === null), dependent: s?.dependent === true, blocks: blocksOf(rows, deals),
+    };
   });
-  return { title: str(view?.title) ?? '', counts, basis, present, groups };
+  const table = { title: str(view?.title) ?? '', counts, basis, present, groups };
+  // no view: the empty table, none of a view's additions (it has no group)
+  if (view === null || typeof view !== 'object') return table;
+  // the present case's other side: its anchors matched to the query's by position, a block per anchor
+  const also = query?.also;
+  const alsoSymbol = str(also?.symbol);
+  const alsoAnchors = list(also?.anchors);
+  const presentBlocks = alsoSymbol === null ? null : (present ?? []).map((row, i) => blockOf(null, str(anchors[i]?.label) ?? '', [
+    row, ...(i < alsoAnchors.length ? [rowOf(viewId, alsoAnchors[i], alsoSymbol, drawn(ANCHOR_CHIPS))] : []),
+  ]));
+  const symbol = str(query?.symbol);
+  return {
+    // a version 1 view holds no deal, and its counts stay as they are
+    ...table, counts: v2 ? { ...counts, deals: dealCountsOf(coverage.deals) } : counts,
+    caveat: deals.length > 0 ? 'deals' : 'events',
+    presentSymbols: symbol === null ? [] : alsoSymbol === null ? [symbol] : [symbol, alsoSymbol],
+    presentBlocks,
+  };
 }

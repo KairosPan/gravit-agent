@@ -86,3 +86,68 @@ export const EVENT_VIEW_V2_RAW = {
   groups: { all: summaryV2(4, 'raw'), named: [{ name: '大型 IPO', summary: summaryV2(4, 'raw'), paths: null }] },
   cases: EVENT_VIEW_V2.cases.map(rawChanges),
 };
+
+// Builders for synthetic version 2 views, shaped as EVENT_VIEW_V2 is: `caseOf` a case measured at the six horizons (in
+// group G unless it names one), `anchorOf` an anchor of the present case, and `v2View` a view of the cases given, its
+// named groups those the cases name; `deals` and `coverage.deals` are there only when given, `dependentGroups` sets
+// `dependent: true` on every group's summary, and `query` ({ symbol, anchors, also?: { symbol, anchors } }) fills in the
+// rest of the present case's read. Every figure is made up. Test data only.
+const MEASURE_OF_CASE = () => measureOf(20, [0.0312, -0.0145, 0.0533, 0.0721, -0.0218, 0.1104], [0.0401, -0.0087, 0.0612, 0.0904, 0.0133, 0.1517]);
+export const caseOf = over => caseV2({
+  id: 'ev-AAA-2020-01-02', symbol: 'AAA', label: 'AAA', group: 'G', date: '2020-01-02', timing: 'post', source: 'https://example.com/aaa-notice',
+  price: null, statedOpen: null, state: 'measured', day0: '2020-01-03', measure: MEASURE_OF_CASE(), ...over,
+});
+export const anchorOf = over => caseV2({
+  id: 'q-1', label: 'the event', date: '2026-06-01', timing: 'post', source: 'https://example.com/the-event', price: null,
+  state: 'measured', day0: '2026-06-02', measure: measureOf(100, [0.0291, 0.0774], [0.0335, 0.0812]), ...over,
+});
+const presentRead = (symbol, anchors) => ({
+  symbol, latest: '2026-12-04', today: null, sessionOpen: false, words: null, source: `Nasdaq · ${symbol}`, short: false, firstBar: '2010-06-29', anchors,
+});
+export function v2View({ cases, deals, coverage = {}, dependentGroups = false, query = null }) {
+  const names = [...new Set(cases.map(c => c.group))];
+  const summary = () => ({ ...summaryV2(cases.length, 'benchmark'), ...(dependentGroups ? { dependent: true } : {}) });
+  const unmeasured = cases.filter(c => c.state !== 'measured');
+  return {
+    ...EVENT_VIEW_V2,
+    title: 'deals',
+    query: query === null ? null : {
+      ...presentRead(query.symbol, query.anchors), readDate: '2026-12-04',
+      ...(query.also === undefined ? {} : { also: presentRead(query.also.symbol, query.also.anchors) }),
+    },
+    parameters: { ...EVENT_VIEW_V2.parameters, base: 'prior_close' },
+    coverage: {
+      ...EVENT_VIEW_V2.coverage, asked: cases.length, measured: cases.length - unmeasured.length,
+      unmeasured: unmeasured.map(c => ({ id: c.id, symbol: c.symbol, words: c.words })), skipped: 0, listed: 0, ...coverage,
+    },
+    groups: { all: summary(), named: names.map(name => ({ name, summary: summary(), paths: null })) },
+    cases,
+    ...(deals === undefined ? {} : { deals }),
+  };
+}
+
+// The three views the deals' tests draw (event-table.test.js) and the golden screens show: a list of deals with a gone
+// side and a loose row, one deal looked at closer by stage, and the present case with the other side of its deal. The
+// dash in the deals' names is the en dash.
+export const dealsListView = () => v2View({
+  cases: [
+    caseOf({ id: 'a1', symbol: 'AAA', label: 'acquirer', deal: 'A–B 2016', date: '2016-06-21', timing: 'post', day0: '2016-06-22', note: 'one holder led both' }),
+    caseOf({ id: 'a2', symbol: null, label: 'B (target)', deal: 'A–B 2016', date: '2016-06-21', timing: 'post', gone: true, state: 'unmeasured', measure: null, day0: null, words: 'no longer trades: there are no bars to measure', note: 'one holder led both' }),
+    caseOf({ id: 'c1', symbol: 'CCC', label: 'C', deal: 'C–D 2022', date: '2022-10-14', timing: 'post', day0: '2022-10-17' }),
+    caseOf({ id: 'c2', symbol: 'DDD', label: 'D', deal: 'C–D 2022', date: '2022-10-14', timing: 'post', day0: '2022-10-17' }),
+    caseOf({ id: 'z', symbol: 'ZZZ', label: 'loose' }),
+  ],
+  deals: [{ n: 1, name: 'A–B 2016', sides: [], coverage: 'some' }, { n: 2, name: 'C–D 2022', sides: [], coverage: 'all' }],
+  coverage: { deals: { asked: 2, all: 1, some: 1, none: 0 } },
+  dependentGroups: true,
+});
+export const dealCloserView = () => v2View({
+  cases: [
+    caseOf({ id: 's1', symbol: 'CCC', label: 'C', deal: 'C–D 2022', stage: 'proposal public', date: '2022-10-14', timing: 'post', day0: '2022-10-17' }),
+    caseOf({ id: 's2', symbol: 'DDD', label: 'D', deal: 'C–D 2022', stage: 'proposal public', date: '2022-10-14', timing: 'post', day0: '2022-10-17' }),
+    caseOf({ id: 's3', symbol: 'CCC', label: 'C', deal: 'C–D 2022', stage: 'withdrawn', date: '2023-01-24', timing: 'post', day0: '2023-01-25' }),
+    caseOf({ id: 's4', symbol: 'DDD', label: 'D', deal: 'C–D 2022', date: '2023-01-24', timing: 'post', day0: '2023-01-25' }),
+  ],
+  deals: [{ n: 1, name: 'C–D 2022', sides: [], coverage: 'all' }],
+});
+export const presentBothView = () => v2View({ cases: [caseOf({})], query: { symbol: 'TSLA', anchors: [anchorOf({ id: 'q-1', label: 'committees disclosed' })], also: { symbol: 'SPCX', anchors: [anchorOf({ id: 'q2-1', label: 'committees disclosed', state: 'unmeasured', measure: null, day0: null, words: 'its bars start 2026-06-12' })] } } });

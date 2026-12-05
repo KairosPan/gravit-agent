@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import { pct, toneOf, marketHref, eventTableOf, factorText } from '../../client/js/host/event-table.js';
 import { withTable } from '../../client/js/i18n/words.js';
 import { ZH } from '../../client/js/i18n/zh.js';
-import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW } from './helpers/event-view.js';
+import {
+  EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW, v2View, caseOf, anchorOf, dealsListView, dealCloserView, presentBothView,
+} from './helpers/event-view.js';
 
 const zh = fn => withTable(ZH, fn);
 const rowOf = (table, id) => [...(table.present ?? []), ...table.groups.flatMap(g => g.rows)].find(r => r.id === id);
@@ -211,4 +213,64 @@ test('a split record with no split after day 0 is no split', () => {
   const cases = EVENT_VIEW_V2.cases.map(c => (c.splits ? { ...c, factor: 1, splits: { ...c.splits, list: [{ date: '2019-05-10', new: 4, old: 1 }], factor: 1 } } : c));
   const splb = rowOf(eventTableOf(EVENT_VIEW_V2_ID, { ...EVENT_VIEW_V2, cases }), 'ev-SPLB-2019-05-10');
   assert.equal(splb.split, null);
+});
+
+// deals (event analogs for deals): a deal's rows in blocks, a gone side, a dependent group, the present case's two symbols
+test('a view with deals is drawn in blocks: one per deal and day, numbered, with its coverage', () => {
+  const view = v2View({                                   // this file's builder for a version-2 view
+    cases: [
+      caseOf({ id: 'a1', symbol: 'AAA', label: 'acquirer', deal: 'A–B 2016', date: '2016-06-21', timing: 'post', day0: '2016-06-22', note: 'one holder led both' }),
+      caseOf({ id: 'a2', symbol: null, label: 'B (target)', deal: 'A–B 2016', date: '2016-06-21', timing: 'post', gone: true, state: 'unmeasured', measure: null, day0: null, words: 'no longer trades: there are no bars to measure', note: 'one holder led both' }),
+      caseOf({ id: 'c1', symbol: 'CCC', label: 'C', deal: 'C–D 2022', date: '2022-10-14', timing: 'post', day0: '2022-10-17' }),
+      caseOf({ id: 'c2', symbol: 'DDD', label: 'D', deal: 'C–D 2022', date: '2022-10-14', timing: 'post', day0: '2022-10-17' }),
+      caseOf({ id: 'z', symbol: 'ZZZ', label: 'loose' }),
+    ],
+    deals: [{ n: 1, name: 'A–B 2016', sides: [], coverage: 'some' }, { n: 2, name: 'C–D 2022', sides: [], coverage: 'all' }],
+    coverage: { deals: { asked: 2, all: 1, some: 1, none: 0 } },
+    dependentGroups: true,                                 // the group's summary carries dependent: true
+  });
+  assert.deepEqual(view, dealsListView(), 'the named view the render tests and goldens draw is this one');
+  const table = eventTableOf('an-20261204-0a1b2c3d', view);
+  assert.deepEqual(table.counts.deals, { asked: 2, all: 1, some: 1, none: 0 });
+  assert.equal(table.caveat, 'deals');
+  const [g] = table.groups;
+  assert.equal(g.dependent, true);
+  assert.deepEqual(g.blocks.map(b => [b.n, b.head, b.date, b.note, b.lines.map(l => [l.symbol, l.label, l.gone, l.note])]), [
+    [1, 'A–B 2016', '2016-06-21', 'one holder led both', [['AAA', 'acquirer', false, null], ['', 'B (target)', true, null]]],
+    [2, 'C–D 2022', '2022-10-14', null, [['CCC', 'C', false, null], ['DDD', 'D', false, null]]],
+  ]);
+  assert.deepEqual(g.rows.map(r => r.id), ['z']);
+  assert.equal(g.blocks[0].lines[1].href, null);
+});
+
+test('one deal looked at closer: a block per stage, headed by the stage, unnumbered; a mixed block falls back to the deal', () => {
+  const view = v2View({
+    cases: [
+      caseOf({ id: 's1', symbol: 'CCC', label: 'C', deal: 'C–D 2022', stage: 'proposal public', date: '2022-10-14', timing: 'post', day0: '2022-10-17' }),
+      caseOf({ id: 's2', symbol: 'DDD', label: 'D', deal: 'C–D 2022', stage: 'proposal public', date: '2022-10-14', timing: 'post', day0: '2022-10-17' }),
+      caseOf({ id: 's3', symbol: 'CCC', label: 'C', deal: 'C–D 2022', stage: 'withdrawn', date: '2023-01-24', timing: 'post', day0: '2023-01-25' }),
+      caseOf({ id: 's4', symbol: 'DDD', label: 'D', deal: 'C–D 2022', date: '2023-01-24', timing: 'post', day0: '2023-01-25' }),
+    ],
+    deals: [{ n: 1, name: 'C–D 2022', sides: [], coverage: 'all' }],
+  });
+  assert.deepEqual(view, dealCloserView(), 'the named view the render tests and goldens draw is this one');
+  const blocks = eventTableOf('v', view).groups[0].blocks;
+  assert.deepEqual(blocks.map(b => [b.n, b.head, b.lines.length]), [[null, 'proposal public', 2], [null, 'C–D 2022', 2]]);
+});
+
+test('the present case with its other side: one block per anchor, a line per symbol', () => {
+  const view = v2View({ cases: [caseOf({})], query: { symbol: 'TSLA', anchors: [anchorOf({ id: 'q-1', label: 'committees disclosed' })], also: { symbol: 'SPCX', anchors: [anchorOf({ id: 'q2-1', label: 'committees disclosed', state: 'unmeasured', measure: null, day0: null, words: 'its bars start 2026-06-12' })] } } });
+  assert.deepEqual(view, presentBothView(), 'the named view the render tests and goldens draw is this one');
+  const table = eventTableOf('v', view);
+  assert.deepEqual(table.presentSymbols, ['TSLA', 'SPCX']);
+  assert.deepEqual(table.presentBlocks.map(b => [b.head, b.lines.map(l => [l.symbol, l.measured])]), [['committees disclosed', [['TSLA', true], ['SPCX', false]]]]);
+});
+
+test('a view of today\'s kind gains only empty additions; a trimmed deals view still draws', () => {
+  const plain = eventTableOf('v', v2View({ cases: [caseOf({})] }));
+  assert.deepEqual([plain.counts.deals, plain.caveat, plain.presentBlocks, plain.groups[0].blocks, plain.groups[0].dependent, plain.groups[0].rows.length], [null, 'events', null, [], false, 1]);
+  const trimmed = eventTableOf('v', v2View({ cases: [caseOf({ id: 'a1', deal: 'A–B 2016' })], deals: [{ n: 1, name: 'A–B 2016', sides: [{ name: 'AAA' }, { name: 'BBB' }], coverage: 'all' }, { n: 2, name: 'gone from the store', sides: [], coverage: 'none' }] }));
+  assert.deepEqual(trimmed.groups[0].blocks.map(b => [b.n, b.lines.length]), [[1, 1]]);
+  const allGone = eventTableOf('v', v2View({ cases: [caseOf({ id: 'g1', symbol: null, label: 'E (target)', deal: 'E–F 2019', gone: true, state: 'unmeasured', measure: null, day0: null, words: 'no longer trades: there are no bars to measure' })], deals: [{ n: 1, name: 'E–F 2019', sides: [], coverage: 'none' }] }));
+  assert.deepEqual(allGone.groups[0].blocks.map(b => b.lines.map(l => [l.gone, l.measured, l.chips.length])), [[[true, false, 0]]]);   // a deal with nothing measured is still a block
 });
