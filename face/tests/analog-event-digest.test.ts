@@ -190,6 +190,14 @@ test("a view no cut can fit is refused, not returned", () => {
     e.message === "INTERNAL the answer does not fit the 2,048 bytes a digest may hold; shorten the title, the labels or the group names and call again");
 });
 
+test("a view with no unmeasured case that no cut can fit is refused, not spun on", () => {
+  // the fixed lines alone (three anchors of a 600-character symbol) pass 2,048 bytes, and no reason line is there to cut
+  const full = fullView({ symbol: "S".repeat(600) }) as any;
+  const view = { ...full, cases: full.cases.filter((k: any) => k.state === "measured"), coverage: { ...full.coverage, asked: 40, unmeasured: [] } };
+  assert.throws(() => eventsDigest(view), (e: unknown) => e instanceof AnalogError && e.code === "INTERNAL" &&
+    e.message === "INTERNAL the answer does not fit the 2,048 bytes a digest may hold; shorten the title, the labels or the group names and call again");
+});
+
 test("an ordinary list still names the company that could not be measured", async () => {
   const view = await scanEvents({
     title: "CEO scandals",

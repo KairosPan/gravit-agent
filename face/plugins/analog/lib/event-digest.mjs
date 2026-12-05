@@ -311,7 +311,8 @@ export function eventsDigest(view) {
   while (over()) {
     const open = reasonShown.map((n, i) => (held[i] || n === 0 ? -1 : n));
     const i = open.indexOf(Math.max(...open));
-    if (open[i] <= 0) break;
+    // no reason line (no unmeasured case) leaves no entry to cut: `i` is -1
+    if (i < 0 || open[i] <= 0) break;
     const before = text;
     reasonShown[i]--;
     text = compose();
