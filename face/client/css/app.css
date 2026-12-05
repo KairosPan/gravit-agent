@@ -330,6 +330,8 @@ details.et-group[open] > summary.et-group-head::before { content: '⌄'; }
 .et-line { display: flex; flex-direction: column; gap: 4px; margin-left: 14px; padding: 6px 10px; border: 1px solid var(--card-border); border-radius: var(--radius-s); background: var(--surface); }
 .et-line.unmeasured { border-style: dashed; background: transparent; color: var(--dim); }
 .et-symbol { font-size: calc(12px * var(--fs)); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--dim); }
+/* a deal's stage: in a block's head beside the deal's text, or on a line when the block's lines share none */
+.et-stage { font-size: calc(12px * var(--fs)); font-weight: 600; color: var(--dim); }
 .et-row-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
 .et-label { font-weight: 700; font-size: calc(13px * var(--fs)); }
 .et-date { font-size: calc(12px * var(--fs)); font-variant-numeric: tabular-nums; color: var(--dim); }

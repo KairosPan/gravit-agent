@@ -276,3 +276,18 @@ test('a view of today\'s kind gains only empty additions; a trimmed deals view s
   const allGone = eventTableOf('v', v2View({ cases: [caseOf({ id: 'g1', symbol: null, label: 'E (target)', deal: 'E–F 2019', gone: true, state: 'unmeasured', measure: null, day0: null, words: 'no longer trades: there are no bars to measure' })], deals: [{ n: 1, name: 'E–F 2019', sides: [], coverage: 'none' }] }));
   assert.deepEqual(allGone.groups[0].blocks.map(b => b.lines.map(l => [l.gone, l.measured, l.chips.length])), [[[true, false, 0]]]);   // a deal with nothing measured is still a block
 });
+
+test('a block knows its deal and the stage its lines share; one deal in the view names the table', () => {
+  const staged = (id, symbol, deal, stage, date) => caseOf({ id, symbol, label: symbol, deal, stage, date, day0: date });
+  const two = eventTableOf('v', v2View({
+    cases: [staged('p1', 'AAA', 'A–B 2016', 'offer', '2016-06-21'), staged('p2', 'BBB', 'A–B 2016', 'offer', '2016-06-21'), staged('q1', 'CCC', 'C–D 2022', 'vote', '2022-10-14')],
+    deals: [{ n: 1, name: 'A–B 2016', sides: [], coverage: 'all' }, { n: 2, name: 'C–D 2022', sides: [], coverage: 'all' }],
+  }));
+  assert.deepEqual(two.groups[0].blocks.map(b => [b.n, b.deal, b.stage, b.head]), [[1, 'A–B 2016', 'offer', 'offer'], [2, 'C–D 2022', 'vote', 'vote']]);
+  assert.equal(two.dealName, null);
+  const closer = eventTableOf('v', dealCloserView());
+  assert.equal(closer.dealName, 'C–D 2022');
+  assert.deepEqual(closer.groups[0].blocks.map(b => [b.deal, b.stage, b.head]), [['C–D 2022', 'proposal public', 'proposal public'], ['C–D 2022', null, 'C–D 2022']]);
+  assert.deepEqual(eventTableOf('v', presentBothView()).presentBlocks.map(b => [b.deal, b.stage]), [[null, null]]);
+  assert.equal(eventTableOf('v', v2View({ cases: [caseOf({})] })).dealName, null);
+});

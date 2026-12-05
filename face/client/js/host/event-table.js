@@ -7,10 +7,11 @@
 // and its benchmark in the head, has one chip per horizon it was measured at (each change against the benchmark, or raw
 // when the benchmark was not read), and a row its price, its split and whether its day 0 was a listing or skipped sessions.
 // A view with deals (event analogs for deals) counts its deals' coverage, and inside a group draws a deal's rows that share
-// a day as one block (numbered when the view holds several deals, headed by their stage or the deal); a `gone` row is
-// unmeasured with no link; a group with two measured rows of one deal is `dependent`; the present case with the other side
-// of its deal is one block per anchor, a line per symbol. A view of today's kind gets these at their empty values (a version
-// 1 view's counts as they were); no view gets none of them.
+// a day as one block (numbered when the view holds several deals, headed by their stage or the deal, and knowing its deal
+// and the stage every line shares); a `gone` row is unmeasured with no link; a group with two measured rows of one deal is
+// `dependent`; the present case with the other side of its deal is one block per anchor, a line per symbol; `dealName` is
+// the deal's text when the view holds exactly one. A view of today's kind gets these at their empty values (a version 1
+// view's counts as they were); no view gets none of them.
 import { t, tn } from '../i18n/words.js';
 
 const str = v => (typeof v === 'string' ? v : null);
@@ -126,15 +127,16 @@ function rowOf(viewId, c, symbol, { chips: chipsOf, after = 60, benchmark = null
   };
 }
 
-// one block: built rows of one day, in their order. Its head is their common stage, else `name`; its day 0 the first a line
-// has; a note every line shares is the block's, and then no line's
-function blockOf(n, name, rows) {
+// one block: built rows of one day, in their order. Its `deal` the deal's text (null for the present case's); its `stage`
+// the stage every line shares, else null; its head that stage, else `name`; its day 0 the first a line has; a note every
+// line shares is the block's, and then no line's
+function blockOf(n, name, rows, deal) {
   const [first] = rows;
-  const stage = first.stage;
+  const stage = first.stage !== null && rows.every(r => r.stage === first.stage) ? first.stage : null;
   const note = first.note !== null && rows.every(r => r.note === first.note) ? first.note : null;
   const day0 = rows.find(r => r.day0 !== null)?.day0 ?? null;
   return {
-    n, head: stage !== null && rows.every(r => r.stage === stage) ? stage : name,
+    n, deal, stage, head: stage ?? name,
     date: first.date, timing: first.timing, day0,
     shifted: day0 !== null && first.date !== null && day0 !== first.date,
     verified: rows.every(r => r.verified), note,
@@ -154,7 +156,7 @@ function blocksOf(rows, deals) {
   }
   return [...days.values()].map(day => {
     const n = deals.length === 1 ? null : num(deals.find(d => d?.name === day[0].deal)?.n);
-    return blockOf(n, day[0].deal, day);
+    return blockOf(n, day[0].deal, day, day[0].deal);
   });
 }
 
@@ -245,7 +247,7 @@ export function eventTableOf(viewId, view) {
   const alsoAnchors = list(also?.anchors);
   const presentBlocks = alsoSymbol === null ? null : (present ?? []).map((row, i) => blockOf(null, str(anchors[i]?.label) ?? '', [
     row, ...(i < alsoAnchors.length ? [rowOf(viewId, alsoAnchors[i], alsoSymbol, drawn(ANCHOR_CHIPS))] : []),
-  ]));
+  ], null));
   const symbol = str(query?.symbol);
   return {
     // a version 1 view holds no deal, and its counts stay as they are
@@ -253,5 +255,6 @@ export function eventTableOf(viewId, view) {
     caveat: deals.length > 0 ? 'deals' : 'events',
     presentSymbols: symbol === null ? [] : alsoSymbol === null ? [symbol] : [symbol, alsoSymbol],
     presentBlocks,
+    dealName: deals.length === 1 ? str(deals[0]?.name) : null,
   };
 }

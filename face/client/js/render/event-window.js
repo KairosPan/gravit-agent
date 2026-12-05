@@ -1,5 +1,5 @@
 // face/client/js/render/event-window.js — a stock's page at an event (spec 2026-11-12 §4.3, analog event table Task 9): above
-// the price, a banner from the view — where the page came from, the case's group, date and timing, label, note and its chips
+// the price, a banner from the view — where the page came from, the case's group (and its deal and stage when it has them), date and timing, label, note and its chips
 // (version 1's three, one per horizon in version 2), a link back to Messages — and, in place of the price history, the range Around the event pressed before 1D…MAX and a card: the
 // window's first and last dates, its daily candles marked (day 0, the symbol's other events in the view, +5 and +60 where those
 // bars are), the case's line against the market (or a sentence when the view kept none), and a caption naming the bars' source,
@@ -75,6 +75,8 @@ export function eventBannerHtml(ev) {
     const lineNote = row.note ?? ev.row.blockNote ?? null;
     const timing = Object.hasOwn(TIMING, row.timing ?? '') ? `<span class="et-timing">${TIMING[row.timing]()}</span>` : '';
     body = `<div class="ew-banner-top">${group !== null ? `<span class="ew-group">${text(group)}</span>` : ''}` +
+      // a deal's line: its deal and its stage, each styled as the group is
+      `${row.deal ? `<span class="ew-group">${text(row.deal)}</span>` : ''}${row.stage ? `<span class="ew-group">${text(row.stage)}</span>` : ''}` +
       `${row.date ? `<span class="et-date">${esc(row.date)}</span>` : ''}${timing}</div>` +
       `<div class="ew-label">${text(row.label)}</div>${lineNote ? `<div class="et-note">${text(lineNote)}</div>` : ''}` +
       `${row.chips.length ? `<div class="et-chips">${row.chips.map(chip).join('')}</div>` : ''}`;

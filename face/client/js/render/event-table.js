@@ -7,11 +7,12 @@
 // view (event analog redesign §4.5) says its base and benchmark in the head and has a chip per horizon; its row adds its
 // price, its split with the split record's link and that record's own badge, a listing day, the sessions day 0 skipped, no
 // volume check (never on a listing day) and, for a case older than the benchmark's bars, its raw chips said to be raw.
-// A view with deals (event analogs for deals) counts its deals in the head; a group draws a deal's rows of one day as a
-// block (its number, its stage or the deal, its date, its badge, a note its lines share, then a line per side), then its
-// loose rows; a side that no longer trades is a dashed line saying so; a group with several rows of one deal says why it has
-// no median; the present case with the other side of its deal names both symbols, a block per anchor; the caveats are the
-// deals'. A view of today's kind draws as it did.
+// A view with deals (event analogs for deals) counts its deals in the head (one deal by its text); a group draws a deal's
+// rows of one day as a block (with several deals its number, the deal and the stage its lines share, else its stage or the
+// deal; its date, its badge, a note its lines share, then a line per side, each with its own stage when the block has none),
+// then its loose rows; a side that no longer trades is a dashed line saying so; a group with several rows of one deal says
+// why it has no median; the present case with the other side of its deal names both symbols, a block per anchor; the
+// caveats are the deals'. A view of today's kind draws as it did.
 import { esc, cls } from '../html.js';
 import { t, th, thn, sayOf } from '../i18n/words.js';
 import { maskExcerpt } from '../mask.js';
@@ -76,24 +77,28 @@ function rowHtml(row) {
   return `<div class="${cls('et-row', !row.measured && 'unmeasured')}">${top}${note}${bodyHtml(row)}</div>`;
 }
 
-// a line of a block: a row without its own date, timing and badge — its symbol, its label unless it is the block's head,
-// its day 0 when it is not the block's (two sides of a deal can have different first sessions), its flags, its price, its
-// own note, its body
+// a line of a block: a row without its own date, timing and badge — its symbol, its stage when the block's lines share none,
+// its label unless it is the block's head, its day 0 when it is not the block's (two sides of a deal can have different first
+// sessions), its flags, its price, its own note, its body
 function lineHtml(row, block) {
   const own = row.day0 !== null && row.day0 !== block.day0;
-  const top = `<div class="et-row-top">${row.symbol ? `<span class="et-symbol">${text(row.symbol)}</span>` : ''}` +
+  const stage = block.stage === null && row.stage ? `<span class="et-stage">${text(row.stage)}</span>` : '';
+  const top = `<div class="et-row-top">${row.symbol ? `<span class="et-symbol">${text(row.symbol)}</span>` : ''}${stage}` +
     (row.label !== block.head ? `<span class="et-label">${text(row.label)}</span>` : '') + `${dayFlags(row, own)}</div>`;
   const note = pricedHtml(row) + (row.note ? `<div class="et-note">${text(row.note)}</div>` : '');
   return `<div class="${cls('et-line', !row.measured && 'unmeasured')}">${top}${note}${bodyHtml(row)}</div>`;
 }
 
-// a block: its head (its number when the view has several deals, its stage or the deal, its date and timing, how its day 0
-// was counted, its badge), the note its lines share, then a line per row. Its badge: verified when every line is; else
-// unverified when no line has a source, its date unverified when one has
+// a block: its head (when the view has several deals its number, the deal and the stage its lines share; else its stage or
+// the deal; then its date and timing, how its day 0 was counted, its badge), the note its lines share, then a line per row.
+// Its badge: verified when every line is; else unverified when no line has a source, its date unverified when one has
 function blockHtml(block) {
   const timing = Object.hasOwn(TIMING, block.timing ?? '') ? `<span class="et-timing">${TIMING[block.timing]()}</span>` : '';
-  const head = `<div class="et-block-head">${block.n !== null ? `<span class="et-n">${esc(block.n)}</span>` : ''}` +
-    `<span class="et-label">${text(block.head)}</span>` + (block.date ? `<span class="et-date">${esc(block.date)}</span>` : '') + timing +
+  const named = block.n !== null
+    ? `<span class="et-n">${esc(block.n)}</span><span class="et-label">${text(block.deal ?? block.head)}</span>` +
+      (block.stage !== null ? `<span class="et-stage">${text(block.stage)}</span>` : '')
+    : `<span class="et-label">${text(block.head)}</span>`;
+  const head = `<div class="et-block-head">${named}` + (block.date ? `<span class="et-date">${esc(block.date)}</span>` : '') + timing +
     (block.shifted ? `<span class="et-shift">${th('analog.row.shifted', { date: block.day0.slice(5) })}</span>` : '') +
     `${badge(block.verified, block.lines.some(r => r.source !== null))}</div>`;
   const note = block.note ? `<div class="et-note">${text(block.note)}</div>` : '';
@@ -128,10 +133,12 @@ export function eventTableHtml(entry, viewId, { fold } = {}) {
   if (entry?.status !== 'loaded') return `<div class="et-state">${th('analog.table.loading')}</div>`;
   const table = eventTableOf(viewId, entry.view);
   const { asked, measured, unmeasured, deals } = table.counts;
-  // a view with deals counts its deals (one deal says its coverage in words); one without (or no view) its events
+  // a view with deals counts its deals (one deal says its text, or 1 deal without one, and its coverage in words); one
+  // without (or no view) its events
+  const one = { deal: table.dealName ? maskExcerpt(table.dealName) : t('analog.table.oneDeal') };
   const counts = !deals ? thn('analog.table.counts', asked, { measured, unmeasured })
     : deals.asked !== 1 ? th('analog.table.deals', { n: deals.asked, all: deals.all, some: deals.some, none: deals.none })
-    : deals.all === 1 ? th('analog.table.dealAll') : deals.some === 1 ? th('analog.table.dealSome') : th('analog.table.dealNone');
+    : deals.all === 1 ? th('analog.table.dealAll', one) : deals.some === 1 ? th('analog.table.dealSome', one) : th('analog.table.dealNone', one);
   const head = `<div class="et-head"><div class="et-title">${text(table.title)}</div>` +
     `<div class="et-counts">${counts}</div><div class="et-basis">${table.basis === null ? th('analog.table.basis') : text(table.basis.line)}</div></div>`;
   const presentHead = name => `<div class="et-group-head"><span class="et-group-name">${name}</span></div>`;

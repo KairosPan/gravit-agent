@@ -305,3 +305,12 @@ test('a view of today\'s kind: the row a group holds, with no block note, and it
   assert.equal(ev.raw, EVENT_VIEW_V2.cases.find(c => c.id === SPLB));
   assert.doesNotMatch(eventBannerHtml(ev), GONE);
 });
+
+test('the banner of a deal\'s line names the deal and the stage after the group; a row with neither draws as today', () => {
+  const top = ev => eventBannerHtml(ev).match(/<div class="ew-banner-top">.*?<\/div>/)[0];
+  assert.match(top(dealPage(dealCloserView(), 'CCC', '2022-10-17', 's1')),
+    /^<div class="ew-banner-top"><span class="ew-group">G<\/span><span class="ew-group">C–D 2022<\/span><span class="ew-group">proposal public<\/span><span class="et-date">2022-10-14<\/span>/);
+  assert.match(top(dealPage(dealCloserView(), 'DDD', '2023-01-25', 's4')),
+    /^<div class="ew-banner-top"><span class="ew-group">G<\/span><span class="ew-group">C–D 2022<\/span><span class="et-date">2023-01-24<\/span>/);
+  assert.match(top(dealPage(EVENT_VIEW_V2, 'SPLB', '2019-05-10', SPLB)), /^<div class="ew-banner-top"><span class="ew-group">大型 IPO<\/span><span class="et-date">/);
+});
