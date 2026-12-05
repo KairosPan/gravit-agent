@@ -49,13 +49,14 @@ export function eventWindowOf(bars, at, after = AFTER) {
 }
 
 /** The marks on a window: the case's day 0 (unlabelled when the view or the case is not there), then each other case or anchor
- *  of its symbol whose day 0 is a bar of the window, with its label and group (an anchor has none). */
+ *  of its symbol whose day 0 is a bar of the window, with its label and group (an anchor has none). A case with a stage is
+ *  labelled by its stage; the anchors of the deal's other side (`query.also`) stand under that side's symbol. */
 export function marksOf(view, caseId, window) {
   if (!window) return [];
-  const anchors = list(view?.query?.anchors).map(a => ({ ...a, symbol: str(view?.query?.symbol), group: null }));
-  const all = [...anchors, ...list(view?.cases)];
+  const anchorsOf = side => list(side?.anchors).map(a => ({ ...a, symbol: str(side?.symbol), group: null }));
+  const all = [...anchorsOf(view?.query), ...anchorsOf(view?.query?.also), ...list(view?.cases)];
   const own = all.find(c => str(c?.id) !== null && c.id === caseId);
-  const mark = (c, index, kind) => ({ index, label: str(c?.label) ?? '', group: str(c?.group), kind });
+  const mark = (c, index, kind) => ({ index, label: str(c?.stage) ?? str(c?.label) ?? '', group: str(c?.group), kind });
   const marks = [mark(own, window.day0, 'day0')];
   const symbol = str(own?.symbol);
   if (symbol === null) return marks;

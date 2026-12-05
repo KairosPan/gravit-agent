@@ -239,3 +239,20 @@ test("a version 2 line's screen-reader label and its no-line sentence name what 
   const v1 = withTable(ZH, () => eventHistoryHtml(eventOf(stateAt(route, { [EVENT_VIEW_ID]: { status: 'loaded', view: EVENT_VIEW } }, { 'stock:WYNN@2018-01-26': ready(BARS) }), 'stock:WYNN'), NOW));
   assert.match(label(v1), /^相对大盘，消息前一天 = 100：/);
 });
+
+// ---- event analogs for deals (Task 8): a stage names its mark; the other side's anchors mark theirs
+
+// a window whose bars are those New York days, `day0` the index of day 0
+const windowOver = (days, day0) => ({ bars: days.map((d, i) => ({ t: Date.parse(`${d}T14:30:00Z`), o: 100 + i, h: 101 + i, l: 99 + i, c: 100 + i, v: 1000 })), day0 });
+
+test('a mark is labelled by its stage, and the other side\'s anchors are found by their own ids', () => {
+  const window = windowOver(['2022-10-17', '2022-10-18', '2023-01-25'], 0);
+  const view = { cases: [
+    { id: 's1', symbol: 'CCC', label: 'C', stage: 'proposal public', day0: '2022-10-17' },
+    { id: 's3', symbol: 'CCC', label: 'C', stage: 'withdrawn', day0: '2023-01-25' },
+    { id: 'd1', symbol: 'DDD', label: 'D', day0: '2022-10-17' },
+  ], query: { symbol: 'TSLA', anchors: [{ id: 'q-1', label: 'x', day0: '2022-10-17' }], also: { symbol: 'SPCX', anchors: [{ id: 'q2-1', label: 'committees', day0: '2022-10-18' }] } } };
+  assert.deepEqual(marksOf(view, 's1', window).map(m => [m.label, m.kind]), [['proposal public', 'day0'], ['withdrawn', 'other']]);
+  assert.deepEqual(marksOf(view, 'q2-1', { ...window, day0: 1 }).map(m => [m.label, m.kind]), [['committees', 'day0']]);
+  assert.deepEqual(marksOf(view, 'd1', window).map(m => m.label), ['D']);
+});
