@@ -7,7 +7,7 @@
  * quotes are the scan's whatever the store trimmed. Every refusal throws through `asToolError`.
  */
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import { eventsDigest } from "./lib/event-digest.mjs";
+import { viewDigest } from "./lib/deal-digest.mjs";
 import { ANCHORS_MAX, EVENTS_MAX, GROUPS_MAX, LIMITS } from "./lib/event-scan.mjs";
 import { BASES, TIMINGS } from "./lib/events.mjs";
 import { asToolError, callerIsChild, refuse } from "./lib/errors.mjs";
@@ -125,7 +125,7 @@ export function apply(ctx) {
           title: args.title, events: args.events, query: args.query, base: args.base, horizons: args.horizons, benchmark: args.benchmark,
         });
         const { id } = await service.writeView(view);
-        return JSON.stringify({ ok: true, view: id, digest: eventsDigest({ ...view, id }) });
+        return JSON.stringify({ ok: true, view: id, digest: viewDigest({ ...view, id }) });
       } catch (error) {
         throw asToolError(error);
       }

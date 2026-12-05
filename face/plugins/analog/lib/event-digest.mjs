@@ -54,7 +54,7 @@ export const EVENT_SENTENCES =
 /** The sentence a digest under `base: price` adds before the fixed ones. */
 export const PRICE_SENTENCE =
   "A price is its source's figure, checked as its date is, and divided by a split only when the company's record and the bars both show it.";
-const FLAGS = "quiet: day 0 under 1.5× its usual volume. elsewhere: a busier session within two sessions.";
+export const FLAGS = "quiet: day 0 under 1.5× its usual volume. elsewhere: a busier session within two sessions.";
 /** The line above the cases, naming the first horizon they are ordered by. @param {number[]} horizons */
 const casesLine = (horizons) => `cases, by group, the most negative ${horizonName(horizons[0] ?? 0)} first:`;
 /** A case's label is cut to this many characters. */
@@ -70,7 +70,7 @@ const FROM = {
 };
 
 /** The first `max` code points of `text`; clipped ones end with `…`. @param {string} text @param {number} max */
-function clip(text, max) {
+export function clip(text, max) {
   const points = Array.from(text);
   return points.length <= max ? text : `${points.slice(0, max).join("")}…`;
 }
@@ -116,7 +116,7 @@ function namer(cases) {
  * the case adds to the reason.
  * @param {EventCase[]} cases @returns {Array<{ reason: string, entries: string[] }>}
  */
-function byReason(cases) {
+export function byReason(cases) {
   const name = namer(cases);
   /** @type {Map<string, string[]>} */
   const reasons = new Map();
@@ -132,17 +132,17 @@ function byReason(cases) {
 const howMany = (n) => (n === 1 ? "1 case" : `${n} cases`);
 
 /** A horizon as the digest names it. @param {number} k */
-const horizonName = (k) => (k === 0 ? "day 0" : `+${k}`);
+export const horizonName = (k) => (k === 0 ? "day 0" : `+${k}`);
 
 /** @param {number[]} horizons */
-function header(horizons) {
+export function header(horizons) {
   const first = horizonName(horizons[0] ?? 0);
   const last = horizonName(horizons.at(-1) ?? 0);
   return ["group", "n", ...horizons.map(horizonName), `[${last} quartiles]`, `below 0 at ${first}`, `at ${last}`].join("  ");
 }
 
 /** @param {string} name @param {EventSummary} s */
-function groupRow(name, s) {
+export function groupRow(name, s) {
   if (s.at.every((h) => h.median === null)) return `${name}  ${s.n}  too few to summarize`;
   return [
     name, String(s.n), ...s.at.map((h) => pct(h.median)), `[${pct(s.q1)} … ${pct(s.q3)}]`,
@@ -154,14 +154,14 @@ function groupRow(name, s) {
  * One figure per horizon: `day 0 −11.1%; +1 −16.0%; …`.
  * @param {NonNullable<EventCase["measure"]>} m @param {Against} against
  */
-const figures = (m, against) => m.changes.map((ch) => `${horizonName(ch.k)} ${pct(valueOf(ch, against))}`).join("; ");
+export const figures = (m, against) => m.changes.map((ch) => `${horizonName(ch.k)} ${pct(valueOf(ch, against))}`).join("; ");
 
 /**
  * One anchor of the present case, clipped and in short form when asked.
  * @param {string} symbol @param {Anchor} a @param {NonNullable<EventsView["query"]>} q @param {Against} against
  * @param {{ clipped: boolean, short: boolean }} how
  */
-function anchorLine(symbol, a, q, against, { clipped, short }) {
+export function anchorLine(symbol, a, q, against, { clipped, short }) {
   const head = `${symbol} ${clipped ? clip(a.label, CLIP.anchor) : a.label} ${a.date} ${a.timing}`;
   if (a.state !== "measured" || a.measure === null) {
     const words = String(a.words);
@@ -187,7 +187,7 @@ function anchorLine(symbol, a, q, against, { clipped, short }) {
  * split record not opened, the note.
  * @param {EventCase} c @param {string} group @param {Against} against @param {boolean} withNote
  */
-function caseLine(c, group, against, withNote) {
+export function caseLine(c, group, against, withNote) {
   const m = /** @type {NonNullable<EventCase["measure"]>} */ (c.measure);
   const label = Array.from(c.label).slice(0, LABEL_MAX).join("");
   const first = m.changes[0];
@@ -204,6 +204,22 @@ function caseLine(c, group, against, withNote) {
     (c.flags.includes("unopened") ? " · source not opened" : "") +
     (c.flags.includes("splitsUnopened") ? " · split record not opened" : "") +
     (withNote && c.note !== null ? ` · note: ${c.note}` : "");
+}
+
+/**
+ * The measurement line: what the view is measured from, against what (a benchmark that could not be read is said once,
+ * with its words, clipped when `clipped`), and its horizons.
+ * @param {EventsView} view @param {boolean} clipped
+ */
+export function measurementLine(view, clipped) {
+  const { coverage: { benchmark: bench }, parameters: p } = view;
+  const relative = bench.symbol === null
+    ? "raw, no benchmark"
+    : bench.words !== null
+      ? `raw: ${bench.symbol} could not be read (${clipped ? clip(bench.words, CLIP.words) : bench.words})`
+      : `against ${bench.symbol}`;
+  const from = p.base === "day0_open" && bench.symbol === null ? "day 0's open" : FROM[p.base];
+  return `measured from ${from}, ${relative}: ${p.horizons.map(horizonName).join(" ")}`;
 }
 
 /**
@@ -245,12 +261,7 @@ export function eventsDigest(view) {
     const anchors = q === null ? [] : q.anchors.map((a) => anchorLine(q.symbol, a, q, against, { clipped, short }));
     /** @param {string} text */
     const words = (text) => (clipped ? clip(text, CLIP.words) : text);
-    // A benchmark that could not be read is said once, with its words, on the measurement line.
-    const relative = bench.symbol === null
-      ? "raw, no benchmark"
-      : bench.words !== null ? `raw: ${bench.symbol} could not be read (${words(bench.words)})` : `against ${bench.symbol}`;
-    const from = p.base === "day0_open" && bench.symbol === null ? "day 0's open" : FROM[p.base];
-    const measurement = `measured from ${from}, ${relative}: ${p.horizons.map(horizonName).join(" ")}`;
+    const measurement = measurementLine(view, clipped);
     const benchShort = bench.symbol !== null && bench.words === null && bench.short && bench.source !== null
       ? [`${bench.symbol}'s bars start ${bench.firstBar} (${words(bench.source)}): events before it have nothing to compare with`]
       : [];
