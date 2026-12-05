@@ -7,7 +7,7 @@ import { eventTableHtml } from '../../client/js/render/event-table.js';
 import { marketHref } from '../../client/js/host/event-table.js';
 import { withTable } from '../../client/js/i18n/words.js';
 import { ZH } from '../../client/js/i18n/zh.js';
-import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW } from './helpers/event-view.js';
+import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW, v2View, caseOf, dealsListView, presentBothView } from './helpers/event-view.js';
 import { EN } from '../../client/js/i18n/en.js';
 
 const loaded = view => ({ status: 'loaded', view });
@@ -210,4 +210,51 @@ test("day 0's open says how the benchmark is measured", () => {
   const view = { ...EVENT_VIEW_V2, parameters: { ...EVENT_VIEW_V2.parameters, base: 'day0_open' } };
   assert.match(drawV2(view), /<div class="et-basis">从当天开盘起算（大盘按 09:30 开盘价），对比 SPY；/);
   assert.match(drawV2(view, EN), /<div class="et-basis">From Day 0&#39;s open \(the benchmark from its 09:30 open\), against SPY;/);
+});
+
+// ── a view with deals (event analogs for deals) ──
+
+test('a block draws its head once and a line per row; a gone side is a dashed line that says so', () => {
+  const html = eventTableHtml({ status: 'loaded', view: dealsListView() }, 'an-20261204-0a1b2c3d');
+  assert.match(html, /<div class="et-counts">2 deals: 1 with every listed side measured, 1 with some, 0 with none<\/div>/);
+  assert.equal((html.match(/class="et-block"/g) ?? []).length, 2);
+  assert.match(html, /<span class="et-n">1<\/span><span class="et-label">A–B 2016<\/span>/);
+  assert.match(html, /class="et-line unmeasured"[^>]*>.*B \(target\).*No longer trades: no bars to measure/s);
+  assert.match(html, /One deal has several rows here: no median/);
+  assert.ok(!html.includes('Fewer than 8 cases'), 'a dependent group says why, not that it is small');
+  assert.match(html, /A company that was bought no longer trades/);
+  assert.equal((html.match(/one holder led both/g) ?? []).length, 1, 'a shared note is drawn once');
+});
+
+test('the present case with its other side names both symbols and draws a line for each', () => {
+  const html = eventTableHtml({ status: 'loaded', view: presentBothView() }, 'v');
+  assert.match(html, /This time · TSLA and SPCX/);
+  assert.match(html, /committees disclosed/);
+  assert.match(html, /SPCX.*its bars start 2026-06-12/s);
+});
+
+test('a view of today\'s kind draws as before', () => {
+  const html = eventTableHtml({ status: 'loaded', view: v2View({ cases: [caseOf({})] }) }, 'v');
+  assert.ok(!html.includes('et-block') && html.includes('et-row') && html.includes('1 event, 1 measured, 0 could not be'));
+});
+
+test('a gone side says so in the page\'s language, never the view\'s English words', () => {
+  const h = draw(loaded(dealsListView()), 'v');
+  assert.match(h, /class="et-line unmeasured"[^>]*>.*B \(target\).*已不再交易/s);
+  assert.ok(!h.includes('no longer trades: there are no bars to measure'));
+  assert.match(h, /<div class="et-counts">2 笔交易/);
+  assert.match(h, /同一笔交易的各行并不独立/);
+});
+
+test('a line whose day 0 differs from its block\'s shows its own; one that shares it does not', () => {
+  const view = v2View({ cases: [
+    caseOf({ id: 'x1', symbol: 'XXX', label: 'X side', deal: 'X–Y 2020', date: '2020-01-02', timing: 'post', day0: '2020-01-03' }),
+    caseOf({ id: 'y1', symbol: 'YYY', label: 'Y side', deal: 'X–Y 2020', date: '2020-01-02', timing: 'post', day0: '2020-01-06' }),
+  ] });
+  const h = eventTableHtml(loaded(view), 'v');
+  const lines = h.split('class="et-line').slice(1);
+  assert.equal(lines.length, 2);
+  assert.ok(!lines[0].includes('counted on'), 'the first line shares the block\'s day 0');
+  assert.match(lines[1], /→ counted on 01-06/);
+  assert.match(h, /class="et-block-head".*→ counted on 01-03/s);
 });

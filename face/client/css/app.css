@@ -323,6 +323,13 @@ details.et-group[open] > summary.et-group-head::before { content: '⌄'; }
 .et-median-label { font-size: calc(12px * var(--fs)); color: var(--dim); }
 .et-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--card-border); border-radius: var(--radius-s); background: var(--surface); }
 .et-row.unmeasured { border-style: dashed; background: transparent; color: var(--dim); }
+/* a deal's rows of one day: the block's head line, then its lines indented under it, a side not measured dashed as a row is */
+.et-block { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--surface); }
+.et-block-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.et-n { font-size: calc(11px * var(--fs)); font-weight: 700; font-variant-numeric: tabular-nums; padding: 0 6px; border-radius: var(--radius-pill); background: var(--surface-2); color: var(--dim); }
+.et-line { display: flex; flex-direction: column; gap: 4px; margin-left: 14px; padding: 6px 10px; border: 1px solid var(--card-border); border-radius: var(--radius-s); background: var(--surface); }
+.et-line.unmeasured { border-style: dashed; background: transparent; color: var(--dim); }
+.et-symbol { font-size: calc(12px * var(--fs)); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--dim); }
 .et-row-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
 .et-label { font-weight: 700; font-size: calc(13px * var(--fs)); }
 .et-date { font-size: calc(12px * var(--fs)); font-variant-numeric: tabular-nums; color: var(--dim); }

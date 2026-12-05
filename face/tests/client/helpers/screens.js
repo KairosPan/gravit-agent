@@ -41,7 +41,7 @@ import { computeSpot, computeAll, h100Quote, deepseekQuote, h100History } from '
 import { emptyState } from '../../../client/js/data/empty.js';
 import { MIN } from '../../../client/js/time.js';
 import { VIEW_1027 } from './lunhui-view.js';
-import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_WITH_B, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW } from './event-view.js';
+import { EVENT_VIEW, EVENT_VIEW_ID, EVENT_VIEW_WITH_B, EVENT_VIEW_V2, EVENT_VIEW_V2_ID, EVENT_VIEW_V2_RAW, dealsListView, dealCloserView } from './event-view.js';
 import { stockDrawerHtml } from '../../../client/js/render/lunhui/stock.js';
 import { deskStatus, DESK_NOW } from './desk-status.js';
 import { deskPageStatus, deskRoutines } from './desk-page.js';
@@ -509,7 +509,9 @@ export function namedStates() {
     // answering; a token's page
     ...marketsComputeStates(),
     // the event table of a version 2 view (event analog redesign Task 9): under a report line in Messages, the view measured
-    // from its price against SPY and the same view raw, its benchmark not read; on the task's page, the two drawn open
+    // from its price against SPY and the same view raw, its benchmark not read; on the task's page, the two drawn open.
+    // Then a view with deals (event analogs for deals Task 7): a list of deals under a report line in Messages, their blocks
+    // numbered, a gone side, a loose row; one deal's stages on a task's page
     ...eventTableV2States(),
     // the market page at a version 2 event (event analog redesign Task 10): SPLB's listing from the v2 view, 250 sessions
     // after day 0, a flag at each horizon, its price over its split a dashed level, the line against SPY
@@ -532,6 +534,23 @@ function eventTableV2States() {
   return [
     ['thread-event-table-v2', { ...thread, analog: { tasks: {}, views } }],
     ['task-event-table-v2', { ...page, analog: { tasks: { wv: read }, views } }],
+    ...eventTableDealsStates(),
+  ];
+}
+
+const DEALS_VIEW_ID = 'an-20261204-0a1b2c3d';
+const DEAL_VIEW_ID = 'an-20261204-0c0d0e0f';
+function eventTableDealsStates() {
+  const report = (id, views) => m(id, { from: 'system', kind: 'task', text: '[task · deal analogs · ready]', data: { form: 'report', task: 'wd', status: 'ready', title: 'Deal analogs', body: `Read ${views.join(', ')}`, views } });
+  const views = { [DEALS_VIEW_ID]: { status: 'loaded', view: dealsListView() }, [DEAL_VIEW_ID]: { status: 'loaded', view: dealCloserView() } };
+  const thread = onConv(R.hostList(emptyState(), { conversations: [conv('ed', { messages: [report('d1', [DEALS_VIEW_ID])], loaded: true })], channels: [], bots: [] }), 'ed');
+  const task = { id: 'wd', title: 'Deal analogs', origin: 'web', state: 'done', group: 'done', steps: [], startedAt: NOW - 12 * MIN, lastEventAt: NOW - MIN, lastSeq: 1 };
+  const worker = conv('wd', { title: 'Deal analogs', loaded: true, messages: [m('wd1', { text: 'Measured the deal by stage' })] });
+  const page = R.nav(R.tasksLoaded(R.hostList(emptyState(), { conversations: [conv('ed'), worker], channels: [], bots: [] }), { conversation: 'ed', tasks: [task], at: NOW }), { screen: 'task', id: 'wd' });
+  const read = { status: 'loaded', task: { ...task, eventViews: [DEAL_VIEW_ID], namedViews: [DEAL_VIEW_ID] } };
+  return [
+    ['thread-event-table-deals', { ...thread, analog: { tasks: {}, views } }],
+    ['task-event-table-deal', { ...page, analog: { tasks: { wd: read }, views } }],
   ];
 }
 
