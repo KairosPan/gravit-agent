@@ -466,7 +466,7 @@ export const EN = Object.freeze({
   'analog.row.afterFirstBar': 'Day 0 is the session after its first bar',
   'analog.flag.openFarUnderPrice': "Opened far under its price: check both are in that day's dollars",
   'analog.row.noVolume': 'No volume check',
-  'analog.row.raw': 'Raw changes: {symbol} has no bars this early',
+  'analog.row.raw': 'Raw changes: no {symbol} price to compare with',
   'analog.row.skipped': { one: 'Skipped {n} session', other: 'Skipped {n} sessions' },
   // a side of a deal that no longer trades
   'analog.row.gone': 'No longer trades: no bars to measure',

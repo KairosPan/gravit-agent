@@ -94,7 +94,8 @@ function splitOf(s, day0) {
 
 // one row: a case of a group, or an anchor of the present case (its symbol the query's). `drawn`: how its measure becomes
 // chips, how far after day 0 its link opens the market and, under a benchmark read, the benchmark and the raw chips a case
-// with no figure against it at any horizon (its dates older than the benchmark's bars) shows instead of a row of none.
+// with no figure against it at any horizon (no benchmark price to compare with: its dates older than the benchmark's bars,
+// or its base on a day the benchmark did not trade) shows instead of a row of none.
 // `raw`: that benchmark, when the row shows raw chips; `noVolume`: a measured row whose tape check did not run, not a listing
 function rowOf(viewId, c, symbol, { chips: chipsOf, after = 60, benchmark = null, rawChips = null }) {
   const id = str(c?.id) ?? '';

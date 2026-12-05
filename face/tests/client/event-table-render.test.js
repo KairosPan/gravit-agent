@@ -209,11 +209,11 @@ test('a case older than the benchmark\'s bars shows its raw chips, said to be ra
   const h = drawV2({ ...EVENT_VIEW_V2, cases: EVENT_VIEW_V2.cases.map(old) });
   const skpd = rowOf(h, 'SKPD 恢复交易');
   assert.deepEqual(chipsOf(skpd), ['当天 +3.0%', '5 天 +1.8%', '20 天 −1.4%', '60 天 −3.2%', '120 天 −3.9%', '250 天 −4.8%']);
-  assert.match(skpd, /<div class="et-chips"><span class="et-flag">原始涨跌：SPY 没有这么早的行情<\/span>/);
+  assert.match(skpd, /<div class="et-chips"><span class="et-flag">原始涨跌：SPY 没有可比的价格<\/span>/);
   // a case with a figure against it at some horizon keeps its own chips; a raw view says it once, in its head
   assert.doesNotMatch(rowOf(h, 'ANT 上市'), /原始涨跌/);
   assert.doesNotMatch(drawV2(EVENT_VIEW_V2_RAW), /原始涨跌：/);
-  assert.match(drawV2({ ...EVENT_VIEW_V2, cases: EVENT_VIEW_V2.cases.map(old) }, EN), /<span class="et-flag">Raw changes: SPY has no bars this early<\/span>/);
+  assert.match(drawV2({ ...EVENT_VIEW_V2, cases: EVENT_VIEW_V2.cases.map(old) }, EN), /<span class="et-flag">Raw changes: no SPY price to compare with<\/span>/);
   // every horizon still ahead (no raw change either): not said to be raw
   const ahead = c => (c.id === 'ev-SKPD-2021-03-10' ? { ...c, measure: { ...c.measure, changes: c.measure.changes.map(ch => ({ ...ch, r: null, x: null })) } } : c);
   assert.doesNotMatch(rowOf(drawV2({ ...EVENT_VIEW_V2, cases: EVENT_VIEW_V2.cases.map(ahead) }), 'SKPD 恢复交易'), /原始涨跌/);

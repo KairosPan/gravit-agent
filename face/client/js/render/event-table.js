@@ -8,7 +8,7 @@
 // over fewer cases than the group's measured count says that count after it; its row adds its
 // price, its split with the split record's link and that record's own badge, a listing day, a day 0 after the first bar, the
 // sessions day 0 skipped, no volume check (never on a listing day), an open far under its price among its flags and, for a
-// case older than the benchmark's bars, its raw chips said to be raw.
+// case with no benchmark price to compare with, its raw chips said to be raw.
 // A view with deals (event analogs for deals) counts its deals in the head (one deal by its text); a group draws a deal's
 // rows of one day as a block (with several deals its number, the deal and the stage its lines share, else its stage or the
 // deal; its date, its badge, a note its lines share, then a line per side, each with its own stage when the block has none),
