@@ -82,7 +82,8 @@ function priceOf(p) {
 /**
  * The base of day `i0` and its benchmark's, per spec §4.2: `prior_close` the close of the bar before day 0 (none when
  * day 0 is the first bar) and the benchmark's close on that bar's date; `price` the given price (already divided by
- * its split factor) and the benchmark's close on its last bar dated before day 0's date; `day0_open` day 0's open and
+ * its split factor) and the benchmark's close on its last bar dated before day 0's date (the scan gives none when that
+ * bar of the benchmark's whole bars is a day nobody traded); `day0_open` day 0's open and
  * the benchmark's open on day 0's date; `day0_close` day 0's close and the benchmark's close on day 0's date. A
  * benchmark price that is not a positive finite number, a benchmark without the date, or none, gives `benchBase`
  * null. A base that cannot be had gives the words why.

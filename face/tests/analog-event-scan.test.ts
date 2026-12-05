@@ -5,7 +5,7 @@ import { LIMITS, normalizeEvents, scanEvents } from "../plugins/analog/lib/event
 import { createBarsKeep } from "../plugins/analog/lib/bars.mjs";
 import { AnalogError } from "../plugins/analog/lib/errors.mjs";
 import { eventsDigest } from "../plugins/analog/lib/event-digest.mjs";
-import { EVENT, EVENT_MARKET, LISTED, barsFrom, dateAt, fakeMarket, near, noTradeAt } from "./analog-fixtures.ts";
+import { EVENT, EVENT_MARKET, LISTED, barsFrom, dateAt, fakeMarket, flat, near, noTradeAt } from "./analog-fixtures.ts";
 
 const A = "https://example.com/a";
 const ev = (over: Record<string, unknown> = {}) => ({ symbol: "EVT", label: "CEO out", group: "hired", date: "2020-04-10", timing: "pre", source: A, verified: true, ...over });
@@ -541,4 +541,26 @@ test("an empty split list is no split list, and a splits_source beside it is ign
   }
   const c = await listingScan({ timing: "open", price: 40, stated_open: 45, splits: [], splits_source: S }, { base: "price" });
   assert.deepEqual([c.state, c.factor, c.splits, c.flags.includes("splitsUnopened")], ["measured", 1, null, false]);
+});
+
+test("under price, the benchmark's day nobody traded just before day 0 gives no base; one a session earlier changes nothing", async () => {
+  const priced = (spy: typeof EVENT_MARKET) => noTradeScan(EVENT, spy, { price: 50, stated_open: 45 }, { base: "price" });
+  const plain = await priced(EVENT_MARKET);
+  assert.ok(plain.measure!.changes.every((ch) => ch.x !== null));
+  const before = await priced(noTradeAt(EVENT_MARKET, [99]));
+  assert.deepEqual([before.state, before.day0], ["measured", "2020-04-10"]);
+  assert.ok(before.measure!.changes.every((ch) => ch.x === null), "every x null");
+  assert.deepEqual(before.measure!.changes.map((ch) => ch.r), plain.measure!.changes.map((ch) => ch.r), "every r kept");
+  const earlier = await priced(noTradeAt(EVENT_MARKET, [98]));
+  assert.deepEqual(earlier.measure, plain.measure);
+  assert.deepEqual(earlier.rel, plain.rel!.filter(([k]) => k !== -2), "the path only lacks the date with no benchmark price");
+});
+test("the far-under mark reads the gap at three decimals: an open of 11 under a price of 20 is 45% under", async () => {
+  const listing = barsFrom(flat(71, 10), { 0: { o: 11, v: 5000 } }, 100);
+  const c = await scanEvents({
+    title: "t", base: "price", keep: keepOf(fakeMarket({ IPO: { bars: listing }, SPY: { bars: EVENT_MARKET } })),
+    events: [ev({ symbol: "IPO", date: "2020-04-10", timing: "open", price: 20, stated_open: 11 })],
+  }).then((v) => v.cases[0]!);
+  assert.ok(c.measure!.gap! > -0.45, String(c.measure!.gap));
+  assert.ok(c.flags.includes("openFarUnderPrice"), String(c.flags));
 });

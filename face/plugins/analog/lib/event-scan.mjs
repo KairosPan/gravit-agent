@@ -21,7 +21,8 @@
  * A session is a traded bar: each history is measured on its traded bars (`tradedBars`), so a day nobody traded is never
  * day 0, the close before it or a horizon, a halt written as such days is counted in the sessions skipped, and a listing
  * whose bars begin with placeholders is recognised from its first traded bar; the benchmark's prices come from its traded
- * bars, so such a day gives it no price on its date, while SPY's bars as the calendar stay whole.
+ * bars, so such a day gives it no price on its date, and under `price`, where its base is its close on its last bar before
+ * day 0, none when that bar is such a day; SPY's bars as the calendar stay whole.
  *
  * `verified` is the reader's claim checked by the face: an event marked verified whose source no reader opened is
  * stored unverified and flagged `unopened`; a split record whose page no reader opened is stored unverified and
@@ -41,12 +42,12 @@ import {
   MIN_VOLUMES, NEIGHBOURS, QUIET, TIMINGS, VOLUME_BASE, baseOf, casePaths, dayZero, measureCase, tapeCheck,
 } from "./events.mjs";
 import { SPLITS_MAX, TIE_TOLERANCE, tiePrice } from "./price-tie.mjs";
-import { CALENDAR_DAYS, checkDayZero, tradedBars } from "./sessions.mjs";
+import { CALENDAR_DAYS, checkDayZero, isNoTrade, tradedBars } from "./sessions.mjs";
 import { groupPaths, orderCases, orderWithDeals, summarizeEvents } from "./event-summary.mjs";
 import { GONE_WORDS, dealCounts, dealsOf } from "./deals.mjs";
 import { normalizeSymbol } from "./symbols.mjs";
 import { MIN_GROUP } from "./stats.mjs";
-import { POST, PRE, dateOf } from "./windows.mjs";
+import { POST, PRE, barBefore, dateOf } from "./windows.mjs";
 import { refuse } from "./errors.mjs";
 
 /**
@@ -80,7 +81,7 @@ import { refuse } from "./errors.mjs";
  *   day 0; `relOf` what `rel` is against (`self`: the stock's own path); `factor` the split factor a price was divided by,
  *   under `price`; `afterFirstBar` only on a measured case whose day 0 is the session after the first bar of a history
  *   not read short, the event dated on that first bar; `flags` holds `openFarUnderPrice` when, under `price`, day 0's open
- *   is `OPEN_FAR_UNDER` or more under the case's price
+ *   is `OPEN_FAR_UNDER` or more under the case's price (the gap read at three decimals)
  * @typedef {{ price: number | null, statedOpen: number | null }} PriceOut a case's stated price and first-day open,
  *   as given (null under any base but `price`)
  * @typedef {{ id: string, symbol: string | null, label: string, group: string, date: string, timing: string,
@@ -120,8 +121,9 @@ import { refuse } from "./errors.mjs";
  *   is there only when the call named the other side, `deals` and `coverage.deals` only when an event named a deal
  */
 
-/** Under `price`, day 0's open this far or further under the case's price (its gap) flags `openFarUnderPrice`: the price
- * and the open may not be in the same dollars. */
+/** Under `price`, day 0's open this far or further under the case's price (its gap, rounded to three decimals, as the
+ * digest prints it to one decimal of a percent) flags `openFarUnderPrice`: the price and the open may not be in the same
+ * dollars. */
 export const OPEN_FAR_UNDER = -0.45;
 /** The most events one scan takes. */
 export const EVENTS_MAX = 40;
@@ -509,9 +511,10 @@ function tapeRuns(bars, i0) {
 }
 
 /**
- * @typedef {{ base: Base, horizons: number[], bench: Bar[] | null, calendar: Bar[] | null,
- *   opened: (url: string) => boolean }} Measuring the call's base and horizons, the benchmark's traded bars (null when
- *   none was read), SPY's bars, whole, as day 0's calendar (null when not read), and the page record
+ * @typedef {{ base: Base, horizons: number[], bench: Bar[] | null, benchAll: Bar[] | null, calendar: Bar[] | null,
+ *   opened: (url: string) => boolean }} Measuring the call's base and horizons, the benchmark's traded bars and its whole
+ *   bars (null when none was read; the whole ones say only whether, under `price`, its last bar before day 0 is a day
+ *   nobody traded), SPY's bars, whole, as day 0's calendar (null when not read), and the page record
  */
 
 /**
@@ -521,7 +524,7 @@ function tapeRuns(bars, i0) {
  * @param {History} history @param {When} when @param {PriceIn} price @param {Measuring} measuring
  * @returns {Measured}
  */
-function measureOn(history, when, price, { base, horizons, bench, calendar, opened }) {
+function measureOn(history, when, price, { base, horizons, bench, benchAll, calendar, opened }) {
   const bars = tradedBars(history.bars);
   if (bars.length === 0) return unmeasured("its bars hold no traded session");
   const i0 = dayZero(bars, when);
@@ -547,8 +550,11 @@ function measureOn(history, when, price, { base, horizons, bench, calendar, open
       splits = { list: price.splits, factor: tie.splitFactor, source: price.splitsSource, opened: isOpened, verified: isOpened };
     }
   }
-  const based = baseOf(bars, i0, base, value, bench);
-  if ("words" in based) return unmeasured(based.words, check);
+  const found = baseOf(bars, i0, base, value, bench);
+  if ("words" in found) return unmeasured(found.words, check);
+  // under `price` the benchmark's base is its close on its last bar before day 0: none when that bar is a day nobody traded
+  const last = base === "price" && benchAll !== null ? barBefore(benchAll, day0) : undefined;
+  const based = last !== undefined && isNoTrade(last) ? { ...found, benchBase: null } : found;
   const tape = tapeCheck(bars, i0);
   const { window, rel, relOf } = casePaths(bars, i0, based, bench, Math.max(POST, horizons.at(-1) ?? 0));
   /** @type {string[]} */
@@ -556,7 +562,7 @@ function measureOn(history, when, price, { base, horizons, bench, calendar, open
   if (check.skipped > 0) flags.push("skipped");
   if (splits !== null && !splits.opened) flags.push("splitsUnopened");
   const measure = measureCase(bars, i0, base, based, horizons, bench);
-  if (base === "price" && measure.gap !== null && measure.gap <= OPEN_FAR_UNDER) flags.push("openFarUnderPrice");
+  if (base === "price" && measure.gap !== null && Math.round(measure.gap * 1000) / 1000 <= OPEN_FAR_UNDER) flags.push("openFarUnderPrice");
   // a listing's news after the close of its first day is measured from the next session, and marked
   const afterFirstBar = i0 === 1 && !history.short && dateOf(bars[0].t) === when.date;
   return {
@@ -609,7 +615,7 @@ export async function scanEvents({
   /** @type {Against} */
   const against = bench === null ? "raw" : "benchmark";
   /** @type {Measuring} */
-  const measuring = { base, horizons, bench, calendar: spy === undefined ? null : spy.bars, opened };
+  const measuring = { base, horizons, bench, benchAll: benchHistory === undefined ? null : benchHistory.bars, calendar: spy === undefined ? null : spy.bars, opened };
   /** @param {string} symbol @param {When} when @param {PriceIn} price @returns {Measured} */
   const measure = (symbol, when, price) => {
     const history = got.read.get(symbol);
