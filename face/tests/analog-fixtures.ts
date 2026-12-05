@@ -85,3 +85,14 @@ export const EVENT_MARKET = barsFrom(flat(171, 400).map((v, i) => (i === 100 ? 3
 /** A listing: its first bar at index 100 (2020-04-10), opening at 45 and closing at 44 on a volume of 5,000; then
  * EVENT's closes from day 0 on: 42, 43, 44, 45, 46; 46 to index 120; 48 from index 121 to the last, 170. */
 export const LISTED = barsFrom([44, 42, 43, 44, 45, 46, ...flat(15, 46), ...flat(50, 48)], { 0: { o: 45, v: 5000 } }, 100);
+
+/** `bars` with the bars at `indexes` made days nobody traded, as Nasdaq writes one: open, high, low and close all the
+ * close before (a first bar's own open, where there is none before), volume 0. `bars` itself is not changed. */
+export function noTradeAt(bars: readonly Bar[], indexes: readonly number[]): Bar[] {
+  const out = [...bars];
+  for (const i of [...indexes].sort((a, b) => a - b)) {
+    const p = i === 0 ? out[0]!.o : out[i - 1]!.c;
+    out[i] = { t: out[i]!.t, o: p, h: p, l: p, c: p, v: 0 };
+  }
+  return out;
+}

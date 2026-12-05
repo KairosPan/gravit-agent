@@ -52,7 +52,8 @@ export const NEIGHBOURS = 2;
 
 /**
  * The index of day 0 for an event: `pre` and `open` take the first bar dated on or after the event's date, `post`
- * and `closed` the first bar dated after it; null when there is none (day 0 has not traded).
+ * and `closed` the first bar dated after it; null when there is none (day 0 has not traded). A session is a traded bar:
+ * the scan hands it a company's traded bars (`tradedBars`), SPY's whole as the calendar.
  * @param {Bar[]} bars @param {When} when
  * @returns {number | null}
  */
@@ -115,7 +116,8 @@ export function baseOf(bars, i0, base, price, bench) {
  * it, and against the benchmark (`x`), null when the benchmark lacks the horizon's date or its base, or its close
  * there is not a positive finite number; the lowest low from day 0 (the session after, under `day0_close`) through
  * the last horizon or the last bar, over the base, and its session (the earliest on ties), both null when that
- * range is empty; and how many sessions follow day 0.
+ * range is empty; and how many sessions follow day 0. A session is a traded bar: the scan hands it the company's and the
+ * benchmark's traded bars, so horizon `k` is the `k`-th traded bar after day 0.
  * @param {Bar[]} bars @param {number} i0 @param {Base} base @param {Based} based @param {number[]} horizons
  * @param {Bar[] | null} bench
  * @returns {Measure}

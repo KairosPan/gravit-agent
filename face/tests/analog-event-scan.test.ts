@@ -5,7 +5,7 @@ import { LIMITS, normalizeEvents, scanEvents } from "../plugins/analog/lib/event
 import { createBarsKeep } from "../plugins/analog/lib/bars.mjs";
 import { AnalogError } from "../plugins/analog/lib/errors.mjs";
 import { eventsDigest } from "../plugins/analog/lib/event-digest.mjs";
-import { EVENT, EVENT_MARKET, LISTED, dateAt, fakeMarket, near } from "./analog-fixtures.ts";
+import { EVENT, EVENT_MARKET, LISTED, dateAt, fakeMarket, near, noTradeAt } from "./analog-fixtures.ts";
 
 const A = "https://example.com/a";
 const ev = (over: Record<string, unknown> = {}) => ({ symbol: "EVT", label: "CEO out", group: "hired", date: "2020-04-10", timing: "pre", source: A, verified: true, ...over });
@@ -453,4 +453,41 @@ test("the other side's bars starting after an anchor's date leave that anchor un
   const late = view.query!.also!.anchors[0];
   assert.equal(late.state, "unmeasured");
   assert.equal(late.words, `its bars start ${dateAt(105)}, 5 sessions after 2020-04-10: the date's session is not in its bars`);
+});
+
+// A day nobody traded (a flat bar with volume 0) is not a session: not day 0, not the close before, not a horizon, and
+// not the benchmark's price; SPY's bars as the calendar keep its date.
+const noTradeScan = (evt: typeof EVENT, spy: typeof EVENT_MARKET, over: Record<string, unknown> = {}, args: Record<string, unknown> = {}) =>
+  scanEvents({ title: "t", keep: keepOf(fakeMarket({ EVT: { bars: evt }, SPY: { bars: spy } })), events: [ev(over)], ...args }).then((v) => v.cases[0]!);
+
+test("a halt written as days nobody traded is skipped and counted; the base is the last traded close before it", async () => {
+  const c = await noTradeScan(noTradeAt(EVENT, [100, 101]), EVENT_MARKET);
+  assert.deepEqual([c.state, c.day0, c.skipped, c.listed, c.measure!.base], ["measured", dateAt(102), 2, false, 50]);
+  assert.ok(c.flags.includes("skipped"));
+});
+test("a listing whose bars begin with placeholders is recognised from its first traded bar", async () => {
+  const placeholders = noTradeAt(EVENT, Array.from({ length: 100 }, (_, i) => i));
+  const prior = await noTradeScan(placeholders, EVENT_MARKET, { timing: "open" });
+  assert.deepEqual([prior.state, prior.words, prior.listed], ["unmeasured", "day 0 is its first bar (2020-04-10): there is no close before it; measure a listing from its price, day 0's open or day 0's close", true]);
+  const open = await noTradeScan(placeholders, EVENT_MARKET, { timing: "open" }, { base: "day0_open" });
+  assert.deepEqual([open.state, open.day0, open.listed, open.skipped, open.measure!.base], ["measured", "2020-04-10", true, 0, 45]);
+});
+test("a history with no traded bar is unmeasured", async () => {
+  const c = await noTradeScan(noTradeAt(EVENT, EVENT.map((_, i) => i)), EVENT_MARKET);
+  assert.deepEqual([c.state, c.words], ["unmeasured", "its bars hold no traded session"]);
+});
+test("SPY's day nobody traded gives the benchmark no price on that date, and stays a date of the calendar", async () => {
+  const onDay0 = await noTradeScan(EVENT, noTradeAt(EVENT_MARKET, [100]));
+  assert.deepEqual([onDay0.state, onDay0.day0, onDay0.skipped, onDay0.measure!.changes[0]!.x], ["measured", "2020-04-10", 0, null]);
+  near(onDay0.measure!.changes[0]!.r, 44 / 50 - 1);
+  near(onDay0.measure!.changes[1]!.x, (42 / 50) / (400 / 400) - 1);
+  const onBase = await noTradeScan(EVENT, noTradeAt(EVENT_MARKET, [99]));
+  assert.deepEqual([onBase.state, onBase.skipped], ["measured", 0]);
+  assert.ok(onBase.measure!.changes.every((ch) => ch.x === null && ch.r !== null));
+});
+test("days nobody traded after day 0 are not counted: horizon k is the k-th traded bar", async () => {
+  const c = await noTradeScan(noTradeAt(EVENT, [101, 102]), EVENT_MARKET, {}, { horizons: [0, 1, 2] });
+  assert.deepEqual([c.state, c.day0, c.skipped, c.measure!.sessionsAfter], ["measured", "2020-04-10", 0, EVENT.length - 3 - 100]);
+  near(c.measure!.changes[1]!.r, 44 / 50 - 1);
+  near(c.measure!.changes[2]!.r, 45 / 50 - 1);
 });

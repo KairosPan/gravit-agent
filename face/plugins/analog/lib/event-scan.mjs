@@ -18,6 +18,11 @@
  * start and whether they were read short, and how many of the companies' histories end on a bar built from the
  * session's minutes.
  *
+ * A session is a traded bar: each history is measured on its traded bars (`tradedBars`), so a day nobody traded is never
+ * day 0, the close before it or a horizon, a halt written as such days is counted in the sessions skipped, and a listing
+ * whose bars begin with placeholders is recognised from its first traded bar; the benchmark's prices come from its traded
+ * bars, so such a day gives it no price on its date, while SPY's bars as the calendar stay whole.
+ *
  * `verified` is the reader's claim checked by the face: an event marked verified whose source no reader opened is
  * stored unverified and flagged `unopened`; a split record whose page no reader opened is stored unverified and
  * flagged `splitsUnopened`, and still measured, the bars having confirmed its factor. The present case's anchors are
@@ -36,7 +41,7 @@ import {
   MIN_VOLUMES, NEIGHBOURS, QUIET, TIMINGS, VOLUME_BASE, baseOf, casePaths, dayZero, measureCase, tapeCheck,
 } from "./events.mjs";
 import { SPLITS_MAX, TIE_TOLERANCE, tiePrice } from "./price-tie.mjs";
-import { CALENDAR_DAYS, checkDayZero } from "./sessions.mjs";
+import { CALENDAR_DAYS, checkDayZero, tradedBars } from "./sessions.mjs";
 import { groupPaths, orderCases, orderWithDeals, summarizeEvents } from "./event-summary.mjs";
 import { GONE_WORDS, dealCounts, dealsOf } from "./deals.mjs";
 import { normalizeSymbol } from "./symbols.mjs";
@@ -495,18 +500,20 @@ function tapeRuns(bars, i0) {
 
 /**
  * @typedef {{ base: Base, horizons: number[], bench: Bar[] | null, calendar: Bar[] | null,
- *   opened: (url: string) => boolean }} Measuring the call's base and horizons, the benchmark's bars (null when none
- *   was read), SPY's bars as day 0's calendar (null when not read), and the page record
+ *   opened: (url: string) => boolean }} Measuring the call's base and horizons, the benchmark's traded bars (null when
+ *   none was read), SPY's bars, whole, as day 0's calendar (null when not read), and the page record
  */
 
 /**
- * An event measured on its company's history, or the words that say why it cannot be: day 0 by its timing, checked on
- * SPY's sessions; under `price` the price tied to the bars; the base; the changes at the horizons; the tape; the paths.
+ * An event measured on its company's traded bars (a session is a traded bar), or the words that say why it cannot be:
+ * day 0 by its timing, checked on SPY's sessions; under `price` the price tied to the bars; the base; the changes at the
+ * horizons; the tape; the paths. A history with no traded bar is unmeasured.
  * @param {History} history @param {When} when @param {PriceIn} price @param {Measuring} measuring
  * @returns {Measured}
  */
 function measureOn(history, when, price, { base, horizons, bench, calendar, opened }) {
-  const { bars } = history;
+  const bars = tradedBars(history.bars);
+  if (bars.length === 0) return unmeasured("its bars hold no traded session");
   const i0 = dayZero(bars, when);
   if (i0 === null) {
     const after = when.timing === "post" || when.timing === "closed" ? "after" : "on or after";
@@ -583,7 +590,7 @@ export async function scanEvents({
   const wordsOf = (symbol) => got.refused.get(symbol) ?? DEADLINE_WORDS;
   const spy = got.read.get(MARKET_SYMBOL);
   const benchHistory = benchmark === null ? undefined : got.read.get(benchmark);
-  const bench = benchHistory === undefined ? null : benchHistory.bars;
+  const bench = benchHistory === undefined ? null : tradedBars(benchHistory.bars);
   /** @type {Against} */
   const against = bench === null ? "raw" : "benchmark";
   /** @type {Measuring} */

@@ -97,6 +97,23 @@ test('eventWindowOf: 30 before through 60 after the bar of `at`; fewer after whe
   assert.equal(eventWindowOf(null, AT), null);
 });
 
+test('eventWindowOf: a day nobody traded (flat, volume 0) is no session; a window whose `at` is one still opens', () => {
+  const i = BARS.findIndex(b => nyDay(b.t) === AT);
+  const flatAt = (bars, j) => bars.map((b, k) => (k === j ? { t: b.t, o: bars[j - 1].c, h: bars[j - 1].c, l: bars[j - 1].c, c: bars[j - 1].c, v: 0 } : b));
+  const after = eventWindowOf(flatAt(BARS, i + 1), AT);
+  assert.equal(after.bars.length, 91);
+  assert.equal(after.day0, 30);
+  assert.ok(!after.bars.some(b => b.t === BARS[i + 1].t), 'the day nobody traded is left out');
+  assert.equal(after.bars[31].t, BARS[i + 2].t);
+  const before = eventWindowOf(flatAt(BARS, i - 1), AT);
+  assert.equal(before.bars[29].t, BARS[i - 2].t);
+  const at = eventWindowOf(flatAt(BARS, i), AT);
+  assert.equal(at.day0, 30);
+  assert.equal(nyDay(at.bars[30].t), AT, 'a view stored before the fix may have its day 0 on one');
+  const volumed = BARS.map((b, k) => (k === i + 1 ? { ...b, o: b.c, h: b.c, l: b.c } : b));
+  assert.equal(eventWindowOf(volumed, AT).bars[31].t, BARS[i + 1].t, 'a flat bar with a volume is a session');
+});
+
 test('marksOf: the case’s day 0, then the other events of its symbol on a bar of the window, each with its label and group', () => {
   const w = eventWindowOf(BARS, AT);
   assert.deepEqual(marksOf(EVENT_VIEW_WITH_B, 'ev-WYNN-2018-01-26', w), [

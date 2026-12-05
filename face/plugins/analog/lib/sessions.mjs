@@ -1,6 +1,10 @@
 // face/plugins/analog/lib/sessions.mjs
 /**
- * Day 0 checked on SPY's sessions (spec §4.2). Pure: no clock, no I/O.
+ * What a session is, and day 0 checked on SPY's sessions (spec §4.2). Pure: no clock, no I/O.
+ *
+ * A session is a traded bar. Nasdaq writes a day nobody traded as a flat bar with volume 0, every price the last close
+ * (`isNoTrade`); `tradedBars` leaves those out, so day 0, the close before it, the horizons and the benchmark's prices are
+ * read on traded bars only. A bar with no volume, or a null one, is a session: some sources give none.
  *
  * The same day-0 rule applied to the calendar's bars (SPY's) gives the first session that could react; the sessions
  * the calendar traded from it up to the stock's day 0 are the sessions the stock skipped. A skip after the stock had
@@ -15,6 +19,24 @@ import { dateOf } from "./windows.mjs";
  * @typedef {import("./bars.mjs").Bar} Bar
  * @typedef {import("./events.mjs").When} When
  */
+
+/**
+ * Whether a bar is a day nobody traded: volume 0 and open, high, low and close all one price.
+ * @param {Bar} bar
+ * @returns {boolean}
+ */
+export function isNoTrade(bar) {
+  return bar.v === 0 && bar.o === bar.h && bar.h === bar.l && bar.l === bar.c;
+}
+
+/**
+ * The sessions of a history: `bars` itself when it holds no day nobody traded, else a new array without them.
+ * @param {Bar[]} bars
+ * @returns {Bar[]}
+ */
+export function tradedBars(bars) {
+  return bars.some(isNoTrade) ? bars.filter((b) => !isNoTrade(b)) : bars;
+}
 
 /** Where the calendar does not cover the date, day 0 may come at most this many calendar days after it. */
 export const CALENDAR_DAYS = 7;
