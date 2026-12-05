@@ -76,8 +76,11 @@ import { refuse } from "./errors.mjs";
  * @typedef {{ state: "measured" | "unmeasured", words: string | null, day0: string | null, measure: Measure | null,
  *   tape: Tape | null, tapeRan: boolean, flags: string[], window: Path | null, rel: Array<[number, number]> | null,
  *   relOf: "benchmark" | "self" | null, factor: number | null, splits: SplitRecord | null, listed: boolean,
- *   skipped: number }} Measured `tapeRan` false when the tape check had too few volumes before day 0; `relOf` what
- *   `rel` is against (`self`: the stock's own path); `factor` the split factor a price was divided by, under `price`
+ *   skipped: number, afterFirstBar?: true }} Measured `tapeRan` false when the tape check had too few volumes before
+ *   day 0; `relOf` what `rel` is against (`self`: the stock's own path); `factor` the split factor a price was divided by,
+ *   under `price`; `afterFirstBar` only on a measured case whose day 0 is the session after the first bar of a history
+ *   not read short, the event dated on that first bar; `flags` holds `openFarUnderPrice` when, under `price`, day 0's open
+ *   is `OPEN_FAR_UNDER` or more under the case's price
  * @typedef {{ price: number | null, statedOpen: number | null }} PriceOut a case's stated price and first-day open,
  *   as given (null under any base but `price`)
  * @typedef {{ id: string, symbol: string | null, label: string, group: string, date: string, timing: string,
@@ -117,6 +120,9 @@ import { refuse } from "./errors.mjs";
  *   is there only when the call named the other side, `deals` and `coverage.deals` only when an event named a deal
  */
 
+/** Under `price`, day 0's open this far or further under the case's price (its gap) flags `openFarUnderPrice`: the price
+ * and the open may not be in the same dollars. */
+export const OPEN_FAR_UNDER = -0.45;
 /** The most events one scan takes. */
 export const EVENTS_MAX = 40;
 /** The most groups the events fall in. */
@@ -545,9 +551,14 @@ function measureOn(history, when, price, { base, horizons, bench, calendar, open
   const flags = [...tape.flags];
   if (check.skipped > 0) flags.push("skipped");
   if (splits !== null && !splits.opened) flags.push("splitsUnopened");
+  const measure = measureCase(bars, i0, base, based, horizons, bench);
+  if (base === "price" && measure.gap !== null && measure.gap <= OPEN_FAR_UNDER) flags.push("openFarUnderPrice");
+  // a listing's news after the close of its first day is measured from the next session, and marked
+  const afterFirstBar = i0 === 1 && !history.short && dateOf(bars[0].t) === when.date;
   return {
-    state: "measured", words: null, day0, measure: measureCase(bars, i0, base, based, horizons, bench), tape,
+    state: "measured", words: null, day0, measure, tape,
     tapeRan: tapeRuns(bars, i0), flags, window, rel, relOf, factor, splits, listed: check.listed, skipped: check.skipped,
+    ...(afterFirstBar ? { afterFirstBar: /** @type {true} */ (true) } : {}),
   };
 }
 

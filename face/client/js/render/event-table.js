@@ -5,8 +5,9 @@
 // market's words as they came. Every text from the view is escaped and masked as a worker's words. A view still being read
 // is one line, a failed read its words, a view the face no longer keeps one line saying so and nothing else. A version 2
 // view (event analog redesign §4.5) says its base and benchmark in the head and has a chip per horizon; its row adds its
-// price, its split with the split record's link and that record's own badge, a listing day, the sessions day 0 skipped, no
-// volume check (never on a listing day) and, for a case older than the benchmark's bars, its raw chips said to be raw.
+// price, its split with the split record's link and that record's own badge, a listing day, a day 0 after the first bar, the
+// sessions day 0 skipped, no volume check (never on a listing day), an open far under its price among its flags and, for a
+// case older than the benchmark's bars, its raw chips said to be raw.
 // A view with deals (event analogs for deals) counts its deals in the head (one deal by its text); a group draws a deal's
 // rows of one day as a block (with several deals its number, the deal and the stage its lines share, else its stage or the
 // deal; its date, its badge, a note its lines share, then a line per side, each with its own stage when the block has none),
@@ -30,6 +31,7 @@ export const TIMING = {
 const FLAG = {
   quiet: () => th('analog.row.quiet'),
   elsewhere: () => th('analog.row.elsewhere'),
+  openFarUnderPrice: () => th('analog.flag.openFarUnderPrice'),
 };
 
 export const chip = ({ label, text: value, tone }) =>
@@ -50,11 +52,13 @@ function pricedHtml(row) {
   return `<div class="et-priced">${price}${split}</div>`;
 }
 
-// the parts of a row's top line after its date: how its day 0 was counted, sessions skipped, a listing day, no volume check
+// the parts of a row's top line after its date: how its day 0 was counted, sessions skipped, a listing day, a day 0 after
+// the first bar, no volume check
 const dayFlags = (row, shifted) =>
   (shifted ? `<span class="et-shift">${th('analog.row.shifted', { date: row.day0.slice(5) })}</span>` : '') +
   (row.skipped > 0 ? `<span class="et-flag">${thn('analog.row.skipped', row.skipped)}</span>` : '') +
   (row.listed ? `<span class="et-flag">${th('analog.row.listed')}</span>` : '') +
+  (row.afterFirstBar ? `<span class="et-flag">${th('analog.row.afterFirstBar')}</span>` : '') +
   (row.noVolume ? `<span class="et-flag">${th('analog.row.noVolume')}</span>` : '');
 
 // a row's body and links: its chips (or the market's words; for a side that no longer trades, the page's own words) and its

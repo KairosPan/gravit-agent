@@ -5,7 +5,8 @@
 // has a day 0. The texts are the view's as they came: the renderer escapes and masks them. Pure.
 // A version 1 view is against the market (SPY) at fixed chips. A version 2 view (event analog redesign §4.5) says its base
 // and its benchmark in the head, has one chip per horizon it was measured at (each change against the benchmark, or raw
-// when the benchmark was not read), and a row its price, its split and whether its day 0 was a listing or skipped sessions.
+// when the benchmark was not read), and a row its price, its split and whether its day 0 was a listing, the session after
+// its first bar, or skipped sessions.
 // A view with deals (event analogs for deals) counts its deals' coverage, and inside a group draws a deal's rows that share
 // a day as one block (numbered when the view holds several deals, headed by their stage or the deal, and knowing its deal
 // and the stage every line shares); a `gone` row is unmeasured with no link; a group with two measured rows of one deal is
@@ -120,6 +121,7 @@ function rowOf(viewId, c, symbol, { chips: chipsOf, after = 60, benchmark = null
     price: price === null ? null : price.toFixed(2),
     split: splitOf(c?.splits, day0),
     listed: c?.listed === true,
+    afterFirstBar: c?.afterFirstBar === true,
     raw: raw ? benchmark : null,
     noVolume: measured && c?.tapeRan === false && c?.listed !== true,
     skipped: skipped !== null && skipped > 0 ? skipped : 0,

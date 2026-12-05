@@ -89,6 +89,37 @@ test("a case line has one figure per horizon and says what is special", async ()
   assert.ok(line.includes(" · skipped 10 sessions · quiet · elsewhere"), line);
 });
 
+test("a case or an anchor whose day 0 is the session after its first bar says so", async () => {
+  const listed = (timing: string) => scanEvents({
+    title: "t", base: "day0_open", keep: keepOf(fakeMarket({ IPO: { bars: LISTED }, SPY: { bars: EVENT_MARKET } })),
+    events: [ev({ symbol: "IPO", date: "2020-04-10", timing })],
+    query: { symbol: "IPO", anchors: [{ label: "listing", date: "2020-04-10", timing }] },
+  }).then((v) => eventsDigest({ ...v, id: ID }).split("\n"));
+  const after = await listed("post");
+  const line = after.find((l) => l.startsWith("hired: IPO "))!;
+  assert.ok(line.startsWith(`hired: IPO ${dateAt(101)} CEO out `), line);
+  assert.ok(line.includes(" · day 0 is the session after its first bar"), line);
+  assert.ok(!line.includes("listing day"), line);
+  const anchor = after.find((l) => l.startsWith("IPO listing "))!;
+  assert.ok(anchor.endsWith(" · day 0 is the session after its first bar"), anchor);
+  const open = await listed("open");
+  assert.ok(open.find((l) => l.startsWith("hired: IPO "))!.includes(" · listing day"));
+  assert.ok(!open.join("\n").includes("session after its first bar"));
+});
+
+test("under price, a case whose day 0 opened far under its price says to check the dollars", async () => {
+  const lineOf = (price: number) => scanEvents({
+    title: "t", base: "price", keep: keepOf(fakeMarket({ IPO: { bars: LISTED }, SPY: { bars: EVENT_MARKET } })),
+    events: [ev({ symbol: "IPO", date: "2020-04-10", timing: "open", price, stated_open: 45 })],
+    query: { symbol: "IPO", anchors: [{ label: "listing", date: "2020-04-10", timing: "open", price, stated_open: 45 }] },
+  }).then((v) => eventsDigest({ ...v, id: ID }).split("\n"));
+  const far = await lineOf(100);
+  const words = " · day 0 opened 55.0% under its price: check that the price and the open are in the same dollars";
+  assert.ok(far.find((l) => l.startsWith("hired: IPO "))!.includes(words), far.join("\n"));
+  assert.ok(far.find((l) => l.startsWith("IPO listing "))!.endsWith(words), far.join("\n"));
+  assert.ok(!(await lineOf(80.36)).join("\n").includes("under its price"));
+});
+
 test("under no benchmark, day 0's open says nothing of the benchmark's open", async () => {
   const text = eventsDigest({ ...(await scanEvents({ title: "t", base: "day0_open", benchmark: "none", events: [ev()], keep: keepOf() })), id: ID });
   assert.equal(text.split("\n")[2], "measured from day 0's open, raw, no benchmark: day 0 +1 +5 +20 +60");

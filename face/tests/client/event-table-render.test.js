@@ -151,6 +151,22 @@ test('a version 2 row: six chips on its row, its price, its listing day', () => 
   assert.match(ant, /上市首日/);
 });
 
+test('a day 0 after a first bar is drawn where the listing day is; an open far under its price is drawn with the flags', () => {
+  const view = v2View({ cases: [
+    caseOf({ id: 'after', label: 'AFTER', afterFirstBar: true, tapeRan: false }),
+    caseOf({ id: 'far', symbol: 'BBB', label: 'FAR', flags: ['openFarUnderPrice'] }),
+  ] });
+  const zh = drawV2(view);
+  assert.match(rowOf(zh, 'AFTER'), /<span class="et-flag">起算日是它第一根日线的后一天<\/span><span class="et-flag">未做量能核对<\/span>/);
+  assert.match(rowOf(zh, 'FAR'), /<span class="et-flag">开盘远低于它的价格：请核对两者是否同为当日价格<\/span><\/div>/);
+  assert.doesNotMatch(rowOf(zh, 'FAR'), /起算日/);
+  assert.doesNotMatch(rowOf(zh, 'AFTER'), /开盘远低于/);
+  const en = drawV2(view, EN);
+  assert.match(en, /<span class="et-flag">Day 0 is the session after its first bar<\/span>/);
+  assert.match(en, /<span class="et-flag">Opened far under its price: check both are in that day's dollars<\/span>/);
+  assert.doesNotMatch(drawV2(), /起算日是它|开盘远低于/);
+});
+
 test('a split row: 按拆股折算 ×4 with its split record link, new tab, no referrer, and its own badge', () => {
   const splb = rowOf(drawV2(), 'SPLB 上市');
   assert.match(splb, /<span class="et-price">价格 160\.00<\/span>/);

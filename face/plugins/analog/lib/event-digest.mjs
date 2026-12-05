@@ -131,6 +131,15 @@ export function byReason(cases) {
 /** @param {number} n */
 const howMany = (n) => (n === 1 ? "1 case" : `${n} cases`);
 
+/** What a case's or an anchor's line says when its day 0 is the session after its first bar. */
+const AFTER_FIRST_BAR = " · day 0 is the session after its first bar";
+/**
+ * What a case's or an anchor's line says when, under `price`, its day 0 opened far under its price: the gap to one decimal.
+ * @param {number | null} gap
+ */
+const farUnder = (gap) =>
+  ` · day 0 opened ${(Math.abs(gap ?? 0) * 100).toFixed(1)}% under its price: check that the price and the open are in the same dollars`;
+
 /** A horizon as the digest names it. @param {number} k */
 export const horizonName = (k) => (k === 0 ? "day 0" : `+${k}`);
 
@@ -157,7 +166,8 @@ export function groupRow(name, s) {
 export const figures = (m, against) => m.changes.map((ch) => `${horizonName(ch.k)} ${pct(valueOf(ch, against))}`).join("; ");
 
 /**
- * One anchor of the present case, clipped and in short form when asked.
+ * One anchor of the present case, clipped and in short form when asked; a measured one ends with its marks: an open far
+ * under its price, then a day 0 after its first bar.
  * @param {string} symbol @param {Anchor} a @param {NonNullable<EventsView["query"]>} q @param {Against} against
  * @param {{ clipped: boolean, short: boolean }} how
  */
@@ -169,7 +179,8 @@ export function anchorLine(symbol, a, q, against, { clipped, short }) {
   }
   const m = a.measure;
   const open = a.day0 === q.latest && q.sessionOpen ? " (session still open)" : "";
-  const since = `${m.sessionsAfter} sessions since`;
+  const since = `${m.sessionsAfter} sessions since` + (a.flags.includes("openFarUnderPrice") ? farUnder(m.gap) : "") +
+    (a.afterFirstBar === true ? AFTER_FIRST_BAR : "");
   if (short) {
     const ends = m.changes.length > 1 ? [m.changes[0], m.changes[m.changes.length - 1]] : m.changes;
     return `${head} → day 0 ${a.day0}${open}: ${figures({ ...m, changes: ends }, against)}; ${since}`;
@@ -182,9 +193,9 @@ export function anchorLine(symbol, a, q, against, { clipped, short }) {
 /**
  * One measured case, with its note when `withNote`, its group's name as given. The extras, in order: the raw change
  * when the view is against a benchmark and the case has no figure against it at the first horizon, the price, the
- * split factor, the listing day, the sessions skipped, the tape's flags, no volume check (unless a listing day, which
- * has none), unverified, a source and a
- * split record not opened, the note.
+ * split factor, an open far under its price, the listing day, a day 0 after its first bar, the sessions skipped, the
+ * tape's flags, no volume check (unless a listing day, which has none), unverified, a source and a split record not
+ * opened, the note.
  * @param {EventCase} c @param {string} group @param {Against} against @param {boolean} withNote
  */
 export function caseLine(c, group, against, withNote) {
@@ -195,7 +206,9 @@ export function caseLine(c, group, against, withNote) {
     (against === "benchmark" && valueOf(first, "benchmark") === null ? ` · raw ${pct(valueOf(first, "raw"))}` : "") +
     (c.price !== null ? ` · price ${c.price}` : "") +
     (c.factor !== null && c.factor !== 1 ? ` · split ×${factorWords(c.factor)}` : "") +
+    (c.flags.includes("openFarUnderPrice") ? farUnder(m.gap) : "") +
     (c.listed ? " · listing day" : "") +
+    (c.afterFirstBar === true ? AFTER_FIRST_BAR : "") +
     (c.skipped > 0 ? ` · skipped ${c.skipped} sessions` : "") +
     (c.flags.includes("quiet") ? " · quiet" : "") +
     (c.flags.includes("elsewhere") ? " · elsewhere" : "") +

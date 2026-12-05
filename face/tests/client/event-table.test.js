@@ -156,6 +156,20 @@ test("a version 2 view's chips follow its horizons", () => {
   assert.deepEqual(one.groups[0].rows[0].chips, [{ label: '次日', text: '+2.0%', tone: 'up' }]);
 });
 
+test('a row carries a day 0 after a first bar and an open far under its price as the view marks them', () => {
+  const view = v2View({ cases: [
+    caseOf({ id: 'after', afterFirstBar: true }),
+    caseOf({ id: 'far', symbol: 'BBB', flags: ['openFarUnderPrice'] }),
+    caseOf({ id: 'plain', symbol: 'CCC' }),
+  ] });
+  const table = eventTableOf('v', view);
+  assert.equal(rowOf(table, 'after').afterFirstBar, true);
+  assert.deepEqual(rowOf(table, 'far').flags, ['openFarUnderPrice']);
+  assert.deepEqual([rowOf(table, 'plain').afterFirstBar, rowOf(table, 'plain').flags], [false, []]);
+  assert.equal(rowOf(eventTableOf('v', v2View({ cases: [caseOf({ id: 'odd', afterFirstBar: 'yes' })] })), 'odd').afterFirstBar, false, 'true alone is a mark');
+  assert.ok(eventTableOf(EVENT_VIEW_V2_ID, EVENT_VIEW_V2).groups[0].rows.every(r => r.afterFirstBar === false));
+});
+
 test('factorText writes a factor as the server does: whole numbers as written, else three significant digits', () => {
   assert.equal(factorText(4), '4');
   assert.equal(factorText(20), '20');

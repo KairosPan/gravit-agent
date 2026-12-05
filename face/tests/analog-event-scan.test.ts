@@ -5,7 +5,7 @@ import { LIMITS, normalizeEvents, scanEvents } from "../plugins/analog/lib/event
 import { createBarsKeep } from "../plugins/analog/lib/bars.mjs";
 import { AnalogError } from "../plugins/analog/lib/errors.mjs";
 import { eventsDigest } from "../plugins/analog/lib/event-digest.mjs";
-import { EVENT, EVENT_MARKET, LISTED, dateAt, fakeMarket, near, noTradeAt } from "./analog-fixtures.ts";
+import { EVENT, EVENT_MARKET, LISTED, barsFrom, dateAt, fakeMarket, near, noTradeAt } from "./analog-fixtures.ts";
 
 const A = "https://example.com/a";
 const ev = (over: Record<string, unknown> = {}) => ({ symbol: "EVT", label: "CEO out", group: "hired", date: "2020-04-10", timing: "pre", source: A, verified: true, ...over });
@@ -490,4 +490,39 @@ test("days nobody traded after day 0 are not counted: horizon k is the k-th trad
   assert.deepEqual([c.state, c.day0, c.skipped, c.measure!.sessionsAfter], ["measured", "2020-04-10", 0, EVENT.length - 3 - 100]);
   near(c.measure!.changes[1]!.r, 44 / 50 - 1);
   near(c.measure!.changes[2]!.r, 45 / 50 - 1);
+});
+
+// Two marks the scan makes and never refuses on: day 0 the session after a listing's first bar, and an open far under
+// the case's price.
+const listingScan = (over: Record<string, unknown>, args: Record<string, unknown> = {}, held: Record<string, unknown> = {}) =>
+  scanEvents({ title: "t", keep: keepOf(fakeMarket({ IPO: { bars: LISTED, ...held }, SPY: { bars: EVENT_MARKET } })), events: [ev({ symbol: "IPO", date: "2020-04-10", ...over })], ...args }).then((v) => v.cases[0]!);
+
+test("a listing dated on its first day but timed after it is measured from the next session, and marked", async () => {
+  const post = await listingScan({ timing: "post" }, { base: "day0_open" });
+  assert.deepEqual([post.state, post.day0, post.listed, post.afterFirstBar], ["measured", dateAt(101), false, true]);
+  const closed = await listingScan({ timing: "closed" });
+  assert.deepEqual([closed.state, closed.day0, closed.afterFirstBar, closed.measure!.base], ["measured", dateAt(101), true, 44]);
+  const open = await listingScan({ timing: "open" }, { base: "day0_open" });
+  assert.deepEqual([open.state, open.listed, "afterFirstBar" in open], ["measured", true, false]);
+  const short = await listingScan({ timing: "post" }, { base: "day0_open" }, { source: "Cboe · IPO" });
+  assert.deepEqual([short.state, short.day0, "afterFirstBar" in short], ["measured", dateAt(101), false]);
+  const later = await listingScan({ date: "2020-04-11", timing: "post" }, { base: "day0_open" });
+  assert.deepEqual([later.state, later.day0, "afterFirstBar" in later], ["measured", dateAt(102), false]);
+  const unmeasured = await listingScan({ timing: "post", price: 40 }, { base: "price" }); // no first-day open: untied
+  assert.deepEqual([unmeasured.state, "afterFirstBar" in unmeasured], ["unmeasured", false]);
+});
+test("under price, day 0's open 45% or more under the case's price is flagged; under 45%, or another base, is not", async () => {
+  const priced = (price: number) => listingScan({ timing: "open", price, stated_open: 45 }, { base: "price" });
+  const far = await priced(100);
+  assert.equal(far.state, "measured"); near(far.measure!.gap, 45 / 100 - 1);
+  assert.ok(far.flags.includes("openFarUnderPrice"), String(far.flags));
+  assert.ok((await priced(81.82)).flags.includes("openFarUnderPrice"));
+  const near44 = await priced(80.36);
+  near(near44.measure!.gap, -0.44, 1e-4);
+  assert.ok(!near44.flags.includes("openFarUnderPrice"));
+  assert.ok(!(await priced(40)).flags.includes("openFarUnderPrice"));
+  const gapped = barsFrom([...EVENT.map((b) => b.c)], { 100: { o: 20, v: 5000 } });
+  const prior = await noTradeScan(gapped, EVENT_MARKET);
+  near(prior.measure!.gap, 20 / 50 - 1);
+  assert.ok(!prior.flags.includes("openFarUnderPrice"));
 });

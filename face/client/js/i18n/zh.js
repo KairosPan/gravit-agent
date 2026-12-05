@@ -463,6 +463,8 @@ export const ZH = Object.freeze({
   'analog.row.split': '按拆股折算 ×{factor}',
   'analog.row.splitSource': '拆股来源 ↗',
   'analog.row.listed': '上市首日',
+  'analog.row.afterFirstBar': '起算日是它第一根日线的后一天',
+  'analog.flag.openFarUnderPrice': '开盘远低于它的价格：请核对两者是否同为当日价格',
   'analog.row.noVolume': '未做量能核对',
   'analog.row.raw': '原始涨跌：{symbol} 没有这么早的行情',
   'analog.row.skipped': '跳过 {n} 个交易日',
