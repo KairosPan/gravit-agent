@@ -11,8 +11,8 @@
 # market_* tools). Stopping the host Account and market too is advised (one of each in sight),
 # not required.
 #
-# The market box runs AKShare and holds the iFinD token; the account box holds neither; the agent
-# box runs no data source.
+# The market box runs AKShare and holds the iFinD token and the news keys; the account box holds
+# none of them; the agent box runs no data source.
 #
 # The agent box mounts no docker socket and no path of the Account's home: gravit's shell sees
 # the allowlisted paths and the box's volumes, no other host file (on Docker Desktop
@@ -26,10 +26,12 @@ services:
       # For the box only: the Host fence is the DNS-rebinding defence, not authentication.
       MARKET_BIND: "0.0.0.0"
       MARKET_HOSTS: "market:4821"
-    # The iFinD token is the market's alone (POST /api/cn/ifind, Lunhui's reach); the account box
-    # and the agent box never read it.
+    # The iFinD token and the news keys are the market's alone (POST /api/cn/ifind, Lunhui's reach;
+    # the news bus's keyed readers); the account box and the agent box never read them.
     env_file:
       - path: .env.ifind
+        required: false
+      - path: .env.news
         required: false
     expose: ["4821"]
     healthcheck:

@@ -8,7 +8,7 @@
  * slept wakes to one tick, never a burst - compares the clock with absolute UTC anchors, in this order:
  * - `standing.yml` is read again when its size, mtime or inode moved. A load it refuses - `not armed` among the
  *   reasons, and a file the face cannot read - stops every order until it is fixed: one `standing-error` event and
- *   one phone line per distinct refusal; the last good load's orders stay in the status, its budget cap the day's.
+ *   one phone line per distinct refusal; the last good load's orders stay in the status, its budget's caps in force.
  * - The firing ledger is read once, for the keys it holds and the firings a restart cut off; one it cannot read
  *   stops every firing, one `standing-error` event and one line per distinct reason, and is read again each tick.
  * - Per market with an enabled order unexpired on that market's date - `us` on New York's, `cn` on Beijing's
@@ -145,11 +145,16 @@ export interface ScheduleDeps extends FiringDeps {
 }
 
 /** The clock row as its owner holds it: `tick` runs a tick now, after any under way, and never rejects; `status`
- * says what it knows, from memory; `dailyTokens` is the last good load's cap; `dispose` stops it. */
+ * says what it knows, from memory; `dailyTokens` is the last good load's cap (`budget.dailyTokens`), `newsTokens`
+ * its news judge's cap (`budget.newsTokens`) and `newsBriefTokens` its news briefs' cap (`budget.newsBriefTokens`),
+ * each `undefined` when it sets none - a budget may set any of them alone, and no day's cap refuses nothing; `dispose`
+ * stops it. */
 export interface ScheduleHandle {
   tick(): Promise<void>;
   status(): StandingStatus;
   dailyTokens(): number | undefined;
+  newsTokens(): number | undefined;
+  newsBriefTokens(): number | undefined;
   dispose(): Promise<void>;
 }
 
@@ -433,6 +438,8 @@ export function installSchedule(deps: ScheduleDeps): ScheduleHandle {
   /** The last good load. */
   let orders: StandingOrder[] = [];
   let cap: number | undefined;
+  let newsCap: number | undefined;
+  let newsBriefCap: number | undefined;
 
   /** The refusal in force, phoned unless it was already - by its joined errors, or for an unreadable file by its
    * code - and unless the pause holds it back, in which case the next tick tries again while it stands. */
@@ -502,6 +509,8 @@ export function installSchedule(deps: ScheduleDeps): ScheduleHandle {
     }
     orders = load.orders;
     cap = load.budget?.dailyTokens;
+    newsCap = load.budget?.newsTokens;
+    newsBriefCap = load.budget?.newsBriefTokens;
     fileState = next === "missing" ? "missing" : "loaded";
     loadedAt = next === "missing" ? undefined : iso(now);
     refused = undefined;
@@ -1169,6 +1178,8 @@ export function installSchedule(deps: ScheduleDeps): ScheduleHandle {
     tick: () => tickAs("tick"),
     status,
     dailyTokens: () => cap,
+    newsTokens: () => newsCap,
+    newsBriefTokens: () => newsBriefCap,
     dispose() {
       disposing ??= (async () => {
         disposed = true;
@@ -1200,8 +1211,8 @@ export type FiringRouteCtx = Parameters<typeof resolveFiringRoute>[0];
 const hasRoutes = (ctx: Partial<FiringRouteCtx>): ctx is FiringRouteCtx => ctx.agentDefaultModel !== undefined && ctx.llm !== undefined;
 
 /**
- * The face's builtin producers over the Market's one quote source: `report`, src/report.ts `reportProducer` on the
- * schedule's clock, and `brief`, src/brief.ts `briefProducer`.
+ * The face's builtin producers over the Market's one quote source, both on the schedule's clock: `report`, src/report.ts
+ * `reportProducer`, and `brief`, src/brief.ts `briefProducer` (its takenAt and the reach of its watch blocks).
  * @param opts - `quotes` the source, src/market-quotes.ts `unwiredMarketQuotes()` when there is none - then each
  *   builtin answers `quotes unavailable: <its reason>`, asking nothing; `root` the repository root; `home` the harness
  *   home the brief's watch blocks read; `memory` the brief's reader of the memory (src/memory-brief.ts), none when
@@ -1214,7 +1225,7 @@ export function deskBuiltins(
 ): Record<BuiltinName, BuiltinProducer> {
   const quotes = opts.quotes ?? unwiredMarketQuotes();
   const builtins: Record<BuiltinName, BuiltinProducer> = {
-    brief: briefProducer({ quotes, root: opts.root, home: opts.home, ...(opts.memory === undefined ? {} : { memory: opts.memory }) }),
+    brief: briefProducer({ quotes, root: opts.root, home: opts.home, now: opts.now, ...(opts.memory === undefined ? {} : { memory: opts.memory }) }),
     report: reportProducer({ quotes, root: opts.root, now: opts.now }),
   };
   for (const name of Object.keys(builtins) as BuiltinName[]) {
