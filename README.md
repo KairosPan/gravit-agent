@@ -39,7 +39,7 @@ The desk is the face's always-on side.
 - **Phone.** A private Telegram chat or a Slack DM. The Account holds the network tokens and the inbox; the face polls the Account and sends through it.
 - **Clock.** Standing orders the operator arms from a terminal, fired on each order's market calendar (XNYS, or the XSHG table for A shares). The pre-close brief is one of them.
 - **Watch.** US shares and A shares named in the operator's book, levels, and rules, priced from the market's reads, with alerts sent to the phone. US filing rules cover new 8-K, 8-K/A, and Form 4 filings from SEC.
-- **Per-strategy pre-market reports.** `builtin:report` sends a strategy's screen line, its status as the memory holds it, and its levels against one market snapshot. `desk/STANDING.report.example.md` is the report's example order.
+- **Per-strategy pre-market reports.** `builtin:report` sends a strategy's status as the memory holds it and its levels against one market snapshot. `desk/STANDING.report.example.md` is the report's example order.
 
 A desk turn informs the operator. The desk preset has no shell and no order tools; its writes stay in `desk/journal/`.
 
