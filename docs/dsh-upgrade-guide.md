@@ -94,8 +94,8 @@ inventory's PART 2, so a step can be cited.
     wrong reason (D24; `face/README.md` "Tests"; the room and bots fixtures refuse such a
     checkout, the desk, telegram, watch and schedule smokes do not check). A dropped
     `snapshotEvents()` fails Gate 2 and the room engine closed and loudly here (D7); a moved goal
-    tool fails `goal-smoke` (C21). Leave `FACE_ACCOUNT_URL` unset for the suite: the Lunhui
-    freeze tests reach the Account stand-in through it.
+    tool fails `goal-smoke` (C21). Leave `FACE_ACCOUNT_URL` unset for the suite: it is for a
+    scratch face, and the smokes that boot an Account stand-in set it and restore it themselves.
 
 **Prove on a copy of the home** (never the live one)
 
@@ -123,7 +123,7 @@ inventory's PART 2, so a step can be cited.
 
 15. Everything on `~/.dsh` stopped again; the backup re-taken or diffed; D12 settled; `cd face
     && npm start`; open the printed `?token=` URL; check the boot log's presets line and no
-    warning (the presets line names the three `role-*` presets; no global `AGENTS.md` line on
+    warning (the presets line names one `role-*` preset per role in `roles/`; no global `AGENTS.md` line on
     stderr, D25); `grep -c 'client-connection/browser-session' ~/.dsh/.credentials.yaml` = 1;
     `ls ~/.dsh/storages/session_projcache/sessions | wc -l` non-zero; a cold session opens with
     no `session.v4.jsonl.zstd` written; the agent panel shows the D2 model;
@@ -174,15 +174,10 @@ These are the upgrade's real work. Everything else in §3.2 fails a test first.
 | H6 | the `agent-instructions` row's user-global files, outside the candidate lists the face sets: since 0.2.1 TWO, always read and never switchable by a row — `$DSH_HOME/AGENTS.md`, then `<agents home>/AGENTS.md` (`$DSH_AGENTS_HOME` or `~/.agents`, `resolveAgentsHome`); the per-row `dshHome` is gone | installed `dsh-agent-instructions`; `@deepseek-ai/dsh-home-paths` `resolveAgentsHome`; the candidates and the budget are the face's own patch, `face/src/instructions.ts` (H10); the boot audit `globalInstructionFiles` in `face/src/boot.ts` (D25) | a third root, a row switch (the face could then refuse instead of report), or `skill-filesystem` no longer reading `DSH_AGENTS_HOME` (the face could then pin it) |
 | I5 | credential precedence: since 0.2.1 a `.credentials.yaml` `refs` value wins, then the launch environment, the project `.env`, the home `.env` (0.2.0: the inherited environment first); headless profiles keep the environment first | installed `dsh-credentials-local` README; `boot.ts` `loadLayeredEnv`; the operator's shell | a stored key shadows the one the operator sources: the go-live compares the two before the first boot (§2 step 15) |
 | I12 | state outside `~/.dsh` and the repo is `tmpdir()` scratch only | `agents.ts`, `alpaca_kit/mcp/cache.py` | a new state directory the backup misses |
-| — | the MCP server name, as a role would spell it: every `mcp__<server>__…` in `roles/*/role.yml` must equal `mcp__<serverName>__…` for the row that mounts it — the face's own `mcp-account` row mounts `account` (a role may not carry its tools: the never-list), an operator row its own `serverName`. No shipped role names an MCP tool today (they name `skill` and the Lunhui tools). Until 2026-10-24 this was the operator's `alpaca-kit` row | `face/src/account-seat.ts` (`ACCOUNT_SEAT_SERVER`); `~/.dsh/profiles/face/cordis.patch.yml` for an operator row; `roles/*/role.yml` | a renamed server, or a dsh that mints MCP tool names differently: each call of a role that names the missing tools is refused by the face's role tool — `role role_<id>: the tree has no tool …; no child was created` (K1) — and a role NONE of whose tools exists lists its `role-<id>` preset broken and refuses the boot (K2). At 0.2.0 the same rename failed each delegation at `tools.restrict()` and never the boot |
+| — | the MCP server name, as a role would spell it: every `mcp__<server>__…` in `roles/*/role.yml` must equal `mcp__<serverName>__…` for the row that mounts it — the face's own `mcp-account` row mounts `account` (a role may not carry its tools: the never-list), an operator row its own `serverName`. No shipped role names an MCP tool today (they name `read_image` and `web_search`). Until 2026-10-24 this was the operator's `alpaca-kit` row | `face/src/account-seat.ts` (`ACCOUNT_SEAT_SERVER`); `~/.dsh/profiles/face/cordis.patch.yml` for an operator row; `roles/*/role.yml` | a renamed server, or a dsh that mints MCP tool names differently: each call of a role that names the missing tools is refused by the face's role tool — `role role_<id>: the tree has no tool …; no child was created` (K1) — and a role NONE of whose tools exists lists its `role-<id>` preset broken and refuses the boot (K2). At 0.2.0 the same rename failed each delegation at `tools.restrict()` and never the boot |
 | — | the MCP live roster: `/data/plugins.json` lists `account` with the seat's 36 tools (`face/README.md` "The Account seat"); dated: `alpaca-kit active 10`, `akshare active 14` until those rows left the face (2026-10-24, 2026-11-01) | runbook §7 A | the only visible sign of G4 |
-| J1 (2026-10-26) | the Lunhui rows' tools are `defineTool` objects from `@deepseek-ai/dsh-tools` (declared exactly in `face/package.json`): `parameters` as `{type, description, required?}` per key, `output.schema`, `execute(args, exec)`; a thrown `LunhuiError` reaches the model as `Error: <CODE> …` | `face/plugins/lunhui/runs-row.mjs`, `lib/freeze-tool.mjs`, `lib/module-tool.mjs` | a changed parameter grammar, a required-key spelling or a different error-to-text mapping: `lunhui-rows`, `lunhui-module-tool` and `smoke` (the seventeen tools registered) fail first, but the `Error: ` prefix the role personas and the protocol rely on is pinned only by the module tests' message matches |
-| J2 (2026-10-26) | the backbone `ctx.provide("lunhuiRuns", service)` under `ctx.effect`, and ten rows `inject = ["tools", "lunhuiRuns"]` as a required service: without the backbone a row stays pending and the strict row audit refuses the boot | `face/plugins/lunhui/*-row.mjs`; `boot.ts`'s audit | a cordis that resolves an unprovided required service differently (a silent skip instead of pending) mounts rows with no service; the boot refusal is reasoned from the audit's code and not pinned by a boot (`DEVELOPMENT.md` §4.3) |
-| J3 (2026-10-26) | the caller gate reads `exec.agent.session.header`: `origin === "subagent"` and not `isSeeded` is a delegated child (`NOT_GRAVIT` on a freeze), and the same predicate — since 2026-11-02 with `agentPreset` starting `role-` (K2) — admits a module submit (`NOT_A_ROLE` otherwise, A23) | `face/plugins/lunhui/lib/errors.mjs` `callerIsChild`, `callerIsRole` | a header that renames or drops `origin` or `isSeeded`, or an `exec` without `agent.session`: every submit refused, or every freeze admitted from a child; `roles-smoke` (a role child's submit lands, Gravit's is `NOT_A_ROLE`) fails first under `FACE_SMOKE=1` only |
-| J4 (2026-10-26) | a module context is at most 30 KiB of UTF-8 JSON (A24), under dsh-base's spill cap `maxInlineTokens: 12500` (D18): a role has no file tool to read a spilled result | `face/plugins/lunhui/lib/contract-core.mjs` `MAX_CONTEXT_BYTES`; installed `dsh-base/cordis.patch.yml` `spill-policy` | a lower spill cap, or one counted in another unit, spills a maximal context (the mode's reads 30,233 bytes at every input's maximum) and the role sees a preview; no test boots a maximal context through the spill policy |
-| J5 (2026-10-26) | the Lunhui rows compose as eleven file-plugin rows by absolute `file:` URL in one insert after the seat; `bootFace` structured-clones every patch, so a row's config carries data only (a freeze row's test `now` cannot cross, hence the smokes' `Date` shift) | `face/src/lunhui.ts` `lunhuiPatches`; `tests/boot.test.ts` | a Loader that resolves `file:` names differently, or keeps functions in config, changes what a patch can carry; `boot.test.ts` pins the insert |
 | K1 (2026-11-02) | the role tool over `ctx.subagents.startActivation({provider: "spawn", label, request: {prompt, parent, agentPreset, agentOptions?, maxDepth}, signal, delivery: "caller"})`, awaiting `activation.result` (`stopReason`, `output`, `diagnostic`) and disposing it on every path; `getProvider`, `resolveMaxDepth`, `llm.resolveCallConfig`; `isConcurrencySafe: false` | `face/plugins/role.mjs` (D20); `tests/role-plugin.test.ts` offline over a fake, `roles-smoke` on a real boot | `delivery: "caller"` removed or renamed: D20 is re-taken (the role call would turn into a notice-reporting delegation, `DEVELOPMENT.md` §4.8); a changed result shape or stop-reason set; a service that starts preflighting routes (the face's check then doubles) |
-| K2 (2026-11-02) | the role presets `role-<id>` declared after boot through the preset registry (eager activation; `bot.js` throws at a mount where none of the names exists, listing the preset broken), resolved by the request's `agentPreset` at the call; a role child's header names the preset | `face/src/roles.ts` `rolePresetDefinition`, `roleRosterProblem`; `face/src/bot-presets.ts` `declarePreset`; `plugins/lunhui/lib/errors.mjs` `callerIsRole` (the `role-` prefix) | a header that stops carrying `agentPreset` for a delegated child: every Lunhui submit is `NOT_A_ROLE` (`lunhui-rows.test.ts` pins the predicate; `roles-smoke` the live header) |
+| K2 (2026-11-02) | the role presets `role-<id>` declared after boot through the preset registry (eager activation; `bot.js` throws at a mount where none of the names exists, listing the preset broken), resolved by the request's `agentPreset` at the call; a role child's header names the preset | `face/src/roles.ts` `rolePresetDefinition`, `roleRosterProblem`; `face/src/bot-presets.ts` `declarePreset` | a preset registry that resolves `agentPreset` differently, or a header that stops naming the preset: a role child composes another preset's prompt and tools (`roles-smoke` on a real boot) |
 | K3 (2026-11-02) | dsh-base's `remote-access` row (method-level access control for non-owner peers): the cookie-signed browser is the owner and never checked; its HTTP calls and WebSocket share one peer | installed `dsh-api-remote-access`, `dsh-api-gateway` (upstream `rpc-host.ts`); no face row (D23) | a gateway that starts checking the owner, or splits the browser's two transports into two peers: every Remote the client calls would need a grant (`client-mux-smoke` fails first) |
 | K4 (2026-11-02) | `session/projections` answers a kinded `SessionProjectionsValue`: `{kind: "sequenced", asOfSeq, values}`, `{kind: "migration-required", values}` (no `asOfSeq`), or `null`; `SessionSummary.formatStatus?` | `face/client/js/wire/summaries.js` `readProjections`, `summaryOf`; `js/host/live.js`; `js/wire/member-traces.js` | a fourth kind, or `asOfSeq` moving: a cold session fails to open (`summaries.test.ts`, `live.test.js`, `member-traces.test.ts` on the shapes; `client-mux-smoke` on a real host) |
 | K5 (2026-11-02) | the temp-root precondition: dsh's `workspace-write` grants the session cwd, `/tmp` and `os.tmpdir()` by real path (`dsh-sandbox` `writableRoots`), so the fence smokes prove nothing from a checkout under either | `face/tests/fixture-root.ts` `assertOutsideTempRoots` (room and bots fixtures; D24); `face/README.md` "Tests" for the desk, telegram, watch and schedule smokes | `writableRoots` gaining or losing a root; a new fence smoke that does not call the guard |
@@ -613,7 +608,7 @@ The next upgrade's breaks live here; none is the face's yet (the upgrade spec's 
 - **Node ≥ 24.9.** The face runs Node 22 (its `engines`, the LaunchAgent's node, the agent box's
   image): the runtime moves first, and `zstdDecompress` (A15) and the native addon (A8) with it.
 - **Tools activated per step**: "plugins must migrate `tools.resolve` / `executable`". Every face
-  row that registers a tool — `plugins/role.mjs`, the Lunhui rows (J1), the desk's two tools,
+  row that registers a tool — `plugins/role.mjs`, the analog and read-through rows, the desk's two tools,
   `dispatch`, `agent_<bin>` — and every `tools.get` the face makes (`role.mjs`'s allow check,
   `gravit.js`'s `canCall`) re-checks against it.
 - **Native and PTC execution split into agent-scoped plugins** (`tools.mode`,
@@ -658,7 +653,7 @@ chunk name moved — four places (§1).
   0.2.0; the sentence is gone.
 - Watch (2026-11-02, the rc.5 spec's B6): of the smokes that pair a Remote `session/prompt` with
   `agent.whenIdle()`, only `instructions-smoke` moved to the `turn/end` wait; `bot-runtime-smoke`,
-  `goal-smoke`, the two Lunhui run smokes, `roles-smoke`, `room-discussion-smoke` and
+  `goal-smoke`, `roles-smoke`, `room-discussion-smoke` and
   `subagents-smoke` still pair them, green in both full runs because each also waits on a request
   or a notice. A follow-up sweep moves them; until then a lone red in one of them is this race
   first.
@@ -769,22 +764,3 @@ chunk name moved — four places (§1).
   pin sweep never sees them. Decide: declare them exact.
 - The README "Run" sample boot line lists seven presets; the operator's live face declares nine
   (two untracked bots). Not an error; the sample will not match a real boot.
-
-### 7.5 Seams the Lunhui rows use (dated 2026-10-26, plans 1–4 of the modules spec)
-
-Entered as J1–J5 in §3.1 and in the seams inventory's 2026-10-26 addition. Re-check at every pin:
-
-- `defineTool`'s object shape and the thrown-error text (J1): the role personas, the protocol and
-  the repair lines all read refusals as `Error: <CODE> …`, and a module's `修复：` repair line rides
-  in the same message;
-- `ctx.provide` / `inject` of the `lunhuiRuns` service and the pending-service audit (J2): ten rows
-  depend on one provider; a boot pinning the refusal is still owed;
-- `exec.agent.session.header`'s `origin`, `isSeeded` and, since 2026-11-02, `agentPreset` (J3,
-  K2): the fence between Gravit and a module submit. Until then it admitted any unseeded child
-  (R44), since the header could not tell a role child from a plain spawn child; each role child
-  now composes its own `role-<id>` preset and `callerIsRole` requires the prefix, which closed that
-  half of R44;
-- the spill cap against the 30 KiB contexts (J4): the mode's maximal context is 30,233 bytes and
-  the reviewer's 30,703 (the module tests' pins), both under the cap in either unit today;
-- the structured clone of patches (J5), which forced the smokes to shift `globalThis.Date` for a
-  boot's lifetime instead of passing a clock.

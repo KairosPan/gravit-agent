@@ -18,7 +18,7 @@ Auditability, forward paper trading, and the operator's final judgment are how g
 
 ## How it works today
 
-**MARKET** is the market service in `market/` (`127.0.0.1:4821`). It serves keyless public reads, including US shares and A shares (China, via Tencent), an AKShare sidecar for A-share data, the Lunhui relay, and iFinD. It holds no wallet and writes nothing. The agent reads it through `mcp__market__*` (`market_explore`, `market_quotes`, `market_candles`, `market_book`, `market_akshare`). Those reads are live. Since 2026-10-24 the tree has no lookahead guard: a number read today is today's.
+**MARKET** is the market service in `market/` (`127.0.0.1:4821`). It serves keyless public reads, including US shares and A shares (China, via Tencent), an AKShare sidecar for A-share data, and 问财 (iFinD's natural-language screener). It holds no wallet and writes nothing. The agent reads it through `mcp__market__*` (`market_explore`, `market_quotes`, `market_candles`, `market_book`, `market_akshare`, `market_wencai`). Those reads are live. Since 2026-10-24 the tree has no lookahead guard: a number read today is today's.
 
 **ACCOUNT** is the wallet service in `account/` (`127.0.0.1:4820`), the operator's Account. It serves no page of its own. The agent reaches it through a seat (`mcp__account__*`) on paper venues only. Every seat write stops for a card in the face (Gate 2) and again for the Account's own card. The operator uses the same Account by hand from the face's Trade screen, each act signed with the browser's device key under the Account's cap. A real venue the operator connects and trades by hand is the operator's own act. A strategy's evidence is the forward paper trade.
 
@@ -30,7 +30,7 @@ Auditability, forward paper trading, and the operator's final judgment are how g
 - its notes, the evidence journal. A paper-trade note records the Account's own figures as returned, with the order ids;
 - the decisions recorded under it.
 
-The memory keeps every line with its time and author; nothing in it is overwritten. `strategies/<name>/` is that strategy's working folder, out of git: a worker's working directory and its Lunhui runs. The memory lives outside the repository (`face/README.md`, "The memory").
+The memory keeps every line with its time and author; nothing in it is overwritten. `strategies/<name>/` is that strategy's working folder, out of git: a worker's working directory and the files it keeps there. The memory lives outside the repository (`face/README.md`, "The memory").
 
 On 2026-10-24 the operator removed the point-in-time beds, the replay channel, and the lookahead guard. Evidence is a forward paper trade placed after the thesis and its falsification terms are written, with fills and the statement recorded by the Account as time passes.
 
