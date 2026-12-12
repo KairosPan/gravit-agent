@@ -45,11 +45,11 @@ operator's), and `- why:`. `match.mjs` reads this file and refuses an item missi
 
 ### caps — byte caps on what agents read
 - when: `GRAVIT.md`, `CLAUDE.md`, `AGENTS.md`, `dsh/profile/*.md`, `roles/*/ROLE.md`, `face/src/cycle.ts`, `face/src/protocols.ts`, `face/src/roles.ts`, `face/tests/gravit-md.test.ts`, `face/tests/claude-md.test.ts`, `face/tests/cycle.test.ts`, `face/tests/protocols.test.ts`
-- check: measure each touched file after your edit (`wc -c`) against its cap: `ROLE_MD_MAX_BYTES` (`face/src/roles.ts`); `CYCLE_MAX_BYTES`, `DESK_MAX_BYTES`, `ROUTER_MAX_BYTES` (`face/src/cycle.ts`); `PROTOCOL_MAX_BYTES`, `LUNHUI_MODULE_MAX_BYTES`, `MEMORY_MAX_BYTES` (`face/src/protocols.ts`); the budgets in `face/tests/gravit-md.test.ts` and `face/tests/claude-md.test.ts`. A change that raises a cap, or edits the test that pins it, goes under Decisions.
+- check: measure each touched file after your edit (`wc -c`) against its cap: `ROLE_MD_MAX_BYTES` (`face/src/roles.ts`); `CYCLE_MAX_BYTES`, `DESK_MAX_BYTES`, `ROUTER_MAX_BYTES` (`face/src/cycle.ts`); `PROTOCOL_MAX_BYTES`, `MEMORY_MAX_BYTES` (`face/src/protocols.ts`); the budgets in `face/tests/gravit-md.test.ts` and `face/tests/claude-md.test.ts`. A change that raises a cap, or edits the test that pins it, goes under Decisions.
 - why: these files go into model requests (every desk turn, every gravit request); a change that loosens the check judging it is not verified by passing it.
 
 ### roles-mirror — gravit's composition
-- when: `roles/**`, `dsh/profile/cycle.md`, `dsh/profile/lunhui-run.md`, `dsh/profile/lunhui-module.md`, `face/scripts/render-roles.ts`
+- when: `roles/**`, `dsh/profile/cycle.md`, `dsh/profile/memory.md`, `face/scripts/render-roles.ts`
 - check: `npm run render:roles` in `face/`, before the face suite; the regenerated `bots/gravit/agent.cordis.yml` goes in the same commit. A `roles/` edit is the operator's to ask for (AGENTS.md), and the mirror it regenerates goes with it.
 - why: `face/scripts/render-roles.ts` is the one writer of that file; `face/tests/roles.test.ts` fails on a stale or hand-edited one.
 

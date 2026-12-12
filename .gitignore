@@ -45,7 +45,7 @@ deck.png
 !/desk/journal/.gitkeep
 /face/tests/tmp/
 # strategies live in gravit's memory (2026-12-09): strategies/ holds working folders, out of git; .gitkeep keeps the root,
-# which the lunhui-runs row needs at boot
+# where the face makes a strategy's working folder
 /strategies/*
 !/strategies/.gitkeep
 

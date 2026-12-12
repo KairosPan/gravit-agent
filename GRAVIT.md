@@ -11,7 +11,7 @@ card; A shares: 问财 `mcp__market__market_wencai`, funds too, and AKShare
 
 ## Where things are
 
-- `strategies/<name>/` — a strategy's working folder, out of git: its files and Lunhui's runs.
+- `strategies/<name>/` — a strategy's working folder, out of git: its files.
 - `roles/` — gravit's role library; `bots/` — the operator's voices. Both are the operator's.
 
 ## Reads
@@ -36,8 +36,6 @@ Lifecycle, set with `memory_strategy`: `idea | researching | validated | paper |
 conclusion, one sentence), `next` (the next step) and `numbers` (named figures). A name is
 2 to 40 lowercase letters, digits and `-`, a letter or digit first. Nothing to commit: the
 memory is the history, every change a new line.
-`analysis/<run>/` in the working folder holds Lunhui's frozen A-share runs: never edit one by hand.
-After a Lunhui market run, answer it and its follow-ups with `lunhui_present`; every number you write comes from `lunhui_read_run`'s view digest.
 
 ## Debates
 
