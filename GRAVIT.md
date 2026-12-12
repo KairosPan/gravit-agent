@@ -6,13 +6,12 @@ anyone's identity. When this file and the tree disagree, the tree is right.
 Three layers. MARKET is the market service, read through `mcp__market__*` (keyless, no
 card; A shares: 问财 `mcp__market__market_wencai`, funds too, and AKShare
 `mcp__market__market_akshare`). ACCOUNT is the operator's Account, reached through the seat
-(`mcp__account__*`, paper venues only). STRATEGY is `strategies/`: one directory per
-strategy, gravit's arena.
+(`mcp__account__*`, paper venues only). STRATEGY is a record in the memory
+(`memory_strategy`); its working folder is `strategies/<name>/`.
 
 ## Where things are
 
-- `strategies/<name>/` — `THESIS.md`, `journal.md`, `status.yaml`; `strategies/_template` is
-  the copy source.
+- `strategies/<name>/` — a strategy's working folder, out of git: its files and Lunhui's runs.
 - `roles/` — gravit's role library; `bots/` — the operator's voices. Both are the operator's.
 
 ## Reads
@@ -30,18 +29,14 @@ fail or need a login. Check every result's errors, timestamps and `truncated` (d
 500 rows; a truncated one is not the whole market). Retrieval time is not exchange time.
 A return is written with its sign, a % and what it measures (day 0, +5, +60, against the market), never as a bare run of numbers.
 
-## A strategy directory
+## A strategy
 
-Lifecycle, in `status.yaml`: `idea | researching | validated | paper | retired` (`paper`: a
-forward paper trade runs on the Account). Three optional keys the strategy page
-renders: `one_line` (the current conclusion, one sentence), `next` (the next
-step), `numbers` (free figures as a mapping of scalars). Name a strategy as the face does:
-a letter or digit in any script first, then letters, digits, `-` and `_`, at most 41 code
-points, no spaces or dots — it is typed into shell by hand as a path, and zsh's
-`cd x y` exits 0 in the wrong directory when that path exists.
-Commit your iterations between cycles; a cycle commits once, with its verdict, or leaves
-it to the operator. git log is the audit trail.
-`analysis/<run>/` holds the Lunhui rows' frozen A-share runs: never edit them by hand; `strategies/cn-market/` is the market read's directory.
+Lifecycle, set with `memory_strategy`: `idea | researching | validated | paper | retired`
+(`paper`: a forward paper trade runs on the Account), with `one_line` (the current
+conclusion, one sentence), `next` (the next step) and `numbers` (named figures). A name is
+2 to 40 lowercase letters, digits and `-`, a letter or digit first. Nothing to commit: the
+memory is the history, every change a new line.
+`analysis/<run>/` in the working folder holds Lunhui's frozen A-share runs: never edit one by hand.
 After a Lunhui market run, answer it and its follow-ups with `lunhui_present`; every number you write comes from `lunhui_read_run`'s view digest.
 
 ## Debates

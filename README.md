@@ -8,7 +8,7 @@ Today gravit is a research and paper-trading companion for investors and traders
 
 **Today — a research and trading partner.** One operator, one machine. The principal agent runs on DeepSeek Harness (dsh) inside the chat face and works three layers: the market, the Account, and strategies. It reads US equities and A-shares, keeps a thesis and a journal, and places forward paper trades on paper venues the operator granted. The operator reviews the work and keeps final judgment. Away from the screen, the desk reaches the operator's phone with what the operator armed: standing orders, the watch, and a strategy's pre-market report. A desk turn informs. The desk preset has no shell and no order tools.
 
-**Tomorrow — a persona that understands you and grows with you.** Planned, not built. An agent with its own name and character, that speaks up on its own and grows as the user's investing experience changes. Proactive contact would build on the desk that already phones, watches, and reports. A dedicated memory module is part of this direction and is not yet designed. User-preference modelling, personality formation, and autonomous growth are planned. None of them runs today. The research prompt the agent runs with now (`dsh/profile/persona.md`) is not this persona. Git history, strategy directories, bot journals, and session histories are a persistent record of decisions and interactions. They are not that module.
+**Tomorrow — a persona that understands you and grows with you.** Planned, not built. An agent with its own name and character, that speaks up on its own and grows as the user's investing experience changes. Proactive contact would build on the desk that already phones, watches, and reports. A dedicated memory module is part of this direction and is not yet designed. User-preference modelling, personality formation, and autonomous growth are planned. None of them runs today. The research prompt the agent runs with now (`dsh/profile/persona.md`) is not this persona. Git history, bot journals, and session histories are a persistent record of decisions and interactions. They are not that module.
 
 **Further out — an open, connected agent.** Planned, not built. gravit holds an external identity and, outbound only, discovers and calls other agents. No such interface exists, and no agent network exists here. Inbound calls from other agents are out of scope.
 
@@ -22,15 +22,15 @@ Auditability, forward paper trading, and the operator's final judgment are how g
 
 **ACCOUNT** is the wallet service in `account/` (`127.0.0.1:4820`), the operator's Account. It serves no page of its own. The agent reaches it through a seat (`mcp__account__*`) on paper venues only. Every seat write stops for a card in the face (Gate 2) and again for the Account's own card. The operator uses the same Account by hand from the face's Trade screen, each act signed with the browser's device key under the Account's cap. A real venue the operator connects and trades by hand is the operator's own act. A strategy's evidence is the forward paper trade.
 
-**STRATEGY** is `strategies/`: one directory per strategy, and the agent's arena. In the face each directory is a channel.
+**STRATEGY** lives in gravit's memory (gravit-memory, through `mcp__memory__*`), the agent's arena. gravit opens and changes a strategy with `memory_strategy`, and the operator reads each one's record on the Desk's Memory. A strategy carries:
 
-A strategy directory carries:
+- its name and title;
+- its thesis, every version kept, and its falsification (`wrong_if`: metric, threshold, and window);
+- its status, the lifecycle `idea | researching | validated | paper | retired`. `paper` means a forward paper trade is running on the Account;
+- its notes, the evidence journal. A paper-trade note records the Account's own figures as returned, with the order ids;
+- the decisions recorded under it.
 
-- `status.yaml` — the lifecycle `idea | researching | validated | paper | retired`. `paper` means a forward paper trade is running on the Account.
-- `THESIS.md` — the thesis, with a Falsification section (metric, threshold, and window).
-- `journal.md` — the evidence journal. A paper-trade entry records the Account's own figures as returned, with the order ids.
-
-Git log is the audit trail of those decisions. Iterations between cycles are committed as they are made. A cycle commits once, with its verdict, or the operator makes that commit. That record is not a memory module.
+The memory keeps every line with its time and author; nothing in it is overwritten. `strategies/<name>/` is that strategy's working folder, out of git: a worker's working directory and its Lunhui runs. The memory lives outside the repository (`face/README.md`, "The memory").
 
 On 2026-10-24 the operator removed the point-in-time beds, the replay channel, and the lookahead guard. Evidence is a forward paper trade placed after the thesis and its falsification terms are written, with fills and the statement recorded by the Account as time passes.
 
@@ -39,7 +39,7 @@ The desk is the face's always-on side.
 - **Phone.** A private Telegram chat or a Slack DM. The Account holds the network tokens and the inbox; the face polls the Account and sends through it.
 - **Clock.** Standing orders the operator arms from a terminal, fired on each order's market calendar (XNYS, or the XSHG table for A shares). The pre-close brief is one of them.
 - **Watch.** US shares and A shares named in the operator's book, levels, and rules, priced from the market's reads, with alerts sent to the phone. US filing rules cover new 8-K, 8-K/A, and Form 4 filings from SEC.
-- **Per-strategy pre-market reports.** `builtin:report` sends a strategy's screen line, its `status.yaml`, and its levels against one market snapshot.
+- **Per-strategy pre-market reports.** `builtin:report` sends a strategy's screen line, its status as the memory holds it, and its levels against one market snapshot. `desk/STANDING.report.example.md` is the report's example order.
 
 A desk turn informs the operator. The desk preset has no shell and no order tools; its writes stay in `desk/journal/`.
 
@@ -85,7 +85,7 @@ cd account && npm ci && npm run account   # 127.0.0.1:4820
 | `account/` | the Account service and the seat gravit uses |
 | `market/` | the market service: keyless public reads, A shares, AKShare |
 | `desk/` | the pre-close brief's standing order, the watch rules, and the desk journal |
-| `strategies/` | one directory per strategy (`_template` is the copy source) |
+| `strategies/` | gravit's working folders, one per strategy, out of git; the strategies themselves live in gravit's memory |
 | `bots/` | operator-authored bot voices |
 | `roles/` | one-shot roles gravit can call |
 | `dsh/` | the harness profile template, the research-cycle contract, and the skill packs |
@@ -105,6 +105,6 @@ gravit is licensed under the Apache License 2.0 (`Apache-2.0`); the full text is
 
 今天是研究与交易的伙伴：一个操作者、一台机器，操作者保留最终判断。明天（计划，未实现）是能理解使用者并与之共同成长的人格：有自己的名字和性格，会主动开口，主动联系建立在已有的桌面电话、盯盘和盘前报告上。专门的记忆模块在计划中，尚未设计。用户偏好建模、性格形成和自主成长都未实现。更远（计划，未实现）是开放、相连的代理：gravit 持有对外身份，只出站去发现并调用别的代理。入站不在范围内。没有这样的接口，也没有代理网络。
 
-可审计的研究、向前的纸面交易和操作者的最终判断，是 gravit 取得信任、与使用者形成共同判断的方式，不是产品的定义。git 历史、策略目录、bot journal 和会话历史是决策与交互的持久记录，不是记忆模块。
+可审计的研究、向前的纸面交易和操作者的最终判断，是 gravit 取得信任、与使用者形成共同判断的方式，不是产品的定义。git 历史、bot journal 和会话历史是决策与交互的持久记录，不是记忆模块。
 
-今天的机制：`market/` 提供公开行情（含美股与 A 股，A 股经腾讯与 AKShare）；`account/` 是操作者的账户，席位只在纸面 venue 上下单，每一笔写都要过门禁卡和账户自己的卡；`strategies/<name>/` 是一条策略。`status.yaml` 的状态为 `idea | researching | validated | paper | retired`。`THESIS.md` 写证伪标准（指标、阈值、窗口）。`journal.md` 记证据，纸面交易记下账户返回的数字和订单号。一个研究周期以一次提交留下审计轨迹，或由操作者提交。2026-10-24 起，点时数据床、回放通道和前视防护已从树中移除，证据来自向前的纸面交易。桌面侧包括电话（Telegram 或 Slack）、按交易所日历触发的常设指令、美股与 A 股的盯盘，以及每条策略的盘前报告。桌面回合只通知操作者；该预设没有 shell，也没有下单工具，写入只留在 `desk/journal/`。界面在 Settings › Language 中在 English 与 中文之间切换界面文字。
+今天的机制：`market/` 提供公开行情（含美股与 A 股，A 股经腾讯与 AKShare）；`account/` 是操作者的账户，席位只在纸面 venue 上下单，每一笔写都要过门禁卡和账户自己的卡；策略存在 gravit 的记忆里（gravit-memory），gravit 用 `memory_strategy` 开立和修改，操作者在 Desk 的 Memory 里读每条策略的记录：论点（每个版本都保留）、证伪标准 `wrong_if`（指标、阈值、窗口）、状态 `idea | researching | validated | paper | retired`、笔记（证据，纸面交易记下账户返回的数字和订单号）和其下的决策。记忆里的每一行都带时间和作者，不被覆盖。`strategies/<name>/` 是这条策略的工作目录，不进 git。2026-10-24 起，点时数据床、回放通道和前视防护已从树中移除，证据来自向前的纸面交易。桌面侧包括电话（Telegram 或 Slack）、按交易所日历触发的常设指令、美股与 A 股的盯盘，以及每条策略的盘前报告（状态读自记忆，示例指令在 `desk/STANDING.report.example.md`）。桌面回合只通知操作者；该预设没有 shell，也没有下单工具，写入只留在 `desk/journal/`。界面在 Settings › Language 中在 English 与 中文之间切换界面文字。
