@@ -1,24 +1,43 @@
-//! The shell: the app's managed state, and the status window shown, saying why.
+//! The shell: the app's managed state, the entry that decides which window shows, and the status window shown,
+//! saying why.
 
-use crate::windows;
-use gravit_desktop_core::entry::Why;
-use gravit_desktop_core::facts::{Facts, Mode};
+use crate::system;
+use crate::windows::{self, MAIN, STATUS};
+use gravit_desktop_core::entry::{
+    decide, landing, Landing, Step, Trigger, Why, LOAD_TIMEOUT, PROBE_TIMEOUT,
+};
+use gravit_desktop_core::facts::{Facts, Mode, FACE_PROBE_PATH};
+use gravit_desktop_core::probe::answers;
+use gravit_desktop_core::signin::{fingerprint, last_link, redact, with_fragment};
+use std::collections::{HashMap, VecDeque};
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
-use tauri::{AppHandle, Manager};
+use std::thread;
+use tauri::{AppHandle, Manager, Url};
 
-/// The app's state, managed by Tauri: the facts, the uid, the home directory, the last `Why` and the fingerprint
-/// of the link the face last refused.
+/// Where an entry stands.
+enum Entry {
+    /// Deciding: the probe and the log are being read.
+    Deciding,
+    /// `main` is loading the link whose fingerprint this is; `id` tells this load's timer from another's.
+    Loading { id: u64, fingerprint: u64 },
+}
+
+/// The app's state, managed by Tauri: the facts, the uid, the home directory, the last `Why`, the fingerprint of
+/// the link the face last refused, the entry under way and the downloads under way.
 pub struct Shell {
     facts: Mutex<Facts>,
     pub uid: u32,
-    /// The entry's, which reads the face's log; not read yet.
-    #[allow(dead_code)]
     pub home: PathBuf,
     why: Mutex<Why>,
-    /// The entry's; not read yet.
-    #[allow(dead_code)]
     refused: Mutex<Option<u64>>,
+    /// The entry under way, if any: one at a time.
+    entry: Mutex<Option<Entry>>,
+    /// The id the next load takes.
+    loads: Mutex<u64>,
+    /// Where each download under way is written, by its URL, in the order they were asked for.
+    downloads: Mutex<HashMap<String, VecDeque<PathBuf>>>,
     /// Held while Start runs, so two presses never run at once.
     starting: Mutex<()>,
     drill: bool,
@@ -40,6 +59,9 @@ impl Shell {
             home,
             why: Mutex::new(Why::NotAnswering),
             refused: Mutex::new(None),
+            entry: Mutex::new(None),
+            loads: Mutex::new(0),
+            downloads: Mutex::new(HashMap::new()),
             starting: Mutex::new(()),
             drill,
         }
@@ -55,9 +77,15 @@ impl Shell {
         lock(&self.facts).clone()
     }
 
-    /// The facts read now replace the last ones.
-    pub fn set_facts(&self, facts: Facts) {
-        *lock(&self.facts) = facts;
+    /// The facts read now, kept as the shell's; the last ones when they cannot be read.
+    pub fn facts_now(&self) -> Facts {
+        match system::facts_now() {
+            Ok(facts) => {
+                *lock(&self.facts) = facts.clone();
+                facts
+            }
+            Err(_) => self.facts(),
+        }
     }
 
     /// Why the status window is, or was last, shown.
@@ -65,15 +93,78 @@ impl Shell {
         *lock(&self.why)
     }
 
-    /// The fingerprint of the link the face last refused.
-    #[allow(dead_code)]
-    pub fn refused(&self) -> Option<u64> {
+    fn refused(&self) -> Option<u64> {
         *lock(&self.refused)
     }
 
-    #[allow(dead_code)]
-    pub fn set_refused(&self, fingerprint: Option<u64>) {
+    fn set_refused(&self, fingerprint: Option<u64>) {
         *lock(&self.refused) = fingerprint;
+    }
+
+    /// Takes the entry for one caller: false when one is under way.
+    fn begin_entry(&self) -> bool {
+        let mut entry = lock(&self.entry);
+        if entry.is_some() {
+            return false;
+        }
+        *entry = Some(Entry::Deciding);
+        true
+    }
+
+    /// The entry ends without a load.
+    fn end_entry(&self) {
+        *lock(&self.entry) = None;
+    }
+
+    /// The entry goes on to load the link with this fingerprint; the load's id.
+    fn loading(&self, fingerprint: u64) -> u64 {
+        let id = {
+            let mut loads = lock(&self.loads);
+            *loads += 1;
+            *loads
+        };
+        *lock(&self.entry) = Some(Entry::Loading { id, fingerprint });
+        id
+    }
+
+    /// Whether `main` is loading an entry's link.
+    pub fn is_loading(&self) -> bool {
+        matches!(*lock(&self.entry), Some(Entry::Loading { .. }))
+    }
+
+    /// Ends the load under way, `id`'s only when one is given: the link's fingerprint, or `None` when no such
+    /// load is under way.
+    fn end_load(&self, id: Option<u64>) -> Option<u64> {
+        let mut entry = lock(&self.entry);
+        match *entry {
+            Some(Entry::Loading {
+                id: under_way,
+                fingerprint,
+            }) if id.is_none_or(|id| id == under_way) => {
+                *entry = None;
+                Some(fingerprint)
+            }
+            _ => None,
+        }
+    }
+
+    /// A download from `url` is being written at `place`.
+    pub fn download_started(&self, url: &Url, place: PathBuf) {
+        lock(&self.downloads)
+            .entry(url.to_string())
+            .or_default()
+            .push_back(place);
+    }
+
+    /// The place of the earliest download from `url` still under way, which has ended.
+    pub fn download_ended(&self, url: &Url) -> Option<PathBuf> {
+        let mut downloads = lock(&self.downloads);
+        let places = downloads.get_mut(url.as_str())?;
+        let place = places.pop_front();
+        if places.is_empty() {
+            downloads.remove(url.as_str());
+        }
+        place
     }
 
     /// Held for the length of one Start: a second press waits here.
@@ -89,23 +180,47 @@ impl Shell {
     }
 }
 
-/// Shows the status window, made if it does not exist, saying why. Traced when it is shown and when its reason
-/// changes. Runs on the main thread: called from any other, it is sent there.
-pub fn show_status(app: &AppHandle, why: Why) {
-    if std::thread::current().name() == Some("main") {
-        show_status_here(app, why);
+/// How the status window is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    /// Shown, and its reason traced, only when it was hidden or its reason changes.
+    Quiet,
+    /// Brought to the front and its reason traced, even when it already said so: an entry's outcome, or a
+    /// person's asking.
+    Front,
+}
+
+/// Runs `f` on the main thread: here when this is it, else sent there.
+fn on_main(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
+    if thread::current().name() == Some("main") {
+        f(app);
     } else {
         let handle = app.clone();
-        if let Err(e) = app.run_on_main_thread(move || show_status_here(&handle, why)) {
-            eprintln!("gravit: the status window could not be shown: {e}");
+        if let Err(e) = app.run_on_main_thread(move || f(&handle)) {
+            eprintln!("gravit: the main thread could not be reached: {e}");
         }
     }
 }
 
-fn show_status_here(app: &AppHandle, why: Why) {
+/// Sends `f` to the main thread to run after what it is doing now, even when this is it: for the hooks of a
+/// window, which must not destroy their own window under themselves.
+fn after(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
+    let handle = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || f(&handle)) {
+        eprintln!("gravit: the main thread could not be reached: {e}");
+    }
+}
+
+/// Shows the status window, made if it does not exist, saying why. Runs on the main thread: called from any
+/// other, it is sent there.
+pub fn show_status(app: &AppHandle, why: Why, show: Show) {
+    on_main(app, move |app| show_status_here(app, why, show));
+}
+
+fn show_status_here(app: &AppHandle, why: Why, show: Show) {
     let shell = app.state::<Shell>();
     let before = std::mem::replace(&mut *lock(&shell.why), why);
-    let window = match app.get_webview_window(windows::STATUS) {
+    let window = match app.get_webview_window(STATUS) {
         Some(window) => window,
         None => match windows::build_status(app) {
             Ok(window) => window,
@@ -121,11 +236,34 @@ fn show_status_here(app: &AppHandle, why: Why) {
             eprintln!("gravit: the status window could not be shown: {e}");
             return;
         }
-        let _ = window.set_focus();
-        shell.trace(&format!("window {} shown", windows::STATUS));
+        shell.trace(&format!("window {STATUS} shown"));
     }
-    if !shown || before != why {
+    if !shown || show == Show::Front {
+        let _ = window.set_focus();
+    }
+    if !shown || before != why || show == Show::Front {
         shell.trace(&format!("status why={}", why_word(why)));
+    }
+}
+
+/// Shows `main` and brings it to the front; traced when it was hidden.
+pub fn show_main(app: &AppHandle) {
+    let Some(main) = app.get_webview_window(MAIN) else {
+        return;
+    };
+    if !main.is_visible().unwrap_or(false) {
+        if let Err(e) = main.show() {
+            eprintln!("gravit: the face's window could not be shown: {e}");
+            return;
+        }
+        app.state::<Shell>().trace(&format!("window {MAIN} shown"));
+    }
+    let _ = main.set_focus();
+}
+
+fn destroy(app: &AppHandle, label: &str) {
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.destroy();
     }
 }
 
@@ -135,5 +273,114 @@ fn why_word(why: Why) -> &'static str {
         Why::NotAnswering => "not-answering",
         Why::NoLink => "no-link",
         Why::Refused => "refused",
+    }
+}
+
+/// The face's last sign-in link in its log; none when the log cannot be read.
+fn link_in_log(facts: &Facts) -> Option<Url> {
+    let mut log = File::open(&facts.log).ok()?;
+    last_link(&mut log, facts.port).ok().flatten()
+}
+
+/// Tries to open the face's page, never two at once: the facts now, the face's probe, the log's last link, and
+/// `core`'s decision. The status window says why when the page cannot be opened; otherwise `main` loads the link
+/// — made on it when there is no `main`, navigated to it, keeping its screen, when there is — and the load ends
+/// in `landed`, or in a timeout after `LOAD_TIMEOUT`. Blocking: the probe waits up to `PROBE_TIMEOUT`.
+pub fn enter(app: &AppHandle, trigger: Trigger) {
+    let shell = app.state::<Shell>();
+    if !shell.begin_entry() {
+        return;
+    }
+    let facts = shell.facts_now();
+    let answering = answers(facts.port, FACE_PROBE_PATH, PROBE_TIMEOUT);
+    let link = if answering { link_in_log(&facts) } else { None };
+    match decide(trigger, answering, link.as_ref(), shell.refused()) {
+        Step::Status(why) => {
+            shell.end_entry();
+            let show = if trigger == Trigger::Poll {
+                Show::Quiet
+            } else {
+                Show::Front
+            };
+            show_status(app, why, show);
+        }
+        Step::Enter(link) => load(app, &shell, link),
+    }
+}
+
+/// `main` loads the link, and a timer starts.
+fn load(app: &AppHandle, shell: &Shell, link: Url) {
+    let id = shell.loading(fingerprint(&link));
+    match app.get_webview_window(MAIN) {
+        Some(main) => {
+            let fragment = main
+                .url()
+                .ok()
+                .and_then(|u| u.fragment().map(str::to_owned));
+            let link = with_fragment(&link, fragment.as_deref());
+            shell.trace(&format!("enter navigate {}", redact(&link)));
+            if let Err(e) = main.navigate(link) {
+                eprintln!("gravit: the face's window could not load its page: {e}");
+            }
+        }
+        None => {
+            shell.trace(&format!("enter create {}", redact(&link)));
+            on_main(app, move |app| {
+                if let Err(e) = windows::build_main(app, link) {
+                    eprintln!("gravit: the face's window could not be made: {e}");
+                }
+            });
+        }
+    }
+    let handle = app.clone();
+    thread::spawn(move || {
+        thread::sleep(LOAD_TIMEOUT);
+        timed_out(&handle, id);
+    });
+}
+
+/// The load `id` did not end in time: as a face that does not answer. `status` is made before `main` goes.
+fn timed_out(app: &AppHandle, id: u64) {
+    let shell = app.state::<Shell>();
+    if shell.end_load(Some(id)).is_none() {
+        return;
+    }
+    shell.trace("landed timeout -");
+    after(app, |app| {
+        show_status_here(app, Why::NotAnswering, Show::Front);
+        destroy(app, MAIN);
+    });
+}
+
+/// A load in `main` finished at `url`. While an entry's load is under way: on the face without a token, signed
+/// in — `main` shows and `status` goes; still carrying the token, refused — the link is remembered, `status`
+/// says so and `main` goes. A load that ends anywhere else, or when no entry's is under way, changes nothing.
+pub fn landed(app: &AppHandle, url: &Url) {
+    let shell = app.state::<Shell>();
+    let landing = landing(url, shell.facts().port);
+    if landing == Landing::Elsewhere {
+        return;
+    }
+    let Some(fingerprint) = shell.end_load(None) else {
+        return;
+    };
+    match landing {
+        Landing::SignedIn => {
+            shell.trace(&format!("landed signed-in {}", redact(url)));
+            shell.set_refused(None);
+            after(app, |app| {
+                show_main(app);
+                destroy(app, STATUS);
+            });
+        }
+        Landing::Refused => {
+            shell.trace(&format!("landed refused {}", redact(url)));
+            shell.set_refused(Some(fingerprint));
+            after(app, |app| {
+                show_status_here(app, Why::Refused, Show::Front);
+                destroy(app, MAIN);
+            });
+        }
+        Landing::Elsewhere => {}
     }
 }

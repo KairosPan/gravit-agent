@@ -6,10 +6,38 @@ mod shell;
 mod system;
 mod windows;
 
-use gravit_desktop_core::entry::Why;
-use shell::{show_status, Shell};
-use tauri::menu::Menu;
-use tauri::{Manager, RunEvent, WindowEvent};
+use gravit_desktop_core::entry::Trigger;
+use shell::{enter, show_main, show_status, Shell, Show};
+use tauri::menu::{Menu, MenuItem, MenuItemKind, Submenu};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent, Wry};
+use tauri_plugin_window_state::StateFlags;
+use windows::{MAIN, STATUS};
+
+/// View › Reload's id.
+const RELOAD: &str = "reload";
+
+/// The system's standard menu, with Reload (⌘R) first in its View submenu.
+fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::default(app)?;
+    let reload = MenuItem::with_id(app, RELOAD, "Reload", true, Some("CmdOrCtrl+R"))?;
+    let view = menu.items()?.into_iter().find_map(|item| match item {
+        MenuItemKind::Submenu(submenu) if submenu.text().is_ok_and(|text| text == "View") => {
+            Some(submenu)
+        }
+        _ => None,
+    });
+    match view {
+        Some(view) => view.prepend(&reload)?,
+        None => menu.append(&Submenu::with_items(app, "View", true, &[&reload])?)?,
+    }
+    Ok(menu)
+}
+
+/// An entry, on a blocking thread: the probe waits.
+fn enter_soon(app: &AppHandle, trigger: Trigger) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || enter(&handle, trigger));
+}
 
 fn main() {
     let facts = match system::facts_now() {
@@ -23,7 +51,25 @@ fn main() {
 
     let app = tauri::Builder::default()
         .manage(shell)
-        .menu(Menu::default)
+        .plugin(
+            // `main`'s size, place and full screen are remembered; `status` is not, and neither is whether a
+            // window was showing, which is the entry's to say.
+            tauri_plugin_window_state::Builder::new()
+                .with_denylist(&[STATUS])
+                .with_state_flags(
+                    StateFlags::SIZE
+                        | StateFlags::POSITION
+                        | StateFlags::MAXIMIZED
+                        | StateFlags::FULLSCREEN,
+                )
+                .build(),
+        )
+        .menu(menu)
+        .on_menu_event(|app, event| {
+            if event.id() == RELOAD {
+                enter_soon(app, Trigger::Reload);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::status,
             commands::start,
@@ -31,7 +77,8 @@ fn main() {
             commands::try_again
         ])
         .setup(|app| {
-            show_status(app.handle(), Why::NotAnswering);
+            // Before any window is shown: `main` when the face answers with a link, `status` otherwise.
+            enter(app.handle(), Trigger::Launch);
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -50,17 +97,24 @@ fn main() {
                 }
                 WindowEvent::Destroyed => shell.trace(&format!("window {label} destroyed")),
                 WindowEvent::ThemeChanged(theme) => {
-                    if let Some(window) = handle.get_webview_window(&label) {
-                        let _ = window.set_background_color(Some(windows::ground(theme)));
+                    for label in [MAIN, STATUS] {
+                        if let Some(window) = handle.get_webview_window(label) {
+                            let _ = window.set_background_color(Some(windows::ground(theme)));
+                        }
                     }
                 }
                 _ => {}
             }
         }
-        RunEvent::Reopen {
-            has_visible_windows: false,
-            ..
-        } => show_status(handle, handle.state::<Shell>().why()),
+        RunEvent::Reopen { .. } => {
+            let shell = handle.state::<Shell>();
+            // `main` while it is loading an entry's link is not the face yet: `status` speaks for it.
+            if handle.get_webview_window(MAIN).is_some() && !shell.is_loading() {
+                show_main(handle);
+            } else {
+                show_status(handle, shell.why(), Show::Front);
+            }
+        }
         _ => {}
     });
 }
