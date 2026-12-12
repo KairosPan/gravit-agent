@@ -1,0 +1,4 @@
+//! gravit's Mac app, its logic: everything the shell decides that can be tested without a window.
+
+pub mod facts;
+pub mod look;

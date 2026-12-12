@@ -1,0 +1,12 @@
+{
+  "name": "gravit-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "test": "cargo test -p gravit-desktop-core",
+    "check": "cargo fmt --all --check && cargo clippy -p gravit-desktop-core --all-targets -- -D warnings"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}
