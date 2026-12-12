@@ -4,7 +4,9 @@
   "version": "0.1.0",
   "scripts": {
     "test": "cargo test -p gravit-desktop-core",
-    "check": "cargo fmt --all --check && cargo clippy -p gravit-desktop-core --all-targets -- -D warnings"
+    "check": "cargo fmt --all --check && cargo clippy -p gravit-desktop-core --all-targets -- -D warnings && cargo check -p gravit-desktop",
+    "build": "tauri build --bundles app",
+    "build:drill": "tauri build --debug --bundles app --config src-tauri/tauri.drill.conf.json"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0"
