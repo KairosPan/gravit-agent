@@ -20,8 +20,13 @@ use tauri::{AppHandle, Manager, Url};
 enum Entry {
     /// Deciding: the probe and the log are being read.
     Deciding,
-    /// `main` is loading the link whose fingerprint this is; `id` tells this load's timer from another's.
-    Loading { id: u64, fingerprint: u64 },
+    /// `main` is loading the link whose fingerprint this is, for an entry `trigger` started; `id` tells this
+    /// load's timer from another's.
+    Loading {
+        id: u64,
+        fingerprint: u64,
+        trigger: Trigger,
+    },
 }
 
 /// The app's state, managed by Tauri: the facts, the uid, the home directory, the last `Why`, the fingerprint of
@@ -116,14 +121,18 @@ impl Shell {
         *lock(&self.entry) = None;
     }
 
-    /// The entry goes on to load the link with this fingerprint; the load's id.
-    fn loading(&self, fingerprint: u64) -> u64 {
+    /// The entry `trigger` started goes on to load the link with this fingerprint; the load's id.
+    fn loading(&self, fingerprint: u64, trigger: Trigger) -> u64 {
         let id = {
             let mut loads = lock(&self.loads);
             *loads += 1;
             *loads
         };
-        *lock(&self.entry) = Some(Entry::Loading { id, fingerprint });
+        *lock(&self.entry) = Some(Entry::Loading {
+            id,
+            fingerprint,
+            trigger,
+        });
         id
     }
 
@@ -132,17 +141,18 @@ impl Shell {
         matches!(*lock(&self.entry), Some(Entry::Loading { .. }))
     }
 
-    /// Ends the load under way, `id`'s only when one is given: the link's fingerprint, or `None` when no such
-    /// load is under way.
-    fn end_load(&self, id: Option<u64>) -> Option<u64> {
+    /// Ends the load under way, `id`'s only when one is given: the link's fingerprint and what started the
+    /// entry, or `None` when no such load is under way.
+    fn end_load(&self, id: Option<u64>) -> Option<(u64, Trigger)> {
         let mut entry = lock(&self.entry);
         match *entry {
             Some(Entry::Loading {
                 id: under_way,
                 fingerprint,
+                trigger,
             }) if id.is_none_or(|id| id == under_way) => {
                 *entry = None;
-                Some(fingerprint)
+                Some((fingerprint, trigger))
             }
             _ => None,
         }
@@ -180,14 +190,30 @@ impl Shell {
     }
 }
 
-/// How the status window is shown.
+/// How the status window is shown. Only `Front` activates the app: what the poll leads to never takes the
+/// person away from another app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Show {
-    /// Shown, and its reason traced, only when it was hidden or its reason changes.
+    /// The poll's own answer: the reason kept and traced when it changes. A window the person hid stays hidden;
+    /// one that does not exist is made and shown, not brought to the front.
     Quiet,
-    /// Brought to the front and its reason traced, even when it already said so: an entry's outcome, or a
-    /// person's asking.
+    /// The outcome of an entry the poll started: made and shown when it is not showing, never brought to the
+    /// front; its reason traced even when it already said so.
+    Say,
+    /// The launch, a person's asking, or the outcome of an entry they started: shown and brought to the front,
+    /// the app activated; its reason traced even when it already said so.
     Front,
+}
+
+impl Show {
+    /// How an entry's outcome shows: brought to the front unless the poll started the entry.
+    fn outcome(trigger: Trigger) -> Show {
+        if trigger == Trigger::Poll {
+            Show::Say
+        } else {
+            Show::Front
+        }
+    }
 }
 
 /// Runs `f` on the main thread: here when this is it, else sent there.
@@ -220,7 +246,9 @@ pub fn show_status(app: &AppHandle, why: Why, show: Show) {
 fn show_status_here(app: &AppHandle, why: Why, show: Show) {
     let shell = app.state::<Shell>();
     let before = std::mem::replace(&mut *lock(&shell.why), why);
-    let window = match app.get_webview_window(STATUS) {
+    let existed = app.get_webview_window(STATUS);
+    let made = existed.is_none();
+    let window = match existed {
         Some(window) => window,
         None => match windows::build_status(app) {
             Ok(window) => window,
@@ -230,24 +258,26 @@ fn show_status_here(app: &AppHandle, why: Why, show: Show) {
             }
         },
     };
-    let shown = window.is_visible().unwrap_or(false);
-    if !shown {
+    let showing = window.is_visible().unwrap_or(false);
+    let show_now = !showing && (made || show != Show::Quiet);
+    if show_now {
+        // `show` orders the window in without activating the app; only `set_focus` activates it.
         if let Err(e) = window.show() {
             eprintln!("gravit: the status window could not be shown: {e}");
             return;
         }
         shell.trace(&format!("window {STATUS} shown"));
     }
-    if !shown || show == Show::Front {
+    if show == Show::Front {
         let _ = window.set_focus();
     }
-    if !shown || before != why || show == Show::Front {
+    if show_now || before != why || show != Show::Quiet {
         shell.trace(&format!("status why={}", why_word(why)));
     }
 }
 
-/// Shows `main` and brings it to the front; traced when it was hidden.
-pub fn show_main(app: &AppHandle) {
+/// Shows `main`, traced when it was hidden; brought to the front, the app activated, only when `front`.
+pub fn show_main(app: &AppHandle, front: bool) {
     let Some(main) = app.get_webview_window(MAIN) else {
         return;
     };
@@ -258,7 +288,9 @@ pub fn show_main(app: &AppHandle) {
         }
         app.state::<Shell>().trace(&format!("window {MAIN} shown"));
     }
-    let _ = main.set_focus();
+    if front {
+        let _ = main.set_focus();
+    }
 }
 
 fn destroy(app: &AppHandle, label: &str) {
@@ -304,13 +336,13 @@ pub fn enter(app: &AppHandle, trigger: Trigger) {
             };
             show_status(app, why, show);
         }
-        Step::Enter(link) => load(app, &shell, link),
+        Step::Enter(link) => load(app, &shell, link, trigger),
     }
 }
 
 /// `main` loads the link, and a timer starts.
-fn load(app: &AppHandle, shell: &Shell, link: Url) {
-    let id = shell.loading(fingerprint(&link));
+fn load(app: &AppHandle, shell: &Shell, link: Url, trigger: Trigger) {
+    let id = shell.loading(fingerprint(&link), trigger);
     match app.get_webview_window(MAIN) {
         Some(main) => {
             let fragment = main
@@ -339,45 +371,47 @@ fn load(app: &AppHandle, shell: &Shell, link: Url) {
     });
 }
 
-/// The load `id` did not end in time: as a face that does not answer. `status` is made before `main` goes.
+/// The load `id` did not end in time: as a face that does not answer. `status` is made before `main` goes, and
+/// brought to the front only when the poll did not start the entry.
 fn timed_out(app: &AppHandle, id: u64) {
     let shell = app.state::<Shell>();
-    if shell.end_load(Some(id)).is_none() {
+    let Some((_, trigger)) = shell.end_load(Some(id)) else {
         return;
-    }
+    };
     shell.trace("landed timeout -");
-    after(app, |app| {
-        show_status_here(app, Why::NotAnswering, Show::Front);
+    after(app, move |app| {
+        show_status_here(app, Why::NotAnswering, Show::outcome(trigger));
         destroy(app, MAIN);
     });
 }
 
 /// A load in `main` finished at `url`. While an entry's load is under way: on the face without a token, signed
 /// in — `main` shows and `status` goes; still carrying the token, refused — the link is remembered, `status`
-/// says so and `main` goes. A load that ends anywhere else, or when no entry's is under way, changes nothing.
+/// says so and `main` goes. Either window is brought to the front only when the poll did not start the entry. A
+/// load that ends anywhere else, or when no entry's is under way, changes nothing.
 pub fn landed(app: &AppHandle, url: &Url) {
     let shell = app.state::<Shell>();
     let landing = landing(url, shell.facts().port);
     if landing == Landing::Elsewhere {
         return;
     }
-    let Some(fingerprint) = shell.end_load(None) else {
+    let Some((fingerprint, trigger)) = shell.end_load(None) else {
         return;
     };
     match landing {
         Landing::SignedIn => {
             shell.trace(&format!("landed signed-in {}", redact(url)));
             shell.set_refused(None);
-            after(app, |app| {
-                show_main(app);
+            after(app, move |app| {
+                show_main(app, trigger != Trigger::Poll);
                 destroy(app, STATUS);
             });
         }
         Landing::Refused => {
             shell.trace(&format!("landed refused {}", redact(url)));
             shell.set_refused(Some(fingerprint));
-            after(app, |app| {
-                show_status_here(app, Why::Refused, Show::Front);
+            after(app, move |app| {
+                show_status_here(app, Why::Refused, Show::outcome(trigger));
                 destroy(app, MAIN);
             });
         }

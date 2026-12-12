@@ -110,7 +110,7 @@ fn main() {
             let shell = handle.state::<Shell>();
             // `main` while it is loading an entry's link is not the face yet: `status` speaks for it.
             if handle.get_webview_window(MAIN).is_some() && !shell.is_loading() {
-                show_main(handle);
+                show_main(handle, true);
             } else {
                 show_status(handle, shell.why(), Show::Front);
             }
