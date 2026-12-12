@@ -26,8 +26,8 @@ services:
       # For the box only: the Host fence is the DNS-rebinding defence, not authentication.
       MARKET_BIND: "0.0.0.0"
       MARKET_HOSTS: "market:4821"
-    # The iFinD token is the market's alone (POST /api/cn/ifind, Lunhui's reach); the account box
-    # and the agent box never read it.
+    # The iFinD token is the market's alone, for 问财 (POST /api/cn/wencai); the account box and
+    # the agent box never read it.
     env_file:
       - path: .env.ifind
         required: false
