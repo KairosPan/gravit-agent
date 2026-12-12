@@ -320,7 +320,7 @@ fn link_in_log(facts: &Facts) -> Option<Url> {
 /// Tries to open the face's page, never two at once: the facts now, the face's probe, the log's last link, and
 /// `core`'s decision. The status window says why when the page cannot be opened; otherwise `main` loads the link
 /// — made on it when there is no `main`, navigated to it, keeping its screen, when there is — and the load ends
-/// in `landed`, or in a timeout after `LOAD_TIMEOUT`. Blocking: the probe waits up to `PROBE_TIMEOUT`.
+/// in `landed` when the page commits, or in a timeout after `LOAD_TIMEOUT`: the face did not answer the page. Blocking: the probe waits up to `PROBE_TIMEOUT`.
 pub fn enter(app: &AppHandle, trigger: Trigger) {
     let shell = app.state::<Shell>();
     if !shell.begin_entry() {
@@ -374,7 +374,7 @@ fn load(app: &AppHandle, shell: &Shell, link: Url, trigger: Trigger) {
     });
 }
 
-/// The load `id` did not end in time: as a face that does not answer. `status` is made before `main` goes, and
+/// The load `id` did not commit in time: the face did not answer the page, as a face that does not answer. `status` is made before `main` goes, and
 /// brought to the front only when the poll did not start the entry.
 fn timed_out(app: &AppHandle, id: u64) {
     let shell = app.state::<Shell>();
@@ -388,7 +388,7 @@ fn timed_out(app: &AppHandle, id: u64) {
     });
 }
 
-/// A load in `main` finished at `url`. While an entry's load is under way: on the face without a token, signed
+/// A load in `main` committed at `url` (its address final, its subresources not waited for). While an entry's load is under way: on the face without a token, signed
 /// in — `main` shows and `status` goes; still carrying the token, refused — the link is remembered, `status`
 /// says so and `main` goes. Either window is brought to the front only when the poll did not start the entry. A
 /// load that ends anywhere else, or when no entry's is under way, changes nothing.

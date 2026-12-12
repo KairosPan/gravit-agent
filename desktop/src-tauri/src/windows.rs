@@ -83,7 +83,7 @@ pub fn build_status(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 
 /// The face's window, hidden, made on the sign-in link itself: 1280 × 800, no smaller than 760 × 520, the title
 /// strip and ground as `status`'s, Tauri's file-drop handler off so a dropped file reaches the page. Its
-/// navigations and new windows go through the fence, its loads end in the entry's `landed`, and its downloads
+/// navigations and new windows go through the fence, its loads' commits end the entry in `landed`, and its downloads
 /// are placed beside, never over, what is there.
 pub fn build_main(app: &AppHandle, link: Url) -> tauri::Result<WebviewWindow> {
     let on_navigation = app.clone();
@@ -105,7 +105,10 @@ pub fn build_main(app: &AppHandle, link: Url) -> tauri::Result<WebviewWindow> {
             NewWindowResponse::Deny
         })
         .on_page_load(move |_window, payload| {
-            if matches!(payload.event(), PageLoadEvent::Finished) {
+            // `Started` is WebKit's didCommitNavigation: the address is final (after a `303`, the face's `/`; a
+            // `401` commits with the token still in it), and nothing waits for the page's subresources, which
+            // `Finished` does.
+            if matches!(payload.event(), PageLoadEvent::Started) {
                 landed(&on_page_load, payload.url());
             }
         })
