@@ -2,5 +2,7 @@
 
 pub mod facts;
 pub mod fence;
+pub mod launchd;
 pub mod look;
+pub mod probe;
 pub mod signin;
