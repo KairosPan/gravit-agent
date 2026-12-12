@@ -1,7 +1,7 @@
-# CI: the market's, the account's and the face's suites with their typechecks, on a pull request to main, a push to
-# main, or by hand. Three jobs on hosted Ubuntu runners, each installing only the packages its suite imports; separate
-# runners keep the account's and the market's fixed test ports (4701-4705, 4800) apart. No secrets: the suites use
-# fakes and reach no live source. A red run is left red: no retries, no skips.
+# CI: the market's, the account's and the face's suites with their typechecks, and the desktop's core crate, on a pull
+# request to main, a push to main, or by hand. Four jobs on hosted Ubuntu runners, each installing only the packages
+# its suite imports; separate runners keep the account's and the market's fixed test ports (4701-4705, 4800) apart.
+# No secrets: the suites use fakes and reach no live source. A red run is left red: no retries, no skips.
 name: CI
 
 on:
@@ -90,3 +90,17 @@ jobs:
         working-directory: face
         env:
           FACE_SMOKE: "1"
+
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # the hosted image's rustup installs the toolchain desktop/rust-toolchain.toml pins; the app crate
+      # (desktop/src-tauri) is built on a Mac (npm run check in desktop/), not here
+      - run: cargo fmt --all --check
+        working-directory: desktop
+      - run: cargo clippy -p gravit-desktop-core --all-targets -- -D warnings
+        working-directory: desktop
+      - run: cargo test -p gravit-desktop-core
+        working-directory: desktop
