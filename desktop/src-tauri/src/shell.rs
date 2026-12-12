@@ -7,11 +7,12 @@ use gravit_desktop_core::entry::{
     decide, landing, Landing, Step, Trigger, Why, LOAD_TIMEOUT, PROBE_TIMEOUT,
 };
 use gravit_desktop_core::facts::{Facts, Mode, FACE_PROBE_PATH};
+use gravit_desktop_core::fence::download_place;
 use gravit_desktop_core::probe::answers;
 use gravit_desktop_core::signin::{fingerprint, last_link, redact, with_fragment};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use tauri::{AppHandle, Manager, Url};
@@ -161,12 +162,19 @@ impl Shell {
         }
     }
 
-    /// A download from `url` is being written at `place`.
-    pub fn download_started(&self, url: &Url, place: PathBuf) {
-        lock(&self.downloads)
+    /// The place a download from `url` is written: in `dir` under `name`, never over a file there and never on a
+    /// place handed out and still pending, two downloads of one name asked for close together included. It is
+    /// pending until the download ends.
+    pub fn place_download(&self, url: &Url, dir: &Path, name: &str) -> PathBuf {
+        let mut downloads = lock(&self.downloads);
+        let place = download_place(dir, name, &|p: &Path| {
+            p.symlink_metadata().is_ok() || downloads.values().flatten().any(|q| q == p)
+        });
+        downloads
             .entry(url.to_string())
             .or_default()
-            .push_back(place);
+            .push_back(place.clone());
+        place
     }
 
     /// The place of the earliest download from `url` still under way, which has ended.
@@ -280,21 +288,23 @@ fn show_status_here(app: &AppHandle, why: Why, show: Show) {
     }
 }
 
-/// Shows `main`, traced when it was hidden; brought to the front, the app activated, only when `front`.
-pub fn show_main(app: &AppHandle, front: bool) {
+/// Shows `main`, traced when it was hidden; brought to the front, the app activated, only when `front`. Whether
+/// `main` is showing now: false when there is no `main` or it could not be shown.
+pub fn show_main(app: &AppHandle, front: bool) -> bool {
     let Some(main) = app.get_webview_window(MAIN) else {
-        return;
+        return false;
     };
     if !main.is_visible().unwrap_or(false) {
         if let Err(e) = main.show() {
             eprintln!("gravit: the face's window could not be shown: {e}");
-            return;
+            return false;
         }
         app.state::<Shell>().trace(&format!("window {MAIN} shown"));
     }
     if front {
         let _ = main.set_focus();
     }
+    true
 }
 
 fn destroy(app: &AppHandle, label: &str) {
@@ -389,10 +399,11 @@ fn timed_out(app: &AppHandle, id: u64) {
     });
 }
 
-/// A load in `main` committed at `url` (its address final, its subresources not waited for). While an entry's load is under way: on the face without a token, signed
-/// in — `main` shows and `status` goes; still carrying the token, refused — the link is remembered, `status`
-/// says so and `main` goes. Either window is brought to the front only when the poll did not start the entry. A
-/// load that ends anywhere else, or when no entry's is under way, changes nothing.
+/// A load in `main` committed at `url`: its address final, its subresources not waited for. While an entry's
+/// load is under way: on the face without a token, signed in — `main` shows and `status` goes once it does;
+/// still carrying the token, refused — the link is remembered, `status` says so and `main` goes. Either window
+/// is brought to the front only when the poll did not start the entry. A load that commits anywhere else, or
+/// when no entry's is under way, changes nothing.
 pub fn landed(app: &AppHandle, url: &Url) {
     let shell = app.state::<Shell>();
     let landing = landing(url, shell.facts().port);
@@ -407,8 +418,10 @@ pub fn landed(app: &AppHandle, url: &Url) {
             shell.trace(&format!("landed signed-in {}", redact(url)));
             shell.set_refused(None);
             after(app, move |app| {
-                show_main(app, trigger != Trigger::Poll);
-                destroy(app, STATUS);
+                // `status` goes only when `main` shows: the app is never left with no window.
+                if show_main(app, trigger != Trigger::Poll) {
+                    destroy(app, STATUS);
+                }
             });
         }
         Landing::Refused => {

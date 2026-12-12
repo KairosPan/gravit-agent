@@ -5,11 +5,11 @@ use crate::shell::{landed, Shell};
 use crate::system;
 use gravit_desktop_core::facts::Mode;
 use gravit_desktop_core::fence::{
-    download_place, is_face, navigation, new_window, Navigation, NewWindow, Window,
+    is_faces_download, navigation, new_window, Navigation, NewWindow, Window,
 };
 use gravit_desktop_core::look::{GROUND_DARK, GROUND_LIGHT};
 use gravit_desktop_core::signin::redact;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
 use tauri::{
@@ -143,13 +143,6 @@ fn asked_for_window(app: &AppHandle, url: Url) {
     }
 }
 
-/// A download the face's page started: the face's own address or a `blob:` of the face's origin.
-fn faces_download(url: &Url, port: u16) -> bool {
-    is_face(url, port)
-        || (url.scheme() == "blob"
-            && Url::parse(url.path()).is_ok_and(|inner| is_face(&inner, port)))
-}
-
 /// A download in `main`: only the face's are taken. On a request, its place is the suggestion's folder (the
 /// drill's own in drill mode) under the suggestion's name, never over what is there; when it finishes, it is
 /// revealed in the Finder.
@@ -158,7 +151,7 @@ fn download(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
     match event {
         DownloadEvent::Requested { url, destination } => {
             let facts = shell.facts();
-            if !faces_download(&url, facts.port) {
+            if !is_faces_download(&url, facts.port) {
                 return false;
             }
             let dir = match &facts.mode {
@@ -173,11 +166,9 @@ fn download(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let place: PathBuf =
-                download_place(&dir, &name, &|p: &Path| p.symlink_metadata().is_ok());
+            let place = shell.place_download(&url, &dir, &name);
             shell.trace(&format!("download {}", place.display()));
-            *destination = place.clone();
-            shell.download_started(&url, place);
+            *destination = place;
             true
         }
         DownloadEvent::Finished { url, success, .. } => {

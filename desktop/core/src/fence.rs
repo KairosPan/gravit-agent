@@ -39,7 +39,9 @@ pub enum NewWindow {
 /// The name a download takes when its suggested one has no usable last component.
 const FALLBACK_NAME: &str = "download";
 
-/// The face's page on `port`: scheme http, host 127.0.0.1, that port.
+/// The face's page on `port`: scheme http, host 127.0.0.1, that port. An origin test, not a link's validation: a
+/// userinfo part (`http://u:p@127.0.0.1:3090/`) does not change whose page it is, so it stays, where
+/// `signin::face_link` refuses such a link. They differ on purpose.
 pub fn is_face(url: &Url, port: u16) -> bool {
     url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
@@ -84,6 +86,14 @@ pub fn new_window(url: &Url, port: u16) -> NewWindow {
     } else {
         NewWindow::Refuse
     }
+}
+
+/// A download the face's page started: the face's own address, or a `blob:` whose origin is the face's. A
+/// `blob:` of another origin or port, `blob:null/…`, `data:`, an outside address and the bundled page's are not.
+pub fn is_faces_download(url: &Url, port: u16) -> bool {
+    is_face(url, port)
+        || (url.scheme() == "blob"
+            && Url::parse(url.path()).is_ok_and(|inner| is_face(&inner, port)))
 }
 
 /// Where a download goes: `dir` joined with the last component of `suggested` ("download" when that is empty,

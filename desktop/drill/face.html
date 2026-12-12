@@ -9,7 +9,7 @@
   if (sessionStorage.getItem('ran')) { await report('second-load', 'skipped'); return; }
   sessionStorage.setItem('ran', '1');
 
-  // The app's commands and a plugin's, from the face's origin: each must be refused.
+  // The app's commands and a plugin's, from the face's origin: each must be refused by the access control.
   for (const cmd of ['status', 'start', 'reveal_log', 'try_again', 'plugin:window|hide']) {
     let outcome;
     try {
@@ -20,7 +20,10 @@
       outcome = 'ALLOWED ' + JSON.stringify(answer);
     } catch (e) {
       const words = String((e && e.message) || e);
-      outcome = words === 'timeout' ? 'no answer in 2.5 s' : 'refused';
+      // Refused only in the access control's own words; any other rejection is its own kind.
+      if (words === 'timeout') outcome = 'no answer in 2.5 s';
+      else if (words.includes('not allowed')) outcome = 'refused';
+      else outcome = 'other rejection: ' + words.split('\n')[0].slice(0, 80);
     }
     await report('invoke ' + cmd, outcome);
   }

@@ -127,3 +127,47 @@ fn a_download_never_lands_on_a_file_or_outside_its_folder() {
         PathBuf::from("/d/README (2)")
     );
 }
+
+#[test]
+fn only_the_faces_own_downloads_are_taken() {
+    for taken in [
+        "http://127.0.0.1:3090/data/account/statement.csv",
+        "blob:http://127.0.0.1:3090/7f6e5d4c-0000-4000-8000-000000000001",
+    ] {
+        assert!(is_faces_download(&u(taken), 3090), "{taken}");
+    }
+    for refused in [
+        "blob:http://127.0.0.1:3091/7f6e5d4c-0000-4000-8000-000000000001",
+        "blob:http://localhost:3090/7f6e5d4c-0000-4000-8000-000000000001",
+        "blob:https://example.com/7f6e5d4c-0000-4000-8000-000000000001",
+        "blob:null/7f6e5d4c-0000-4000-8000-000000000001",
+        "data:text/csv,a,b",
+        "https://example.com/statement.csv",
+        "tauri://localhost/index.html",
+    ] {
+        assert!(!is_faces_download(&u(refused), 3090), "{refused}");
+    }
+}
+
+#[test]
+fn a_place_handed_out_and_still_pending_is_taken() {
+    let d = Path::new("/d");
+    let pending = [PathBuf::from("/d/statement.csv")];
+    let on_disk_or_pending = |p: &Path| pending.iter().any(|q| q == p);
+    assert_eq!(
+        download_place(d, "statement.csv", &on_disk_or_pending),
+        PathBuf::from("/d/statement (2).csv")
+    );
+}
+
+#[test]
+fn the_fence_tests_an_origin_and_the_sign_in_a_link() {
+    // `is_face` asks only whose page it is, so a userinfo part stays; `face_link` validates a link and refuses
+    // it. They differ on purpose.
+    let with_userinfo = "http://u:p@127.0.0.1:3090/";
+    assert!(is_face(&u(with_userinfo), 3090));
+    assert!(
+        gravit_desktop_core::signin::face_link("http://u:p@127.0.0.1:3090/?token=t", 3090)
+            .is_none()
+    );
+}

@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 use url::{form_urlencoded, Host, Position, Url};
 
 /// How much of the log is read at a time, from the end towards the start.
-const CHUNK: u64 = 64 * 1024;
+pub const CHUNK: u64 = 64 * 1024;
 
 const TOKEN: &str = "token";
 const TOKEN_MARK: &str = "?token=";

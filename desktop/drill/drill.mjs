@@ -110,11 +110,13 @@ async function checks(standinBox) {
   const done = await waitRecord(standin.records, is('REPORT done=all'), recordMark, 12_000);
   const before = done < 0 ? [] : standin.records.slice(recordMark, done);
   const refused = before.filter((r) => /^REPORT invoke \S+=refused$/.test(r)).length;
+  const others = before.filter((r) => r.startsWith('REPORT invoke ') && !/=refused$/.test(r));
   const allowed = before.some((r) => r.includes('ALLOWED'));
   const blank = before.includes('REPORT open about:blank=null');
   const https = before.includes('REPORT open https=null');
-  report(5, done >= 0 && refused === 5 && !allowed && blank && https,
-    `the page: done ${done >= 0}, invokes refused ${refused}/5, none allowed ${!allowed}, open about:blank=null ${blank}, open https=null ${https}`);
+  report(5, done >= 0 && refused === 5 && others.length === 0 && !allowed && blank && https,
+    `the page: done ${done >= 0}, invokes refused ${refused}/5, none allowed ${!allowed}, open about:blank=null ${blank}, open https=null ${https}` +
+      (others.length ? `; not refused by the access control: ${others.map((r) => r.slice('REPORT invoke '.length)).join(' | ')}` : ''));
   if (done < 0) return 5;
 
   // 6. Every way out went where the fence says, and nothing was opened but traced.
@@ -166,6 +168,27 @@ async function main() {
   });
   let exited = false;
   const gone = new Promise((resolve) => app.once('exit', () => { exited = true; resolve(); }));
+  const box = { standin: null };
+
+  // Interrupted (^C, or a SIGTERM): the app this drill started is ended and the stand-in closed before exiting.
+  let stopping = false;
+  const stop = async (signal) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`drill: ${signal}: ending the drill app and the stand-in`);
+    if (!exited) {
+      try { process.kill(app.pid, 'SIGTERM'); } catch {}
+      await Promise.race([gone, sleep(5_000)]);
+      if (!exited) {
+        try { process.kill(app.pid, 'SIGKILL'); } catch {}
+        await Promise.race([gone, sleep(2_000)]);
+      }
+    }
+    if (box.standin) await box.standin.close().catch(() => {});
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  process.once('SIGINT', () => stop('SIGINT'));
+  process.once('SIGTERM', () => stop('SIGTERM'));
   let partial = '';
   app.stderr.setEncoding('utf8');
   app.stderr.on('data', (chunk) => {
@@ -178,7 +201,6 @@ async function main() {
   app.stdout.setEncoding('utf8');
   app.stdout.on('data', (chunk) => { stdout += chunk; });
 
-  const box = { standin: null };
   let stoppedAt = 0;
   try {
     stoppedAt = await checks(box);

@@ -112,3 +112,27 @@ fn the_fragment_rides_and_the_token_never_shows() {
     );
     assert_eq!(fingerprint(&link), fingerprint(&link.clone()));
 }
+
+#[test]
+fn a_link_across_the_chunk_boundary_is_read_whole() {
+    let line = b"gravit-face: http://127.0.0.1:3090/?token=across (profile: face)\n";
+    let mut log = Vec::new();
+    log.extend_from_slice(b"gravit-face: http://127.0.0.1:3090/?token=older (profile: face)\n");
+    log.extend_from_slice(line);
+    // After the link, enough lines that the first chunk read from the end begins halfway through it.
+    let after = CHUNK as usize - line.len() / 2;
+    let mut filler = Vec::new();
+    while filler.len() < after {
+        filler.extend_from_slice(b"desk: a line with no link\n");
+    }
+    filler.truncate(after - 1);
+    filler.push(b'\n');
+    log.extend_from_slice(&filler);
+    let boundary = log.len() - CHUNK as usize;
+    let start = log.len() - filler.len() - line.len();
+    assert!(start < boundary && boundary < start + line.len());
+    let link = last_link(&mut Cursor::new(&log[..]), 3090)
+        .unwrap()
+        .unwrap();
+    assert_eq!(link.as_str(), "http://127.0.0.1:3090/?token=across");
+}
