@@ -4,8 +4,8 @@
 use crate::shell::Shell;
 use gravit_desktop_core::entry::PROBE_TIMEOUT;
 use gravit_desktop_core::facts::{
-    drill_facts, plist_path, service_facts, Facts, Mode, ACCOUNT_PORT, ACCOUNT_PROBE_PATH,
-    FACE_PROBE_PATH, MARKET_PORT, MARKET_PROBE_PATH,
+    drill_facts, launch_facts, plist_path, service_facts, Facts, Mode, ACCOUNT_PORT,
+    ACCOUNT_PROBE_PATH, FACE_PROBE_PATH, MARKET_PORT, MARKET_PROBE_PATH,
 };
 use gravit_desktop_core::probe::answers;
 use gravit_desktop_core::signin::redact;
@@ -32,10 +32,11 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// The drill's facts when its variables are set; else the installed service's, from its plist. The plist is
-/// never read in drill mode.
-pub fn facts_now() -> Result<Facts, String> {
-    if let Some(facts) = drill_facts(&env)? {
+/// The facts for the build with this identifier (`core`'s `launch_facts`): the drill's from its variables, or
+/// the installed service's from its plist; `Err` when this build must not start. The plist is never read in
+/// drill mode.
+pub fn facts_now(identifier: &str) -> Result<Facts, String> {
+    if let Some(facts) = launch_facts(identifier, &env)? {
         return Ok(facts);
     }
     let home = home_dir();

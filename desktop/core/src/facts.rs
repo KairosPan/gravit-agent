@@ -77,6 +77,34 @@ pub fn service_facts(plist_text: Option<&str>, home_dir: &Path) -> Facts {
     }
 }
 
+/// The identifier's ending that marks the drill build (`com.gravit.desktop.drill`).
+pub const DRILL_SUFFIX: &str = ".drill";
+
+/// The facts a build with this identifier starts on, decided before anything is read: `Ok(Some(facts))`, drill
+/// mode; `Ok(None)`, the installed service, whose plist is read next; `Err(words)`, the build must not start.
+/// The drill build runs only in drill mode: without all three drill variables it is refused, so it never reads
+/// the plist. Any other build never runs in drill mode: with GRAVIT_DESKTOP_DRILL_PORT set it is refused. The
+/// words name variables, never a path.
+pub fn launch_facts(
+    identifier: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Facts>, String> {
+    if identifier.ends_with(DRILL_SUFFIX) {
+        match drill_facts(env)? {
+            Some(facts) => Ok(Some(facts)),
+            None => Err(format!(
+                "the drill build runs only with {DRILL_PORT}, {DRILL_LOG} and {DRILL_DOWNLOADS} set"
+            )),
+        }
+    } else if env(DRILL_PORT).is_some() {
+        Err(format!(
+            "this build never runs in drill mode: unset {DRILL_PORT}"
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Drill mode: `Ok(None)` when GRAVIT_DESKTOP_DRILL_PORT is unset; `Err(words)` when it is set and it, or
 /// GRAVIT_DESKTOP_DRILL_LOG, or GRAVIT_DESKTOP_DRILL_DOWNLOADS is missing, empty, not a port, or not absolute.
 pub fn drill_facts(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Facts>, String> {

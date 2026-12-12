@@ -46,6 +46,8 @@ pub struct Shell {
     /// Held while Start runs, so two presses never run at once.
     starting: Mutex<()>,
     drill: bool,
+    /// The built configuration's identifier: the facts are read again for it.
+    identifier: String,
 }
 
 /// A lock, even one a panicking thread left poisoned: the values it guards are plain and always whole.
@@ -56,7 +58,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shell {
-    pub fn new(facts: Facts, uid: u32, home: PathBuf) -> Self {
+    pub fn new(facts: Facts, uid: u32, home: PathBuf, identifier: String) -> Self {
         let drill = matches!(facts.mode, Mode::Drill { .. });
         Shell {
             facts: Mutex::new(facts),
@@ -69,6 +71,7 @@ impl Shell {
             downloads: Mutex::new(HashMap::new()),
             starting: Mutex::new(()),
             drill,
+            identifier,
         }
     }
 
@@ -84,7 +87,7 @@ impl Shell {
 
     /// The facts read now, kept as the shell's; the last ones when they cannot be read.
     pub fn facts_now(&self) -> Facts {
-        match system::facts_now() {
+        match system::facts_now(&self.identifier) {
             Ok(facts) => {
                 *lock(&self.facts) = facts.clone();
                 facts

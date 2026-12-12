@@ -40,14 +40,18 @@ fn enter_soon(app: &AppHandle, trigger: Trigger) {
 }
 
 fn main() {
-    let facts = match system::facts_now() {
+    let context = tauri::generate_context!();
+    // The built configuration's own identifier: the drill build's ends in `.drill`, and `core` decides from it
+    // whether this build may start, and in which mode.
+    let identifier = context.config().identifier.clone();
+    let facts = match system::facts_now(&identifier) {
         Ok(facts) => facts,
         Err(words) => {
             eprintln!("gravit: {words}");
             std::process::exit(2);
         }
     };
-    let shell = Shell::new(facts, system::uid(), system::home_dir());
+    let shell = Shell::new(facts, system::uid(), system::home_dir(), identifier);
 
     let app = tauri::Builder::default()
         .manage(shell)
@@ -81,7 +85,7 @@ fn main() {
             enter(app.handle(), Trigger::Launch);
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("the app builds");
 
     app.run(|handle, event| match event {

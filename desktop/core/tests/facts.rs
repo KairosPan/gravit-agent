@@ -135,3 +135,57 @@ fn drill_mode_needs_all_three() {
     ]))
     .is_err());
 }
+
+const DRILL_ID: &str = "com.gravit.desktop.drill";
+const PRODUCT_ID: &str = "com.gravit.desktop";
+
+fn vars(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+    move |k: &str| {
+        pairs
+            .iter()
+            .find(|(n, _)| *n == k)
+            .map(|(_, v)| v.to_string())
+    }
+}
+
+const ALL_THREE: &[(&str, &str)] = &[
+    ("GRAVIT_DESKTOP_DRILL_PORT", "39418"),
+    ("GRAVIT_DESKTOP_DRILL_LOG", "/d/face.log"),
+    ("GRAVIT_DESKTOP_DRILL_DOWNLOADS", "/d/downloads"),
+];
+
+#[test]
+fn the_drill_build_runs_only_in_drill_mode_and_the_product_never() {
+    // the drill build with its three variables: drill mode
+    let f = launch_facts(DRILL_ID, &vars(ALL_THREE)).unwrap().unwrap();
+    assert_eq!(f.port, 39418);
+    assert!(matches!(f.mode, Mode::Drill { .. }));
+    // the drill build without them: refused, never the plist
+    let words = launch_facts(DRILL_ID, &vars(&[])).unwrap_err();
+    assert!(!words.contains('/'), "{words}");
+    // the product without them: the installed service
+    assert_eq!(launch_facts(PRODUCT_ID, &vars(&[])), Ok(None));
+    // the product with them: refused, never drill mode
+    let words = launch_facts(PRODUCT_ID, &vars(ALL_THREE)).unwrap_err();
+    assert!(!words.contains('/'), "{words}");
+    assert!(launch_facts(PRODUCT_ID, &vars(&[("GRAVIT_DESKTOP_DRILL_PORT", "39418")])).is_err());
+    // the drill build with a mistyped variable: refused
+    assert!(launch_facts(
+        DRILL_ID,
+        &vars(&[
+            ("GRAVIT_DESKTOP_DRIL_PORT", "39418"),
+            ("GRAVIT_DESKTOP_DRILL_LOG", "/d/face.log"),
+            ("GRAVIT_DESKTOP_DRILL_DOWNLOADS", "/d/downloads"),
+        ])
+    )
+    .is_err());
+    // the drill build with one of the three missing: refused
+    assert!(launch_facts(
+        DRILL_ID,
+        &vars(&[
+            ("GRAVIT_DESKTOP_DRILL_PORT", "39418"),
+            ("GRAVIT_DESKTOP_DRILL_LOG", "/d/face.log"),
+        ])
+    )
+    .is_err());
+}
