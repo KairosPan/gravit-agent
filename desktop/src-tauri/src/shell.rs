@@ -200,8 +200,8 @@ pub enum Show {
     /// The poll's own answer: the reason kept and traced when it changes. A window the person hid stays hidden;
     /// one that does not exist is made and shown, not brought to the front.
     Quiet,
-    /// The outcome of an entry the poll started: made and shown when it is not showing, never brought to the
-    /// front; its reason traced even when it already said so.
+    /// The outcome of an entry the poll started: made and shown when it is not showing, never activates the
+    /// app; its reason traced even when it already said so.
     Say,
     /// The launch, a person's asking, or the outcome of an entry they started: shown and brought to the front,
     /// the app activated; its reason traced even when it already said so.
@@ -231,8 +231,9 @@ fn on_main(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
     }
 }
 
-/// Sends `f` to the main thread to run after what it is doing now, even when this is it: for the hooks of a
-/// window, which must not destroy their own window under themselves.
+/// Hands `f` to `run_on_main_thread`. On the main thread Tauri runs it there and then, inline, not after what the
+/// thread is doing; that is safe for a window's hooks because `destroy()` itself is always queued, so no hook's
+/// window is destroyed under it.
 fn after(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
     let handle = app.clone();
     if let Err(e) = app.run_on_main_thread(move || f(&handle)) {

@@ -28,10 +28,12 @@ html, body {
   cursor: default;
 }
 
-/* The window's title strip is transparent: the traffic lights sit over the top 42 px. */
+/* The page starts below the window's title strip, which holds the traffic lights. A page taller than its
+   window scrolls rather than being cut. */
 main {
   height: 100%;
-  padding: 42px 40px 24px;
+  overflow: auto;
+  padding: 24px 40px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -41,7 +43,6 @@ header {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding-top: 6px;
 }
 
 .mark { flex: none; }

@@ -38,6 +38,7 @@ fn row(name: &'static str, port: u16, answers: bool) -> Row {
 }
 
 /// `face`, `account`, `market`: whether each answered its probe. `job`: the face's job as launchd knows it.
+/// `why`: the reason last shown; a face that does not answer now is said not answering, whatever it was.
 ///
 /// Start is offered only for the installed service, its plist there, the face not answering, and a job launchd
 /// can start: `NotLoaded` or `Loaded`.
@@ -55,7 +56,7 @@ pub fn report(
         account: row("Account", ACCOUNT_PORT, account),
         market: row("Market", MARKET_PORT, market),
         job,
-        why,
+        why: if face { why } else { Why::NotAnswering },
         can_start: service
             && facts.installed
             && !face

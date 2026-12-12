@@ -112,8 +112,12 @@ fn main() {
         }
         RunEvent::Reopen { .. } => {
             let shell = handle.state::<Shell>();
-            // `main` while it is loading an entry's link is not the face yet: `status` speaks for it.
-            if handle.get_webview_window(MAIN).is_some() && !shell.is_loading() {
+            // While an entry's load is under way, nothing: its own outcome shows a window within seconds, and
+            // `status` now would say a reason that may be stale.
+            if shell.is_loading() {
+                return;
+            }
+            if handle.get_webview_window(MAIN).is_some() {
                 show_main(handle, true);
             } else {
                 show_status(handle, shell.why(), Show::Front);

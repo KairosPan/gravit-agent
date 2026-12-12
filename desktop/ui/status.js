@@ -60,6 +60,11 @@
     $('note').textContent = note === null ? '' : words[note];
 
     start.hidden = !report.canStart && !starting;
+    // A Start error says nothing once Start is no longer offered or the face answers.
+    if (!report.canStart || report.face.answers) {
+      error.hidden = true;
+      error.textContent = '';
+    }
     log.hidden = !slow;
     again.hidden = report.why !== 'refused';
   }

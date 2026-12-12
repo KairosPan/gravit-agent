@@ -5,15 +5,21 @@ use gravit_desktop_core::report::*;
 use std::path::Path;
 
 const PLIST: &str = include_str!("fixtures/face.plist");
+const PLIST_PORT: &str = include_str!("fixtures/face-port.plist");
 const JOBS: [Job; 4] = [Job::NotInstalled, Job::NotLoaded, Job::Loaded, Job::Running];
 
 fn service() -> Facts {
     service_facts(Some(PLIST.as_bytes()), Path::new("/h"))
 }
 
+/// The service on a port of its own (3555).
+fn moved() -> Facts {
+    service_facts(Some(PLIST_PORT.as_bytes()), Path::new("/h"))
+}
+
 fn drill() -> Facts {
     let env = |name: &str| match name {
-        "GRAVIT_DESKTOP_DRILL_PORT" => Some("3090".to_string()),
+        "GRAVIT_DESKTOP_DRILL_PORT" => Some("39418".to_string()),
         "GRAVIT_DESKTOP_DRILL_LOG" => Some("/h/.dsh/drill/face.log".to_string()),
         "GRAVIT_DESKTOP_DRILL_DOWNLOADS" => Some("/h/.dsh/drill/downloads".to_string()),
         _ => None,
@@ -23,10 +29,14 @@ fn drill() -> Facts {
 
 #[test]
 fn three_rows_named_with_their_addresses() {
-    for facts in [service(), drill()] {
+    for (facts, face) in [
+        (service(), "127.0.0.1:3090"),
+        (moved(), "127.0.0.1:3555"),
+        (drill(), "127.0.0.1:39418"),
+    ] {
         let r = report(&facts, true, false, true, Job::Running, Why::NoLink);
         assert_eq!(r.face.name, "face");
-        assert_eq!(r.face.address, "127.0.0.1:3090");
+        assert_eq!(r.face.address, face);
         assert!(r.face.answers);
         assert_eq!(r.account.name, "Account");
         assert_eq!(r.account.address, "127.0.0.1:4820");
@@ -59,6 +69,26 @@ fn three_rows_named_with_their_addresses() {
         )
         .drill
     );
+}
+
+#[test]
+fn a_face_that_does_not_answer_is_said_not_answering_whatever_was_said_before() {
+    for facts in [service(), moved(), drill()] {
+        for why in [Why::NotAnswering, Why::NoLink, Why::Refused] {
+            for job in JOBS {
+                assert_eq!(
+                    report(&facts, false, true, true, job, why).why,
+                    Why::NotAnswering,
+                    "{why:?} {job:?}"
+                );
+                assert_eq!(
+                    report(&facts, true, true, true, job, why).why,
+                    why,
+                    "{why:?} {job:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -109,7 +139,7 @@ fn the_error_log_by_name_alone() {
 #[test]
 fn the_json_carries_no_token_and_no_path() {
     let mut reports = Vec::new();
-    for facts in [service(), drill()] {
+    for facts in [service(), moved(), drill()] {
         for job in JOBS {
             for why in [Why::NotAnswering, Why::NoLink, Why::Refused] {
                 for face in [false, true] {
@@ -135,4 +165,13 @@ fn the_json_carries_no_token_and_no_path() {
     assert_eq!(value["canStart"], serde_json::json!(true));
     assert_eq!(value["errLogName"], serde_json::json!("face.err.log"));
     assert_eq!(value["why"], serde_json::json!("not-answering"));
+    for (why, word) in [(Why::NoLink, "no-link"), (Why::Refused, "refused")] {
+        let value =
+            serde_json::to_value(report(&moved(), true, false, false, Job::Running, why)).unwrap();
+        assert_eq!(value["why"], serde_json::json!(word));
+        assert_eq!(
+            value["face"]["address"],
+            serde_json::json!("127.0.0.1:3555")
+        );
+    }
 }
