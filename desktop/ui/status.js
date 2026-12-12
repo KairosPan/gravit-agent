@@ -55,7 +55,7 @@
     let note = null;
     if (report.why === 'refused') note = 'why.refused';
     else if (report.why === 'no-link') note = 'why.noLink';
-    else if (!report.face.answers) note = slow ? 'job.slow' : JOBS[report.job];
+    else if (!report.face.answers && !report.drill) note = slow ? 'job.slow' : JOBS[report.job];
     $('note').hidden = note === null;
     $('note').textContent = note === null ? '' : words[note];
 

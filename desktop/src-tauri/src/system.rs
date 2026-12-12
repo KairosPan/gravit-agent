@@ -4,7 +4,7 @@
 use crate::shell::Shell;
 use gravit_desktop_core::entry::PROBE_TIMEOUT;
 use gravit_desktop_core::facts::{
-    drill_facts, plist_path, service_facts, Facts, ACCOUNT_PORT, ACCOUNT_PROBE_PATH,
+    drill_facts, plist_path, service_facts, Facts, Mode, ACCOUNT_PORT, ACCOUNT_PROBE_PATH,
     FACE_PROBE_PATH, MARKET_PORT, MARKET_PROBE_PATH,
 };
 use gravit_desktop_core::probe::answers;
@@ -89,8 +89,17 @@ fn run_open(args: &[&str]) {
     }
 }
 
-/// Whether the face, the Account and the Market answer, probed at once on three threads.
+/// Whether the face, the Account and the Market answer, probed at once on three threads. In drill mode only the
+/// drill's port is probed: the Account and the Market are the operator's, never asked, and reported as not
+/// answering.
 pub fn probe_all(facts: &Facts) -> (bool, bool, bool) {
+    if matches!(facts.mode, Mode::Drill { .. }) {
+        return (
+            answers(facts.port, FACE_PROBE_PATH, PROBE_TIMEOUT),
+            false,
+            false,
+        );
+    }
     thread::scope(|scope| {
         let face = scope.spawn(|| answers(facts.port, FACE_PROBE_PATH, PROBE_TIMEOUT));
         let account = scope.spawn(|| answers(ACCOUNT_PORT, ACCOUNT_PROBE_PATH, PROBE_TIMEOUT));
