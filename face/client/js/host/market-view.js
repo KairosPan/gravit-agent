@@ -26,8 +26,11 @@ export const CANDLE_RANGES = ['1D', '5D', '1M', '3M', '6M', 'YTD', '1Y', '5Y', '
 
 // ── Markets by underlying (spec 2026-11-19 G1–G8, §5.3): the tabs, Region, Form and Source, and the main sources ──
 
-/** The Markets screen's tabs, fixed (G1): the Watchlist, then one tab an underlying; a non-Watchlist tab's id is its asset. */
-export const MARKET_TABS = ['watchlist', 'crypto', 'stocks', 'indices', 'commodities', 'compute', 'fx', 'preipo', 'macro'];
+/** The Markets screen's tabs, fixed (G1): the Watchlist, then one tab an underlying, a non-Watchlist tab's id its asset; then Flows (spec
+ *  2026-12-05-market-flows §5.6), where money moved in one region, which is no explore read's (host/flows-view.js). */
+export const MARKET_TABS = ['watchlist', 'crypto', 'stocks', 'indices', 'commodities', 'compute', 'fx', 'preipo', 'macro', 'flows'];
+/** Flows' tab: its own read and view, no explore read and none of the other tabs' filters. */
+export const FLOWS_TAB = 'flows';
 /** The regions (G2): those read now, then those piece 2 brings (greyed). Only Stocks and Indices take a region. */
 export const REGIONS = {
   stocks: ['us', 'cn', 'hk', 'jp', 'kr', 'tw', 'in'],
@@ -183,14 +186,14 @@ export const formsOfSource = markets => {
 export const isSourceOf = (markets, v) => v === 'main' || v === 'all' || familiesOf(markets).some(f => f.id === v);
 
 const sortOf = m => (ACCOUNT_SORT_IDS.includes(m?.sort) ? m.sort : 'volume');
-/** The explore read the tab on screen takes, or null on Stocks › China A (its ranking, rankQueryOf): the Watchlist the
- *  unscoped read; a tab its asset, the sort, its region (Stocks, Indices), its form and the source ids the Source selects
+/** The explore read the tab on screen takes, or null on a region's own view (its ranking, rankQueryOf) and on Flows (its own read): the
+ *  Watchlist the unscoped read; a tab its asset, the sort, its region (Stocks, Indices), its form and the source ids the Source selects
  *  (All sources the tab's whole list, never none; region cn none, as the market asks). */
 export function exploreQueryOf(markets) {
   const m = isRecord(markets) ? markets : {};
   const tab = tabOf(m);
   if (tab === 'watchlist') return `limit=${MARKET_ROWS}`;
-  if (onLocal(m)) return null;
+  if (tab === FLOWS_TAB || onLocal(m)) return null;
   // the options read: the market's own, by underlying; no source (its venues are fixed), the region only on Stocks; sorted by volume or
   // movers alone (the market refuses Closing soonest, kept from an Event view: then by volume)
   if (onOptions(m)) return `asset=${tab}&form=option&sort=${sortOf(m) === 'movers' ? 'movers' : 'volume'}&limit=${MARKET_ROWS}${tab === 'stocks' ? '&region=us' : ''}`;
@@ -249,13 +252,13 @@ function sourceWordOfState(m) {
   return familiesOf(m).find(f => f.id === source)?.label ?? mainWord(m);
 }
 
-/** The filters the tab draws (G2–G4), or null on the Watchlist (none there, G6): Region on Stocks and Indices (piece 2's
- *  greyed), Form (one a selection does not carry greyed "none here", Options greyed piece 3), Source (Main · names, All
- *  sources, then the families, the main first), and a chip for a Form set and for a Source other than Main. */
+/** The filters the tab draws (G2–G4), or null on the Watchlist (none there, G6) and on Flows (its own controls, flows-view.js): Region on
+ *  Stocks and Indices (piece 2's greyed), Form (one a selection does not carry greyed "none here", Options greyed piece 3), Source (Main ·
+ *  names, All sources, then the families, the main first), and a chip for a Form set and for a Source other than Main. */
 export function filtersOf(markets) {
   const m = isRecord(markets) ? markets : {};
   const tab = tabOf(m);
-  if (tab === 'watchlist') return null;
+  if (tab === 'watchlist' || tab === FLOWS_TAB) return null;
   const inView = formsInView(m);
   const form = formOf(m);
   const chipForm = nonUs(m) ? (m.form === 'perp' ? 'perp' : '') : form;
@@ -1130,6 +1133,7 @@ export function sortsOf(rows, kept) {
 const marketTabWords = () => ({
   watchlist: t('markets.tab.watchlist'), crypto: t('markets.tab.crypto'), stocks: t('markets.tab.stocks'), indices: t('markets.tab.indices'),
   commodities: t('markets.tab.commodities'), compute: t('markets.tab.compute'), fx: t('markets.tab.fx'), preipo: t('markets.tab.preipo'), macro: t('markets.tab.macro'),
+  flows: t('markets.tab.flows'),
 });
 const tabWord = id => marketTabWords()[id] ?? id;
 /** Markets' tabs as `{ id, label }` (G1): fixed, no counts. */

@@ -67,9 +67,10 @@ export { DESK_PRESET };
 /** What a desk session may see, in this order (the plan's Global Constraints): file read and edit,
  * search, skills, web search, its own todos, the live market reads of the alpaca-kit MCP server
  * under whatever name the operator mounts it (`mcp__*__<raw>`, expanded by plugins/bot.js), `read_through`, and
- * two reads of the face's own `mcp-market` row (src/market-row.ts): `market_explore`, the market's list of what
- * trades, and `market_candles`, its price bars - named in full, the row's server name being the face's. A name
- * the tree lacks (no market row mounted) is one warning at the mask's mount, never a refusal. Writes stay:
+ * three reads of the face's own `mcp-market` row (src/market-row.ts): `market_explore`, the market's list of what
+ * trades, `market_candles`, its price bars, and `market_flows`, one region's flows table, so a routine can read it
+ * after a close - named in full, the row's server name being the face's. A name the tree lacks (no market row
+ * mounted) is one warning at the mask's mount, never a refusal. Writes stay:
  * the session's sandbox keeps them to `desk/journal/` and the temp areas, an escalation asking the
  * operator; the face's desk guard (src/desk-tools.ts `installDeskGuard`) denies a desk turn's write of an
  * instruction file and its read outside the repository or of a key file; and the face's instruction-chain
@@ -82,7 +83,7 @@ export { DESK_PRESET };
 export const DESK_ALLOW: readonly string[] = Object.freeze([
   "read", "write", "edit", "read_image", "glob", "grep", "str_replace_editor", "skill", "web_search", "todo_write",
   "mcp__*__earnings", "mcp__*__daily_bars", "mcp__*__calendar", "mcp__*__corp_actions", "read_through",
-  "mcp__market__market_explore", "mcp__market__market_candles",
+  "mcp__market__market_explore", "mcp__market__market_candles", "mcp__market__market_flows",
 ]);
 
 /** `plugins/bot.js` as the mask row's `name`, defined in src/roles.ts beside {@link GRAVIT_PLUGIN_URL}

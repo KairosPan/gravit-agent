@@ -75,7 +75,7 @@ describe("levels", () => {
   it("kr: Eastmoney hanging still answers KOSPI from Naver within 9 s and leaves KOSPI 200 out with a note", async () => {
     vi.useFakeTimers();
     const n = net(ROUTES);
-    const hung = { list: () => new Promise<never>(() => {}), kline: () => new Promise<never>(() => {}) };
+    const hung = { list: () => new Promise<never>(() => {}), kline: () => new Promise<never>(() => {}), flows: () => new Promise<never>(() => {}), centre: () => new Promise<never>(() => {}) };
     const pending = worldIndices({ http: n.http, eastmoney: hung }).levels("kr");
     await vi.advanceTimersByTimeAsync(9_000);
     const r = answered(await pending);

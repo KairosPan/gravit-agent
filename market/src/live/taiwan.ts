@@ -87,7 +87,13 @@ function monthOf(nowMs: number, back: number): string {
 /** whole calendar months back for the ranges the source reads */
 const MONTHS: Partial<Record<CandleRange, number>> = { "1M": 1, "3M": 3, "6M": 6, "1Y": 12 };
 
-export function taiwanSource(deps: { http?: CnHttp; clock?: () => number } = {}): LocalSource {
+/** the Taiwan source, and the day table it keeps, for the flows read (flows-tw.ts) to take its closes from: one read of the table for both */
+export type TaiwanSource = LocalSource & {
+  /** the kept day table, read if none is kept or it has run out; the kept one, whatever its age, when TWSE does not answer; null before any */
+  day(): Promise<DayTable | null>;
+};
+
+export function taiwanSource(deps: { http?: CnHttp; clock?: () => number } = {}): TaiwanSource {
   const now = deps.clock ?? Date.now;
   const http = politeHosts(deps.http ?? realCnHttp, TWSE_HOSTS, deps.clock ? { clock: deps.clock } : {});
   let status: LocalStatus = { state: "unavailable", said: "TWSE · not read yet" };
@@ -302,5 +308,5 @@ export function taiwanSource(deps: { http?: CnHttp; clock?: () => number } = {})
     return [...byCode, ...byName].slice(0, SEARCH_RESULTS).map((r) => rowOf(closeRow(r)));
   }
 
-  return { venue: "tw", name: TW_NAME, rank, search, quotes, history, status: () => status };
+  return { venue: "tw", name: TW_NAME, rank, search, quotes, history, status: () => status, day: dayOrOld };
 }

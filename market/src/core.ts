@@ -1,6 +1,6 @@
 /** THE MARKET'S CORE: what the market's routes answer from — the keyless public sources (each read through the market's own read cache,
  * read-cache.ts keptSource), the stream hub (the venues' streams joined with the US shares' background reader), China, a coin's price,
- * Hong Kong, Korea and Taiwan's shares and the world's cash indices, the option chains (crypto: Deribit and OKX; US: Nasdaq), Ornn's compute indices, Nasdaq's headlines, 问财 over the iFinD client, and the AKShare sidecar. `createMarketCore` takes each as it is handed (a test's fakes; absent: none);
+ * Hong Kong, Korea and Taiwan's shares and the world's cash indices, the option chains (crypto: Deribit and OKX; US: Nasdaq), Ornn's compute indices, Nasdaq's headlines, the flows read's one source (live/flows-source.ts), 问财 over the iFinD client, and the AKShare sidecar. `createMarketCore` takes each as it is handed (a test's fakes; absent: none);
  * `realMarketCore` is the main's, built over the real network. It holds no wallet, no home and no key, and writes nothing to disk. */
 import { createAkshare, akshareCommand, type Akshare } from "./live/akshare.ts";
 import { chinaSource, type ChinaSource } from "./live/china.ts";
@@ -8,6 +8,13 @@ import { cnHosts, realCnHttp } from "./live/cn-http.ts";
 import { localHosts } from "./live/local-http.ts";
 import { createIfind, IFIND_HOST, type CnIfind } from "./live/cn-ifind.ts";
 import { eastmoney } from "./live/eastmoney.ts";
+import type { FlowsSource } from "./live/flows.ts";
+import { cryptoFlows } from "./live/flows-crypto.ts";
+import { eastmoneyFlows } from "./live/flows-eastmoney.ts";
+import { krFlows } from "./live/flows-kr.ts";
+import { flowsSource } from "./live/flows-source.ts";
+import { twFlows } from "./live/flows-tw.ts";
+import { usCreations } from "./live/flows-us.ts";
 import { hongKongSource } from "./live/hongkong.ts";
 import { koreaSource } from "./live/korea.ts";
 import { quoteWord, type LocalSource } from "./live/local.ts";
@@ -55,6 +62,8 @@ export interface MarketCoreOptions {
   news?: NewsSource | undefined;
   /** Ornn's compute price indices, GPU rental and token prices (absent: none — Compute's indices refuse; its events still answer) */
   ornn?: OrnnSource | undefined;
+  /** where money moved, one region's table an ask (absent: none — GET /api/flows refuses) */
+  flows?: FlowsSource | undefined;
   /** a coin's price in dollars (absent: none, every asset undefined) */
   price?: Price | undefined;
   /** the iFinD client and 问财 over it, behind /api/cn/wencai (absent, or no `wencai`: the route answers `off`; health reads `ifind`) */
@@ -78,6 +87,7 @@ export interface MarketCore {
   readonly usOptions: UsOptions | undefined;
   readonly news: NewsSource | undefined;
   readonly ornn: OrnnSource | undefined;
+  readonly flows: FlowsSource | undefined;
   readonly price: Price;
   readonly cn: MarketCoreOptions["cn"];
   readonly akshare: Akshare | undefined;
@@ -131,6 +141,7 @@ function coreOver(cache: ReadCache, o: MarketCoreOptions): MarketCore {
     usOptions: us,
     news: o.news,
     ornn: o.ornn,
+    flows: o.flows,
     price: o.price ?? noPrice,
     cn: o.cn,
     akshare: o.akshare,
@@ -170,7 +181,9 @@ export function restAnswers(cache: ReadCache, venue: HubVenue): boolean {
 /** THE MAIN'S CORE, over the real network: every keyless source, the venues' streams joined with each source's own background reader
  * (the US stocks line's), Tencent's China, Hong Kong, Korea, Taiwan and the world's indices (one Eastmoney client between Hong Kong's backup
  * and the indices', and one polite guard over the other local hosts, so a pause of a host holds for every source that asks it), the option
- * chains and Ornn's compute indices over that same guard (Deribit, OKX, Nasdaq, Ornn; the US list priced by the US stocks line), the exchanges' prices, 问财 over iFinD (its token from this process's environment),
+ * chains and Ornn's compute indices over that same guard (Deribit, OKX, Nasdaq, Ornn; the US list priced by the US stocks line), the flows
+ * read's source (Eastmoney's tables through that same Eastmoney client; State Street, TWSE, Naver and DefiLlama through the guard; Taiwan's
+ * closes the Taiwan source's own day table, never a second read), the exchanges' prices, 问财 over iFinD (its token from this process's environment),
  * and the AKShare sidecar (MARKET_AKSHARE_BIN), started on first use. No socket opens and no child starts until something is asked */
 export function realMarketCore(): MarketCore {
   const cache = new ReadCache();
@@ -181,18 +194,27 @@ export function realMarketCore(): MarketCore {
   // one polite guard over Tencent's, Naver's, TWSE's, the option venues' and Ornn's hosts: a host that pauses for one source is paused for every source that asks it
   const local = localHosts(realCnHttp);
   const ifind = createIfind({ env: () => process.env, http: cnHosts(realCnHttp, [IFIND_HOST]) });
+  // one Taiwan source: its day table is the ranking's and the flows read's closes alike
+  const tw = taiwanSource({ http: local });
   return coreOver(cache, {
     sources,
     hub,
     china: chinaSource(),
     hk: hongKongSource({ http: local, eastmoney: em }),
     kr: koreaSource({ http: local }),
-    tw: taiwanSource({ http: local }),
+    tw,
     indices: worldIndices({ http: local, eastmoney: em }),
     cryptoOptions: cryptoOptions({ http: local }),
     usOptions: (quote) => usOptions({ http: local, quote }),
     news: nasdaqNews(),
     ornn: ornnSource({ http: local }),
+    flows: flowsSource({
+      eastmoney: eastmoneyFlows({ eastmoney: em }),
+      us: usCreations({ http: local }),
+      tw: twFlows({ http: local, day: tw.day }),
+      kr: krFlows({ http: local }),
+      crypto: cryptoFlows({ http: local }),
+    }),
     price: publicPrices(),
     cn: { ifind, wencai: createWencai({ picker: ifind, configured: () => ifind.configured(), perDay: wencaiPerDay(process.env) }) },
     akshare: createAkshare({ command: akshareCommand() }),

@@ -125,11 +125,11 @@ test('the table: the tabs, rows with source words, cents for an event, contracts
   assert.match(html, /^<main class="main mkts">/);
   assert.match(html, /<h1 class="head-title">Markets<\/h1>/);
   assert.match(html, /id="mq" type="search" autocomplete="off" placeholder="Search markets" data-action="mkQuery" value=""/);
-  // the tabs: the Watchlist's star, then the eight classes, Crypto pressed, no counts
+  // the tabs: the Watchlist's star, then the eight classes and Flows, Crypto pressed, no counts
   const tabs = [...html.matchAll(/<button type="button" class="mk-tab" data-action="mkTab" data-value="([^"]+)" aria-pressed="(true|false)">([^<]+)<\/button>/g)].map(m => [m[1], m[2], m[3]]);
   assert.deepEqual(tabs, [
     ['crypto', 'true', 'Crypto'], ['stocks', 'false', 'Stocks'], ['indices', 'false', 'Indices'], ['commodities', 'false', 'Commodities'],
-    ['compute', 'false', 'Compute'], ['fx', 'false', 'FX'], ['preipo', 'false', 'Pre-IPO'], ['macro', 'false', 'Macro &amp; events'],
+    ['compute', 'false', 'Compute'], ['fx', 'false', 'FX'], ['preipo', 'false', 'Pre-IPO'], ['macro', 'false', 'Macro &amp; events'], ['flows', 'false', 'Flows'],
   ]);
   assert.match(html, /<th scope="col" class="r">Price<\/th><th scope="col" class="r mk-c-chg">24h<\/th><th scope="col" class="r mk-c-vol">Volume<\/th><th scope="col" class="r mk-c-st">Source<\/th>/);
   // every row of the tab, each by its key, in the view's order: Most traded, the events' smaller volumes last
@@ -714,15 +714,15 @@ test("a search closes an open filter's popover, so Back to <tab> finds it closed
   assert.equal(R.setMarketsQuery(s, '  ').markets.open, 'source');
 });
 
-test('the tab row: the star first with its word for a screen reader, then the eight classes, no counts', () => {
+test('the tab row: the star first with its word for a screen reader, then the eight classes and Flows, no counts', () => {
   const html = screen({ tab: 'watchlist' }).html;
   const row = html.match(/<div class="mk-tabs" role="group" aria-label="Markets">([\s\S]*?)<\/div>/)[1];
   const tabs = [...row.matchAll(/data-value="([^"]+)" aria-pressed="(true|false)"/g)].map(m => [m[1], m[2]]);
-  assert.deepEqual(tabs, [['watchlist', 'true'], ['crypto', 'false'], ['stocks', 'false'], ['indices', 'false'], ['commodities', 'false'], ['compute', 'false'], ['fx', 'false'], ['preipo', 'false'], ['macro', 'false']]);
+  assert.deepEqual(tabs, [['watchlist', 'true'], ['crypto', 'false'], ['stocks', 'false'], ['indices', 'false'], ['commodities', 'false'], ['compute', 'false'], ['fx', 'false'], ['preipo', 'false'], ['macro', 'false'], ['flows', 'false']]);
   // the star: its icon and its word for a screen reader alone, no word on screen
   assert.match(row, /^<button type="button" class="mk-tab mk-tab-star" data-action="mkTab" data-value="watchlist" aria-pressed="true" title="Watchlist"><svg [^>]*>[\s\S]*?<\/svg><span class="sr-only">Watchlist<\/span><\/button>/);
   const words = [...row.matchAll(/class="mk-tab" data-action="mkTab" data-value="[^"]+" aria-pressed="(?:true|false)">([^<]+)<\/button>/g)].map(m => m[1]);
-  assert.deepEqual(words, ['Crypto', 'Stocks', 'Indices', 'Commodities', 'Compute', 'FX', 'Pre-IPO', 'Macro &amp; events']);
+  assert.deepEqual(words, ['Crypto', 'Stocks', 'Indices', 'Commodities', 'Compute', 'FX', 'Pre-IPO', 'Macro &amp; events', 'Flows']);
   assert.doesNotMatch(text(row), /\d/, 'no count after a name');
   // another tab open: the star not pressed (the CSS fills it while pressed)
   assert.match(screen().html, /class="mk-tab mk-tab-star" data-action="mkTab" data-value="watchlist" aria-pressed="false"/);
@@ -1130,7 +1130,7 @@ test('Markets lists no Desk tab, and setMarketsTab with desk leaves the tab as i
   const { s } = screen({ tab: 'watchlist' });
   const html = renderMarketsScreen(R.deskLoaded(s, { data: deskStatus(), at: DESK_NOW }), DESK_NOW);
   const tabs = [...html.matchAll(/data-action="mkTab" data-value="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(tabs, ['watchlist', 'crypto', 'stocks', 'indices', 'commodities', 'compute', 'fx', 'preipo', 'macro']);
+  assert.deepEqual(tabs, ['watchlist', 'crypto', 'stocks', 'indices', 'commodities', 'compute', 'fx', 'preipo', 'macro', 'flows']);
   assert.doesNotMatch(html, /data-action="deskPause"/, 'no Pause on Markets');
   assert.equal(R.setMarketsTab(s, 'desk'), s, 'desk is no tab of Markets');
   assert.equal(R.setMarketsTab(s, 'desk').markets.tab, 'watchlist');

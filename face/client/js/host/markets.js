@@ -17,8 +17,9 @@
 // line are the account's connected reads first — the account not answering, once more at the row's public line of the same
 // connection (never another's), none being "The Account is not answering" — a public line's the market's; a connected line is
 // followed on the account's stream, a public one on the market's (marketStream), the other told to follow nothing. The asset
-// sheet, compare and funding stay the account's. The face's own quote wire is read by nothing here. The views over what lands
-// are market-view.js's and market-depth-view.js's. Nothing here touches the DOM.
+// sheet, compare and funding stay the account's. The face's own quote wire is read by nothing here. Markets › Flows reads its own
+// table (/data/market/flows) for its choices and nothing the other tabs read. The views over what lands are market-view.js's,
+// market-depth-view.js's and flows-view.js's. Nothing here touches the DOM.
 import {
   readWatchlist, saveWatchlist, STORAGE_KEY, readAccountWatch, saveAccountWatch, ACCOUNT_WATCH_KEY,
 } from '../wire/market-model.js';
@@ -26,7 +27,9 @@ import { CHINA_VENUE, isCnKey } from '../wire/china.js';
 import { localKeyOf, isLocalKey, localPairOf, localRankOf, localQuoteOf, localHitsOf, venueOfMarket } from '../wire/local.js';
 import { optionKeyOf, optionChainOf } from '../wire/options.js';
 import { computeKeyOf, computePairOf, computeQuoteOf, computeRangeOf, COMPUTE_RANGES } from '../wire/compute.js';
-import { canonicalId, isAccountKey, rowsOf, matchKey, pairsOf, pageOf, followOf, legsOf, watchedOf, setWatchOf, exploreQueryOf, connectedQueryOf, chinaRankQueryOf, rankQueryOf, onLocal, onChinaA, localRangeOf, localRangesOf, chainQueryOf } from './market-view.js';
+import { flowsOf } from '../wire/flows.js';
+import { flowsQueryOf } from './flows-view.js';
+import { canonicalId, isAccountKey, rowsOf, matchKey, pairsOf, pageOf, followOf, legsOf, watchedOf, setWatchOf, exploreQueryOf, connectedQueryOf, chinaRankQueryOf, rankQueryOf, onLocal, onChinaA, localRangeOf, localRangesOf, chainQueryOf, FLOWS_TAB } from './market-view.js';
 import { refusedAt, refusalOf } from './owner-view.js';
 import { assetKeyOf } from './market-depth-view.js';
 import { venuesOf } from './account-view.js';
@@ -54,6 +57,10 @@ const OPTION_HIT_ASKS = [['crypto', 'asset=crypto'], ['stocks', 'asset=stocks&re
 export const EXPLORE_TIMEOUT_MS = 15_000;
 // an option chain's read: longer than the options proxy's 25 s bound (the market pages a Nasdaq expiry for up to 20 s of it)
 export const CHAIN_TIMEOUT_MS = 30_000;
+// Markets › Flows (spec 2026-12-05-market-flows §5.6): a table is kept 20 s a query, as the proxy keeps it — a choice that returns to it
+// within that asks nothing, and the tab's 20 s beat asks again past it; a read is given up past the proxy's own 15 s bound, before the beat
+export const FLOWS_KEEP_MS = 20_000;
+export const FLOWS_TIMEOUT_MS = 18_000;
 export const WATCH_LIMIT = 100;   // either list's: the cn list's, the Account keys' cap
 // a region's own rows one ranking read asks for (market-view.js rankQueryOf's limit)
 export const RANK_ROWS = 20;
@@ -64,6 +71,7 @@ const DEPTH_KINDS = ['asset', 'book', 'trades', 'funding'];
 
 const QUOTES = '/data/market/quotes';
 const OPTIONS = '/data/market/options';
+const FLOWS = '/data/market/flows';
 const CONNECTED_QUOTES = '/data/account/connected/quotes';
 const VENUES = '/data/account/venues';
 const SOURCES = '/data/market/sources';
@@ -89,8 +97,9 @@ function exploreOf(m) {
   return query === null ? null : { tab: m.tab, query };
 }
 // what the screen reads now: the tab's explore query, or a region's own ranking (China A, Hong Kong, Korea, Taiwan, the cash
-// indices); a change of it — a region switched — reads again at once
-const shownOf = m => (onLocal(m) ? `rank:${rankQueryOf(m)}` : `explore:${m.tab}:${exploreQueryOf(m)}`);
+// indices), or Flows' table for its choices; a change of it — a region switched, a Flows choice — reads again at once
+const onFlows = m => m.tab === FLOWS_TAB;
+const shownOf = m => (onFlows(m) ? `flows:${flowsQueryOf(m.flows)}` : onLocal(m) ? `rank:${rankQueryOf(m)}` : `explore:${m.tab}:${exploreQueryOf(m)}`);
 // a rejection the proxy answered for an upstream not answering: its 503 `{unreachable}`, or no body at all — never a refusal
 const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const unreachable = body => body === undefined || body === null || (isRecord(body) && typeof body.unreachable === 'string');
@@ -132,7 +141,7 @@ export function startMarkets({
     if (k.flight !== null && k.path === path) return;
     k.cancel?.();
     const mine = ++k.seq;
-    const bounded = path === SOURCES || path.startsWith(`${EXPLORE}?`) || path.startsWith(`${CONNECTED_EXPLORE}?`) || path.startsWith(`${OPTIONS}?`);
+    const bounded = path === SOURCES || path.startsWith(`${EXPLORE}?`) || path.startsWith(`${CONNECTED_EXPLORE}?`) || path.startsWith(`${OPTIONS}?`) || path.startsWith(`${FLOWS}?`);
     const controller = bounded && typeof AbortController === 'function' ? new AbortController() : null;
     let deadline = null, settled = false;
     const clear = () => { if (deadline !== null) { cancelTimer(deadline); deadline = null; } };
@@ -152,7 +161,7 @@ export function startMarkets({
     if (bounded) deadline = schedule(() => {
       finish({ unreachable: 'timeout', error: said('markets.loadTimedOut') }, true);
       controller?.abort();
-    }, path.startsWith(`${OPTIONS}?`) ? CHAIN_TIMEOUT_MS : EXPLORE_TIMEOUT_MS);
+    }, path.startsWith(`${OPTIONS}?`) ? CHAIN_TIMEOUT_MS : path.startsWith(`${FLOWS}?`) ? FLOWS_TIMEOUT_MS : EXPLORE_TIMEOUT_MS);
     if (loading) store.dispatch(...loading);
   }
   const inAir = kind => (kinds.get(kind)?.flight ?? null) !== null;
@@ -204,11 +213,11 @@ export function startMarkets({
   }
 
   // The registry names the Source dropdown's families; the tabs read their main sources without it. Asked on the first tab
-  // other than the Watchlist (a visit to Markets costs the Watchlist's read alone); one successful catalog kept for this
-  // page; a failure retries on a later visible beat or explicit one-shot entry.
+  // other than the Watchlist and Flows (neither has a Source: a visit to Markets costs that tab's read alone); one successful
+  // catalog kept for this page; a failure retries on a later visible beat or explicit one-shot entry.
   function readSources() {
     const m = store.get().markets;
-    if (m.tab === 'watchlist' || m.sources?.status === 'ready' || inAir('sources')) return;
+    if (m.tab === 'watchlist' || onFlows(m) || m.sources?.status === 'ready' || inAir('sources')) return;
     if (sourcesAskedAt !== null && now() - sourcesAskedAt < EXPLORE_MS) return;
     sourcesAskedAt = now();
     fly('sources', SOURCES, (body, refused) => {
@@ -254,10 +263,30 @@ export function startMarkets({
     if (onLocal(m) && !onChinaA(m)) { if (!inAir('chinaState')) readChinaState(); return; }
     if (!inAir('rank')) readRank();
   }
-  // the read for the tab on screen: a region's own ranking there, else the explore; on the Watchlist the stars its read lacks
+  // the read for the tab on screen: Flows' table, else a region's own ranking there, else the explore; on the Watchlist the stars
+  // its read lacks
   function readShown() {
+    if (onFlows(store.get().markets)) { readFlows(); return; }
     if (onLocal(store.get().markets)) readRank(); else readExplore();
     if (store.get().markets.tab === 'watchlist') locateMissing();
+  }
+
+  // Markets › Flows (spec 2026-12-05-market-flows §5.6): the table for the tab's choices (flows-view.js flowsQueryOf's), asked once — on
+  // entering the tab, on each choice, and on the tab's beat once the table kept for that query is FLOWS_KEEP_MS old; one kept younger
+  // than that is drawn and nothing is asked. A table kept older is drawn while its new read flies. One flight: a read for choices left
+  // behind lands nowhere (and the store drops an answer for a query that is not the tab's, Review Focus 4); a refusal lands with the
+  // market's sentence as the flows wire reads it, over the table kept — and a body with no sentence of the wire's (the timeout's) with
+  // the face's own words it carries
+  function readFlows() {
+    const m = store.get().markets;
+    const query = flowsQueryOf(m.flows);
+    const kept = m.flows?.read?.[query];
+    if (kept?.status === 'ready' && typeof kept.at === 'number' && now() - kept.at < FLOWS_KEEP_MS) { drop('flows'); return; }
+    fly('flows', `${FLOWS}?${query}`, (body, refused) => {
+      const got = flowsOf(body);
+      if (!refused && got.ok) store.dispatch('flowsLoaded', { query, data: got.table, at: now() });
+      else store.dispatch('flowsFailed', { query, at: now(), message: (got.ok ? null : got.message) ?? messageOf(body) });
+    }, ['flowsLoading', { query }]);
   }
   // the Watchlist's stars (Account keys, not A shares) its unscoped read does not list, each found by its exact key (locate)
   // once that read has answered — until found: a found one's price is the quotes poll's from then on
@@ -288,6 +317,8 @@ export function startMarkets({
   // from its page's own view — its most traded connected line, the line the page follows
   function readQuotes() {
     const s = store.get();
+    // Flows' rows are no markets to quote, whatever the page names in view: only a market's page reached from it asks
+    if (onFlows(s.markets) && blank(s.markets.q) && !(s.route?.screen === 'markets' && named(s.route.id))) return;
     const rows = rowsOf(s.markets, now(), s.account?.data);
     const drawn = pairsOf(rows.filter(r => inView === null || inView.has(r.id)), QUOTE_PAIRS);
     const pages = inView === null ? [] : [...inView]

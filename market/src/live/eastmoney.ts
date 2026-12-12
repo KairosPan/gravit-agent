@@ -1,6 +1,7 @@
 /** Eastmoney's public lists and bars, the fallback and the backbone of the local regions: a clist (a ranking), a ulist (named secids) and a
- * daily kline, parsed. Every ask goes through `politeHosts(EASTMONEY_HOSTS)` with the Referer it wants, 4 s a try, one more try at most on a
- * timeout or a network error. A refusal carries the market's words, never Eastmoney's text, a URL or a thrown message. */
+ * daily kline, parsed; the same lists with the flow fields (the flows read's estimate, flows-eastmoney.ts); and a report of its data centre
+ * (Stock Connect's legs). Every ask goes through `politeHosts(EASTMONEY_HOSTS)` with the Referer it wants, 4 s a try, one more try at most on
+ * a timeout or a network error. A refusal carries the market's words, never Eastmoney's text, a URL or a thrown message. */
 import type { Refusal } from "../core/errors.ts";
 import { no } from "../refuse.ts";
 import type { CnBar } from "./cn-history.ts";
@@ -14,12 +15,28 @@ const LIST_UT = "bd1d9ddb04089700cf9c27f6f7426281";
 const HISTORY_UT = "fa5fd1943c7b386f172d6893dbfba10b";
 const LIST_FIELDS = "f2,f3,f4,f5,f6,f12,f14,f15,f16,f17,f18";
 const SECID_FIELDS = "f2,f3,f4,f12,f14,f18,f124";
+/** a flow row's fields: price, change, turnover, code, name, the main net inflow today, its share of turnover, over 5 and 10 days, time */
+const FLOW_LIST_FIELDS = "f2,f3,f6,f12,f14,f62,f184,f164,f174,f124";
+/** the same, and a board's lead share (its name and code) */
+const FLOW_SECID_FIELDS = "f2,f3,f6,f12,f14,f62,f184,f164,f174,f204,f205,f124";
 const REFERER = "https://quote.eastmoney.com/";
+const CENTRE_REFERER = "https://data.eastmoney.com/";
 const UNAVAILABLE = "Eastmoney is not answering";
 
 export interface EmRow {
   code: string; name: string; price: number | null; changePct: number | null; change: number | null; turnover: number | null;
   prevClose: number | null; open: number | null; high: number | null; low: number | null; volume: number | null;
+  /** the quote's own time, ISO 8601, where the row carries one (f124, epoch seconds) */
+  at?: string;
+}
+
+/** a share's, a board's or a fund's flow row: `main` is Eastmoney's main net inflow today (f62), an estimate from order sizes, in the row's
+ * own currency; `main5` and `main10` the same over 5 and 10 days (f164, f174); `mainShare` today's as a percent of the day's turnover (f184).
+ * A board's row names its lead share (f204, f205). A figure the reply wrote as "-" or left out is null. */
+export interface EmFlowRow {
+  code: string; name: string; price: number | null; changePct: number | null; turnover: number | null;
+  main: number | null; mainShare: number | null; main5: number | null; main10: number | null;
+  leadName?: string; leadCode?: string;
   /** the quote's own time, ISO 8601, where the row carries one (f124, epoch seconds) */
   at?: string;
 }
@@ -31,6 +48,15 @@ export function emListUrl(fs: string, o: { fid: "f6" | "f3"; pz: number }): stri
 /** named things (`100.N225`) in one ask */
 export function emSecidsUrl(secids: readonly string[]): string {
   return `https://push2delay.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${secids.join(",")}&fields=${SECID_FIELDS}&ut=${LIST_UT}`;
+}
+/** a flow ranking: `fs` as `emListUrl`'s, sorted by a window's main net inflow (`fid`: f62 today, f164 five days, f174 ten days), the
+ * largest first, or the smallest first when `asc` */
+export function emFlowListUrl(fs: string, o: { fid: "f62" | "f164" | "f174"; asc: boolean; pz: number }): string {
+  return `https://push2delay.eastmoney.com/api/qt/clist/get?pn=1&pz=${o.pz}&po=${o.asc ? 0 : 1}&np=1&fltt=2&invt=2&fid=${o.fid}&fs=${fs}&fields=${FLOW_LIST_FIELDS}&ut=${LIST_UT}`;
+}
+/** named things' flow rows (`90.BK0433`, a board; `107.XLK`, a fund) in one ask */
+export function emFlowSecidsUrl(secids: readonly string[]): string {
+  return `https://push2delay.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${secids.join(",")}&fields=${FLOW_SECID_FIELDS}&ut=${LIST_UT}`;
 }
 /** daily bars, the latest `limit`, forward-adjusted */
 export function emKlineUrl(secid: string, limit: number): string {
@@ -49,24 +75,57 @@ function json(text: string): Record<string, unknown> | null {
   try { const v: unknown = JSON.parse(text); return isRecord(v) ? v : null; } catch { return null; }
 }
 
+/** a clist's or ulist's `diff`, an array or a record keyed by position; null for anything that is not that JSON */
+function diffOf(text: string): unknown[] | null {
+  const data = json(text)?.data;
+  if (!isRecord(data)) return null;
+  return Array.isArray(data.diff) ? data.diff : isRecord(data.diff) ? Object.values(data.diff) : null;
+}
+/** the quote's time (f124, epoch seconds) as ISO 8601, where the row carries one */
+const atOf = (v: unknown): { at?: string } => {
+  const stamp = num(v);
+  return stamp !== null && stamp > 0 ? { at: new Date(stamp * 1000).toISOString() } : {};
+};
+/** a name or a code; "-" or blank is none */
+const word = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" && v.trim() !== "-" ? v.trim() : undefined);
+
 /** a clist or ulist reply to its rows; null for anything that is not that JSON (an HTML page, a busy notice, a body with no rows) */
 export function parseEmList(text: string): EmRow[] | null {
-  const body = json(text);
-  const data = body?.data;
-  if (!isRecord(data)) return null;
-  const diff = Array.isArray(data.diff) ? data.diff : isRecord(data.diff) ? Object.values(data.diff) : null;
+  const diff = diffOf(text);
   if (diff === null) return null;
   const rows: EmRow[] = [];
   for (const r of diff) {
     if (!isRecord(r) || typeof r.f12 !== "string" || r.f12 === "" || typeof r.f14 !== "string") continue;
-    const stamp = num(r.f124);
     rows.push({
       code: r.f12, name: r.f14, price: num(r.f2), changePct: num(r.f3), change: num(r.f4), volume: num(r.f5), turnover: num(r.f6),
-      high: num(r.f15), low: num(r.f16), open: num(r.f17), prevClose: num(r.f18),
-      ...(stamp !== null && stamp > 0 ? { at: new Date(stamp * 1000).toISOString() } : {}),
+      high: num(r.f15), low: num(r.f16), open: num(r.f17), prevClose: num(r.f18), ...atOf(r.f124),
     });
   }
   return rows;
+}
+
+/** a clist or ulist reply asked with the flow fields to its rows; null for anything that is not that JSON */
+export function parseEmFlows(text: string): EmFlowRow[] | null {
+  const diff = diffOf(text);
+  if (diff === null) return null;
+  const rows: EmFlowRow[] = [];
+  for (const r of diff) {
+    if (!isRecord(r) || typeof r.f12 !== "string" || r.f12 === "" || typeof r.f14 !== "string") continue;
+    const leadName = word(r.f204), leadCode = word(r.f205);
+    rows.push({
+      code: r.f12, name: r.f14, price: num(r.f2), changePct: num(r.f3), turnover: num(r.f6),
+      main: num(r.f62), mainShare: num(r.f184), main5: num(r.f164), main10: num(r.f174),
+      ...(leadName !== undefined && leadCode !== undefined ? { leadName, leadCode } : {}), ...atOf(r.f124),
+    });
+  }
+  return rows;
+}
+
+/** a data-centre report's rows (`result.data`); null for anything else, its empty answer (`result: null`) among them */
+function parseEmCentre(text: string): Record<string, unknown>[] | null {
+  const result = json(text)?.result;
+  if (!isRecord(result) || !Array.isArray(result.data)) return null;
+  return result.data.filter(isRecord);
 }
 
 /** a kline reply (`date,open,close,high,low,...` rows) to bars, oldest first; null for anything that is not that JSON */
@@ -85,28 +144,35 @@ export function parseEmKline(text: string): CnBar[] | null {
   return bars;
 }
 
-const unavailable = (): Refusal => no("E_VENUE_UNREACHABLE", { venue: EASTMONEY_NAME, message: UNAVAILABLE });
+/** Eastmoney not answering, in the market's words: the client's one refusal, and a reply a reader cannot use is the same */
+export const emUnavailable = (): Refusal => no("E_VENUE_UNREACHABLE", { venue: EASTMONEY_NAME, message: UNAVAILABLE });
 
 export function eastmoney(deps: { http?: CnHttp; clock?: () => number } = {}): {
   list(url: string): Promise<EmRow[] | Refusal>;
   kline(url: string): Promise<CnBar[] | Refusal>;
+  flows(url: string): Promise<EmFlowRow[] | Refusal>;
+  /** a report of the data centre (`datacenter-web.eastmoney.com`), asked with its own Referer: the report's rows as given */
+  centre(url: string): Promise<Record<string, unknown>[] | Refusal>;
 } {
   const http = politeHosts(deps.http ?? realCnHttp, EASTMONEY_HOSTS, deps.clock ? { clock: deps.clock } : {});
   /** one try bounded by its own timer, so a source that never answers is let go; the reply must be a 200 */
-  const ask = (url: string): Promise<CnReply> => {
+  const ask = (url: string, referer: string): Promise<CnReply> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), EASTMONEY_TIMEOUT_MS); });
-    const work = http(url, { timeoutMs: EASTMONEY_TIMEOUT_MS, maxBytes: BODY_LIMIT, headers: { referer: REFERER, accept: "application/json, text/plain, */*" } });
+    const work = http(url, { timeoutMs: EASTMONEY_TIMEOUT_MS, maxBytes: BODY_LIMIT, headers: { referer, accept: "application/json, text/plain, */*" } });
     work.catch(() => {});
     return Promise.race([work, timedOut]).finally(() => clearTimeout(timer));
   };
-  async function read<T>(url: string, parse: (text: string) => T | null): Promise<T | Refusal> {
+  async function read<T>(url: string, parse: (text: string) => T | null, referer = REFERER): Promise<T | Refusal> {
     try {
-      const reply = await retryOnce(() => ask(url));
-      if (reply.status !== 200) return unavailable();
+      const reply = await retryOnce(() => ask(url, referer));
+      if (reply.status !== 200) return emUnavailable();
       const parsed = parse(new TextDecoder("utf-8").decode(reply.bytes));
-      return parsed === null ? unavailable() : parsed;
-    } catch { return unavailable(); }
+      return parsed === null ? emUnavailable() : parsed;
+    } catch { return emUnavailable(); }
   }
-  return { list: (url) => read(url, parseEmList), kline: (url) => read(url, parseEmKline) };
+  return {
+    list: (url) => read(url, parseEmList), kline: (url) => read(url, parseEmKline),
+    flows: (url) => read(url, parseEmFlows), centre: (url) => read(url, parseEmCentre, CENTRE_REFERER),
+  };
 }
