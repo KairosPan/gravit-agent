@@ -43,7 +43,7 @@ import { registerMemoryActsRoutes } from "./memory-acts-routes.ts";
 import { priceFacts } from "./memory-facts.ts";
 import { composedSeatRow, seatUrl, type SeatEntryLike } from "./account-seat.ts";
 import { registerSeatRoute } from "./seat.ts";
-import { claimsOf, deskDir, installDesk, type DeskHandle } from "./desk.ts";
+import { claimsOf, deliverAs, deskDir, installDesk, phoneSentRecorder, type DeskHandle } from "./desk.ts";
 import type { DeliverOpts, DeskConversationCtxLike } from "./desk-conversation.ts";
 import { resolveDeskRoute } from "./desk-session.ts";
 import { conversationDir, conversationFence, installConversation, type ConversationCtxLike, type ConversationHandle } from "./conversation.ts";
@@ -150,6 +150,23 @@ let stopFollowingAnswers: (() => void) | undefined;
 /** The memory's reconcile clock (src/memory-clock.ts), unless `FACE_MEMORY_RECONCILE=0`: both exits clear its timers
  * first, before anything is torn down, and wait for no run. */
 let memoryClock: MemoryClock | undefined;
+/** The `phone-sent` lines' writer (desk.ts phoneSentRecorder), once the account's client is built: both exits wait for
+ * the lines it was handed - bounded by {@link PHONE_SENT_WAIT_MS} - so `process.exit` drops no count of a text the
+ * account took. */
+let phoneSent: { settled(): Promise<void> } | undefined;
+/** The longest an exit waits for the `phone-sent` lines still being written: one second, inside the release's 2 s. */
+const PHONE_SENT_WAIT_MS = 1_000;
+/** The `phone-sent` lines handed so far written or their failure logged, waited for at most `ms`: a ledger that does
+ * not answer must not hold an exit. Never rejects. */
+async function phoneSentSettled(ms: number): Promise<void> {
+  if (phoneSent === undefined) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    phoneSent.settled().catch(() => undefined),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); timer.unref?.(); }),
+  ]);
+  clearTimeout(timer);
+}
 
 /** Tear the tree down, then leave with `code`. A dispose that rejects still
  * exits, and says why: a signal the process has already acknowledged must not
@@ -163,6 +180,8 @@ async function shutdown(code: number): Promise<void> {
     await desk?.quiesce();
     await tasks?.dispose();
     await conversation?.dispose();
+    /* the counts of what the conversation's last answers sent, before the ledger's shutdown line */
+    await phoneSentSettled(PHONE_SENT_WAIT_MS);
     await desk?.dispose(code);
     disposeRoom?.();
     disposeData?.();
@@ -176,6 +195,8 @@ async function shutdown(code: number): Promise<void> {
     console.error(`${BIN}: dispose failed during shutdown:`, err);
     code ||= 1;
   }
+  /* and of whatever the desk's own dispose still sent */
+  await phoneSentSettled(PHONE_SENT_WAIT_MS);
   process.exit(code);
 }
 
@@ -202,6 +223,7 @@ installFailLoud(BIN, process, async () => {
   await desk?.quiesce();
   await tasks?.dispose();
   await conversation?.dispose();
+  await phoneSentSettled(PHONE_SENT_WAIT_MS);
   await desk?.dispose(1);
   disposeRoom?.();
   disposeData?.();
@@ -549,8 +571,13 @@ registerAbilityRoutes(booted.ctx.webServer, {
  * With the desk on, the standing orders' clock (schedule.ts) runs on that
  * conversation too, loaded on first use: `standing.yml` beside the ledger, fired
  * on the XNYS calendar (src/market-clock.ts). */
-/* The account's inbox and send for the desk's phone: the same URL the proxy reads, and none when the row is disabled. */
-const phone = seatRow === undefined ? createPhoneClient({ url: seatUrl() }) : seatRow.disabled ? undefined : createPhoneClient({ url: seatRow.url });
+/* The account's inbox and send for the desk's phone: the same URL the proxy reads, and none when the row is disabled. Every
+ * text the face sends the phone goes through this one client - the desk's outlet, the bridge's own replies, Gate 2's card
+ * notices - so each one the account takes is one `phone-sent` line in the desk's ledger (desk.ts phoneSentRecorder),
+ * which the status counts as `phoneToday`. */
+const onSent = phoneSentRecorder(dshHome, { log: (line) => { console.error(line); } });
+phoneSent = onSent;
+const phone = seatRow === undefined ? createPhoneClient({ url: seatUrl(), onSent }) : seatRow.disabled ? undefined : createPhoneClient({ url: seatRow.url, onSent });
 cardPhone = phone;
 const deskRoute = deskEnabled
   ? await resolveDeskRoute(booted.ctx as unknown as RoomContextLike, process.env.FACE_DESK_MODEL, console.log)
@@ -606,8 +633,9 @@ if (routerEnabled(process.env)) {
       route: routerRoute,
       installModelSelection: routerInstall,
       /* the desk's deliver, the pause's choke point: a phone turn's answer and a phone task's report go back to the
-       * phone through it; with the desk off there is none, and nothing is sent */
-      ...(deskConversation === undefined ? {} : { deliver: (text: string, opts: DeliverOpts) => deskConversation.deliver(text, opts) }),
+       * phone through it, counted as answers unless the conversation names a report or a restart line; with the desk off
+       * there is none, and nothing is sent */
+      ...(deskConversation === undefined ? {} : { deliver: deliverAs("answer", (text: string, opts: DeliverOpts) => deskConversation.deliver(text, opts)) }),
       /* what a turn claimed and has not logged, for the carry over a shutdown */
       onClaimed: claimsOf(booted.ctx),
     }),

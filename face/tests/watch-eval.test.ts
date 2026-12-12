@@ -10,7 +10,8 @@ import { nyInstant, type MarketSession } from "../src/market-clock.ts";
 import type { MarketQuote } from "../src/market-quotes.ts";
 import {
   ALERTS_PER_HOUR, GAP_RULE_WINDOW_MS, HOUR_MS, REBUILD_WINDOW_MS, THIN_ALONE_MS, THIN_SECOND_MS, THIN_STALE_MS,
-  ALERT_REPLAY_MS, CLOSE_PRINT_MS, alertId, batchDue, batchId, emptyDay, evaluatePass, findOrphans, gate, isAlertRecord, judgedDate, passId, pastOf, priceKeys, rebuildDay, snapOf,
+  ALERT_REPLAY_MS, ALERT_RETRY_MS, ALERT_UNANSWERED_BACKOFF_MS, ALERT_UNANSWERED_TRIES, CLOSE_PRINT_MS, CUT_LINE_MS, LOST_LINE_MS, alertId, batchDue, batchId, emptyDay, evaluatePass,
+  findCutReasons, findOrphans, gate, isAlertRecord, isTransportFailure, judgedDate, passId, pastOf, priceKeys, rebuildDay, snapOf, transportFailureOf,
   takeBatch, referenceOf, usPhaseOf, watchQuoteOf,
   type AlertHit, type PriceKey, type UsSession, type WatchDay, type WatchQuote, type WatchSessions,
 } from "../src/watch-eval.ts";
@@ -671,6 +672,90 @@ test("rebuildDay leaves a lost send out of the hour's count and keeps its cooldo
   assert.equal(day.sends.length, 2, "a1 and a3, not a2");
   assert.equal(typeof day.keys.get(keyOf("a2"))?.lastHitAt, "number");
   assert.equal(rebuildDay(ORPHAN_RECORDS, ORPHANS_NOW).sends.length, 3, "without the set, a2 counts");
+});
+
+test("rebuildDay leaves a send whose delivered record says lost out of the hour's count, as it does an orphan named lost", () => {
+  const lostLine = { t: new Date(ORPHANS_NOW - 30_000).toISOString(), kind: "delivered", id: "a1", delivery: { undelivered: "send failed: x" }, latency: { tradeMs: null, receivedMs: null }, lost: true };
+  const day = rebuildDay([...ORPHAN_RECORDS, lostLine], ORPHANS_NOW);
+  assert.equal(day.sends.length, 2, "a2 and a3, not a1");
+  assert.equal(typeof day.keys.get(keyOf("a1"))?.lastHitAt, "number", "its cooldown kept");
+  const failed = { ...lostLine, lost: undefined };
+  assert.equal(rebuildDay([...ORPHAN_RECORDS, failed], ORPHANS_NOW).sends.length, 3, "an undelivered record alone still counts");
+});
+
+test("transportFailureOf: a request that never reached the account, one it did not answer, and every answer that is final", () => {
+  assert.deepEqual([ALERT_RETRY_MS, ALERT_UNANSWERED_TRIES, ALERT_UNANSWERED_BACKOFF_MS, LOST_LINE_MS], [20_000, 2, 60_000, HOUR_MS]);
+  for (const [d, cls] of [
+    [{ undelivered: "send failed: the account could not be asked: fetch failed (ECONNREFUSED)" }, "unreached"],
+    [{ undelivered: "send failed: the account could not be asked: connect ECONNREFUSED 127.0.0.1:4820" }, "unreached"],
+    [{ undelivered: "the outlet did not answer in 60 s" }, "unanswered"],
+    [{ undelivered: "send failed: the account could not be asked: the account did not answer in 30 s" }, "unanswered"],
+    [{ undelivered: "send failed: the account could not be asked: other side closed (UND_ERR_SOCKET)" }, "unanswered"],
+  ] as const) {
+    assert.equal(transportFailureOf(d), cls, d.undelivered);
+    assert.equal(isTransportFailure(d), true, d.undelivered);
+  }
+  for (const d of [
+    { sent: ["telegram:1"] }, { sent: ["telegram:1"], queued: true as const }, { queued: true as const },
+    { undelivered: "paused" }, { undelivered: "no phone" }, { undelivered: "quiet hours" }, { undelivered: "not routed" }, { undelivered: "nothing connected" },
+    { undelivered: "the face shut down" }, { undelivered: "lost to a restart" }, { undelivered: "muted" },
+    { undelivered: "the pause could not be read: EACCES" }, { undelivered: "the desk could not load: x" },
+    /* the account's own refusals: the same words every time, so final */
+    { undelivered: "send failed: Telegram refused the message (Forbidden: bot was blocked by the user): it was not sent, and it is not kept." },
+    { undelivered: "send failed: The account could not send this: it was not sent, and it is not kept." },
+    { undelivered: "send failed: the account layer is not mounted" },
+    { undelivered: "send failed: the account answered HTTP 502 with no send's answer" },
+  ]) {
+    assert.equal(transportFailureOf(d), undefined, JSON.stringify(d));
+    assert.equal(isTransportFailure(d), false, JSON.stringify(d));
+  }
+});
+
+/* ---------- the reasons a restart cut ---------- */
+
+const CUT_NOW = T("2026-11-30T15:30:00Z");
+const iso = (ms: number): string => new Date(ms).toISOString();
+/** An alert of pass `pass` decided `send` at `at`. */
+const sentHit = (id: string, pass: string, at: number): AlertHit => alertRecord({ id, pass, t: iso(at), annotate: true });
+/** Its delivery: `sent` ids, or another answer; `more` the record's other fields (`note`, `replayed`). */
+const deliveredLine = (id: string, at: number, delivery: object, more: Record<string, unknown> = {}): unknown =>
+  ({ t: iso(at), kind: "delivered", id, delivery, latency: { tradeMs: null, receivedMs: null }, ...more });
+const opened = (pass: string, alerts: string[], at: number): unknown => ({ t: iso(at), kind: "annotation", pass, alerts, result: "opened", sessionId: `s-${pass}` });
+const answered = (pass: string, at: number): unknown => ({ t: iso(at), kind: "annotated", pass, sessionId: `s-${pass}`, outcome: "ended", sent: [], text: "met" });
+
+test("findCutReasons: a pass opened with no annotated record is cut, its line due within the hour; answered and refused ones are not", () => {
+  assert.equal(CUT_LINE_MS, HOUR_MS);
+  const young = CUT_NOW - 20 * 60_000;
+  const old = CUT_NOW - 2 * HOUR_MS;
+  const records = [
+    sentHit("a1", "p1", young), sentHit("a2", "p1", young), deliveredLine("a1", young, { sent: ["telegram:555", "telegram:556"] }), deliveredLine("a2", young, { sent: ["telegram:557"] }),
+    opened("p1", ["a1", "a2"], young + 1_000),
+    sentHit("b1", "p2", young), deliveredLine("b1", young, { sent: ["telegram:600"] }), opened("p2", ["b1"], young + 1_000), answered("p2", young + 60_000),
+    sentHit("c1", "p3", young), deliveredLine("c1", young, { queued: true }), { t: iso(young + 1_000), kind: "annotation", pass: "p3", alerts: ["c1"], result: "refused", reason: "error" },
+    sentHit("d1", "p4", old), deliveredLine("d1", old, { queued: true }), opened("p4", ["d1"], old + 1_000),
+  ];
+  const cuts = findCutReasons(records, CUT_NOW);
+  assert.deepEqual(cuts.map((c) => [c.pass, c.alerts.map((a) => a.id), c.sessionId, c.replyTo, c.at, c.line]), [
+    ["p1", ["a1", "a2"], "s-p1", "telegram:555", young + 1_000, true],
+    ["p4", ["d1"], "s-p4", undefined, old + 1_000, false],
+  ]);
+});
+
+test("findCutReasons: an alert whose delivered record names the note it promised, and no annotation names it, is a post the stop cut, by its pass", () => {
+  const at = CUT_NOW - 5 * 60_000;
+  const records = [
+    sentHit("a1", "p1", at), sentHit("a2", "p1", at), deliveredLine("a1", at, { sent: ["telegram:555"] }, { note: "why" }), deliveredLine("a2", at, { sent: ["telegram:556"] }, { note: "follows" }),
+    /* named by a post: not cut */
+    sentHit("b1", "p2", at), deliveredLine("b1", at, { sent: ["telegram:600"] }, { note: "why" }), { t: iso(at + 1_000), kind: "annotation", pass: "p2", alerts: ["b1"], result: "refused", reason: "busy" },
+    /* promised nothing the phone got, or no note written: not cut */
+    sentHit("c1", "p3", at), deliveredLine("c1", at, { undelivered: "paused" }, { note: "why" }),
+    sentHit("c2", "p3", at), deliveredLine("c2", at, { sent: ["telegram:601"] }, { replayed: true }),
+    sentHit("c3", "p3", at), deliveredLine("c3", at, { sent: ["telegram:602"] }),
+    /* closed at an earlier read: not cut again */
+    sentHit("d1", "p4", at), deliveredLine("d1", at, { queued: true }, { note: "follows" }), answered("p4", at + 60_000),
+  ];
+  const cuts = findCutReasons(records, CUT_NOW);
+  assert.deepEqual(cuts.map((c) => [c.pass, c.alerts.map((a) => a.id), c.sessionId, c.replyTo, c.at, c.line]), [["p1", ["a1", "a2"], "", "telegram:555", at, true]]);
 });
 
 test("isAlertRecord accepts the four kinds and rejects a torn or kindless line", () => {

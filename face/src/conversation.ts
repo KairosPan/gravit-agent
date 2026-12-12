@@ -19,15 +19,25 @@
  * read `GRAVIT.md` along the chain down to the folder. A violation cuts the turn and keeps its inbox.
  *
  * SUPERVISION. {@link installConversation} runs src/desk-session.ts `superviseDeskTurns` over the session with the
- * desk's 300 s cut ({@link CONVERSATION_DEADLINE_MS}): the router runs no shell, so a turn that long is stuck. Its turns
- * write no `desk-turn` and count against no budget; an abnormal end is one log line. The supervision is also how the
+ * desk's 300 s cut ({@link CONVERSATION_DEADLINE_MS}): the router runs no shell, so a turn that long is stuck. Its turns'
+ * ends write no `desk-turn` and count against no budget; an abnormal end is one log line. The supervision is also how the
  * task tools know whose turn is running ({@link ConversationHandle.operatorTurn}).
  *
  * THE PHONE (plan 3). A text from the phone reaches the conversation through {@link ConversationHandle.post}, the desk
  * conversation's post (src/desk-conversation.ts) without its budget and its desk state: one at a time, the pause first
  * (a paused post refuses with the paused line), then the fence, then the key - the message's id - checked against the
  * conversation's log, its inbox and what this handle sent, so a text the bridge sends twice opens one turn; then the
- * message, its provenance line first, and the log flushed. A phone text's turn is the operator's, as the browser's is
+ * message, its provenance line first, and the log flushed. Texts close together are one turn's: a text posted while
+ * an earlier phone text still waits on the inbox's next-turn list - a turn runs and has not claimed it, or one failed
+ * and left it there - is folded with the latest such message ({@link phoneTexts}): that message taken off the inbox
+ * and one followed up in its stead, at the end of the list, so it wakes an idle conversation as any followup does -
+ * one message under the newest text's key, its content each text's own parts in order - its provenance line, with its
+ * time and network, and an alert reply's context - and its source the newest text's network and id with `texts`,
+ * every text's key, network, id, time and count of parts. A text for an idle conversation with nothing waiting still
+ * opens its turn at once, and one whose predecessor a turn has claimed is a message of its own; no timer waits for
+ * more. Every folded key is checked as a message's id is (the log, the inbox, `sent`), the
+ * requeue and `/stop` move the folded message whole, and a carry names each text. Its turn's answer goes to the newest
+ * text's network alone, when the texts came through several. A phone text's turn is the operator's, as the browser's is
  * ({@link OPERATOR_SOURCES}); a schedule, alert or routine line injected into the conversation ({@link INJECTED_KINDS}) never
  * names a turn and never makes one someone else's.
  *
@@ -50,7 +60,8 @@
  * sends its reply (src/desk-conversation.ts `replyOf`: the answer, the cut line, the
  * refusal; its failure line saying gravit, not the desk) as `chat` to the network the last such text came through; a task report's turn sends it to the network of the
  * phone that asked for the task (its brief's `origin`, src/task-view.ts `briefOrigin`); every other turn - the
- * browser's, a web task's report - sends nothing. Deliveries go in turn order. Still no `desk-turn` is written.
+ * browser's, a web task's report - sends nothing. Deliveries go in turn order. Still no `desk-turn` is written (a turn
+ * a crash cut is the one exception, A RESTART).
  *
  * A RESTART (plan 3). The phone's `/stop` ({@link ConversationHandle.stop}) cuts the work under way and keeps the queue
  * behind it (src/desk-session.ts `cancelKeepingQueue`). dsh's teardown clears the inbox, so at dispose the phone's part
@@ -61,10 +72,25 @@
  * bound to the phone and the outlet is set - answers every carry no `desk-carried` names, oldest first, a desk's from
  * before the one entry included: each text posted again as a phone post with its own key - one the log already holds
  * is skipped - its provenance line saying `(carried over a restart)`; then the cut turn's restart line
- * (src/desk-session.ts `cutPhoneTurnLine`) to the network its key names, unless the desk already answered that turn (a
- * `desk-turn` cancelled by `restart`); then the `desk-carried`. A refused post (the pause, the fence) stops the carrying
- * for a later boot, with one line. A crash leaves the inbox's durable projection instead: a resumed conversation sends
- * its phone texts again, as it does its task messages.
+ * (src/desk-session.ts `cutPhoneTurnLine`) to the network its key names, unless that turn's line was already sent (a
+ * `desk-turn` cancelled by `restart`: the desk's boot's, or a crash's below); then the `desk-carried`. A refused post
+ * (the pause, the fence) stops the carrying for a later boot, with one line. A crash leaves the inbox's durable
+ * projection instead: a resumed conversation sends its phone texts again, as it does its task messages. And no carry
+ * names the turn the crash cut, so the first open of a handle that resumes the conversation reads its log as the
+ * restart left it - flushed, before anything is sent again - for it: the tail turn, when it logged a phone text,
+ * whatever message named it, and never ended or was closed `interrupted` by the resume or `disposed` by a stop
+ * (src/desk-session.ts `cutPhoneTurn` with `anyText`) - a turn a `desk-carry` names excepted, whose line is the carry's. The
+ * carry pass answers it before the carries, as the desk's boot answers its own (src/desk-conversation.ts AFTER A
+ * RESTART), with the restart line to the network its last phone text came through and a `desk-turn` cancelled by
+ * `restart`, wall time 0 - once per session and turn, that record in the ledger doing neither again. Unlike the desk's,
+ * the record follows the line: it is written once the outlet took the line, or a deliberate hold (the pause, no phone,
+ * the account's) or the account's own refusal kept it back - never while a send fails in transport (an Account still
+ * down at the boot, or one that did not answer: {@link TRANSPORT_FAILURE}), which leaves the turn owed: tried again
+ * every {@link LINE_RETRY_MS} until {@link LINE_OWED_MS} after the boot, then given up with one line, unrecorded, so a
+ * later boot over the same log tail sends it. The desk writes its record first because there it is the cut turn's
+ * outcome, as every desk turn has one; the conversation's turns have none, so this record says only that the phone
+ * was told (`answerCrash`). A carry's cut line that fails in transport is tried again the same way, in this boot only.
+ * A log that cannot be read is one line, and the turn goes unanswered.
  * @module
  */
 import { isPhoneNetwork, type PhoneNetwork } from "./phone.ts";
@@ -74,15 +100,15 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import { installModelSelection as installDshModelSelection } from "@deepseek-ai/dsh-agent";
 import { MessageId, freezeMessage, type MessageSource } from "@deepseek-ai/dsh-llm";
-import { appendEvent, clearOff, deskTime, lastConversation, readEvents, readOffState } from "./desk.ts";
+import { appendEvent, clearOff, deskTime, lastConversation, readEvents, readOffState, type DeskEvent } from "./desk.ts";
 import {
   CARRY_MAX, CARRY_TEXT_MAX, busy, loggedId, operatorText, pauseInForce, pausedLine, pendingCarries, phoneContent, replyOf, waiting,
   type Carry, type ClaimsOn, type DeliverOpts, type DeliverResult, type PhonePost, type PostResult, type ReplyLines,
 } from "./desk-conversation.ts";
 import { CONVERSATION_PRESET, INJECTED_KINDS } from "./desk-names.ts";
 import {
-  cancelKeepingQueue, cutOffLine, cutPhoneTurnLine, findFenceViolation, formatDuration, provenanceLine, readSessionEvents, superviseDeskTurns,
-  type DeskSessionCtxLike, type DeskTurnRecord, type OpenTurnView, type SessionEventsOn,
+  cancelKeepingQueue, cutOffLine, cutPhoneTurn, cutPhoneTurnLine, findFenceViolation, formatDuration, provenanceLine, readSessionEvents, superviseDeskTurns,
+  type DeskSessionCtxLike, type DeskTurnRecord, type FoldedPhoneText, type OpenTurnView, type SessionEventsOn,
 } from "./desk-session.ts";
 import type { AgentLike, MemberSetup, RoomDeps, SessionLike } from "./room.ts";
 import type { EventLike, MessageLike } from "./room-rules.ts";
@@ -99,6 +125,14 @@ const WORKSPACE_WRITE = "workspace-write";
 export const CONVERSATION_DEADLINE_MS = 300_000;
 /** The longest {@link ConversationHandle.dispose} waits for the answers still being delivered: five seconds. */
 export const ANSWER_WAIT_MS = 5_000;
+/** How often a restart line whose send failed in transport is tried again: once a minute. */
+export const LINE_RETRY_MS = 60_000;
+/** How long after the boot - the handle's install - a restart line that keeps failing in transport is still tried: an
+ * hour. Past it, one line, and it is given up, unrecorded. */
+export const LINE_OWED_MS = 3_600_000;
+/** The most tries of a restart line the account did not answer: each may have reached the phone, so a line met with
+ * three such answers is given up rather than sent a fourth time. */
+export const LINE_UNANSWERED_MAX = 3;
 
 /** The message source kinds whose turn is the operator's - the only turns that may start, steer or stop a task
  * (spec §5.2). The browser's prompt is `user`; the phone's text is `telegram`, for both networks (plan 3). */
@@ -278,13 +312,15 @@ function conversationSetup(deps: ConversationDeps, pin: boolean): MemberSetup {
 /** A handle the face holds: the disposer only its holder has. */
 type Held = { dispose(): Promise<void> };
 
-/** What {@link openConversation} answers: {@link ensureConversation}'s result and, when this call created or resumed the
- * agent, the handle to dispose it by - a live agent is someone else's and has none. */
+/** What {@link openConversation} answers: {@link ensureConversation}'s result; when this call created or resumed the
+ * agent, the handle to dispose it by - a live agent is someone else's and has none; and `ledger`, the ledger's events as
+ * this call read them, before it opened anything. */
 interface Opened {
   agent: AgentLike;
   sessionId: string;
   created: boolean;
   handle?: Held;
+  ledger: readonly DeskEvent[];
 }
 
 /**
@@ -316,10 +352,11 @@ async function openConversation(deps: ConversationDeps): Promise<Opened> {
   const dir = conversationDir(deps.home);
   await mkdir(dir, { recursive: true });
   const log = deps.log ?? defaultLog;
-  const id = lastConversation((await readEvents(deps.home)).events);
+  const ledger = (await readEvents(deps.home)).events;
+  const id = lastConversation(ledger);
   if (id !== undefined) {
     const found = await reopen(deps, id, dir, log);
-    if (found !== undefined) return found;
+    if (found !== undefined) return { ...found, ledger };
   }
   const sessionId = `session-${randomUUID()}`;
   const handle = await deps.ctx.agents.create({
@@ -335,13 +372,13 @@ async function openConversation(deps: ConversationDeps): Promise<Opened> {
   }
   const t = new Date((deps.now ?? Date.now)()).toISOString();
   await appendEvent(deps.home, { t, kind: "conversation", sessionId, reason: id === undefined ? "created" : "new" }, { log });
-  return { agent: handle.agent, sessionId, created: true, handle };
+  return { agent: handle.agent, sessionId, created: true, handle, ledger };
 }
 
 /** The ledger's conversation `id`, live or resumed and pointed at `dir`, or `undefined`, with its line, when it cannot
  * be had or is not a `gravit-router` session; a rejection, after disposing what it resumed, when it does not run
  * `workspace-write`. */
-async function reopen(deps: ConversationDeps, id: string, dir: string, log: (line: string) => void): Promise<Opened | undefined> {
+async function reopen(deps: ConversationDeps, id: string, dir: string, log: (line: string) => void): Promise<Omit<Opened, "ledger"> | undefined> {
   const live = deps.ctx.agents.get(id);
   let resumed: { agent: AgentLike; dispose(): Promise<void> } | undefined;
   if (live === undefined) {
@@ -396,9 +433,10 @@ async function disposeQuietly(handle: Held, id: string, log: (line: string) => v
 /** The conversation as the face holds it. */
 export interface ConversationHandle {
   /** The conversation, opened once ({@link ensureConversation}) and supervised; later calls answer the one held, its
-   * folder made again if it went (every turn's fence check makes it again too, before it looks). A conversation this
-   * call resumed, idle with `task` messages a restart left on its inbox, sends them again, with one line. Calls run one
-   * at a time. Rejects when the open does, and once disposed. */
+   * folder made again if it went (every turn's fence check makes it again too, before it looks). A conversation the
+   * handle's first open resumed has its log read first for a phone turn a crash cut, which {@link carry} answers (the
+   * module header's A RESTART); then one this call resumed, idle with `task` messages a restart left on its inbox,
+   * sends them again, with one line. Calls run one at a time. Rejects when the open does, and once disposed. */
   ensure(): Promise<{ agent: AgentLike; sessionId: string }>;
   /** The conversation held now, or `undefined` before the first ensure settles and after dispose. */
   current(): { agent: AgentLike; sessionId: string } | undefined;
@@ -411,8 +449,9 @@ export interface ConversationHandle {
    * message named the turn - with the last such text's network, `telegram` when it names none it knows; else
    * `{ kind: "web" }`. */
   turnOrigin(): TaskOrigin;
-  /** Post a phone text (the module header's THE PHONE): `{ opened, sessionId }`, `duplicate` when its key was
-   * already there and nothing was sent; else the refusal and the line the phone gets - `paused`, `fence` (with the
+  /** Post a phone text (the module header's THE PHONE): `{ opened, sessionId }` - the text followed up, or folded into
+   * a phone message still waiting for a turn - `duplicate` when its key was already there and nothing was sent; else
+   * the refusal and the line the phone gets - `paused`, `fence` (with the
    * violation's path), or `error` (disposed, no session persistence, the log unreadable, the open or followup
    * failing). Posts run one at a time. Never rejects. */
   post(input: PhonePost): Promise<PostResult>;
@@ -426,16 +465,18 @@ export interface ConversationHandle {
    * maintenance (src/desk-conversation.ts `busy`) - cut it with `reason`, keeping the messages queued behind it
    * (src/desk-session.ts `cancelKeepingQueue`) - `true`; else `false`. Rejects when the cancel throws. */
   stop(reason: string): Promise<boolean>;
-  /** Answer what a graceful stop carried (the module header's A RESTART), once per handle - later calls answer the
-   * first's promise - after any post under way. Called once the phone is bound to the conversation and its outlet set
+  /** Answer the phone turn a crash cut, then what a graceful stop carried (the module header's A RESTART), once per
+   * handle - later calls answer the first's promise - after any post under way; a crash's cut the first open finds only
+   * after this ran is answered then. A restart line a transport failure leaves owed is tried again after it settles,
+   * every {@link LINE_RETRY_MS}. Called once the phone is bound to the conversation and its outlet set
    * (src/desk.ts), never at a first open: a conversation that turns out not to be installed leaves its carries to the
    * desk session's fallback, so a carry is never posted twice. Never rejects. */
   carry(): Promise<void>;
   /** Ends the supervision, writes the phone texts still on the inbox as one `desk-carry` (the module header's A
    * RESTART), and disposes the agent this handle created or resumed; waits for an ensure and a post under way, and
-   * for the answers still being delivered - at most {@link ANSWER_WAIT_MS} - so a turn that ended just before a
-   * shutdown reaches the phone before its owner takes the outlet away. Runs once: a later call answers the first's
-   * promise. */
+   * for the answers still being delivered and a restart line's try under way - at most {@link ANSWER_WAIT_MS} - so a
+   * turn that ended just before a shutdown reaches the phone before its owner takes the outlet away. A restart line
+   * still owed is tried no more, one line each. Runs once: a later call answers the first's promise. */
   dispose(): Promise<void>;
 }
 
@@ -475,6 +516,57 @@ type StatusOn = (name: "agent/status", listener: (payload: unknown) => void) => 
 
 /** dsh-agent's `Agent.inbox`, its two lists and its `remove`, as src/desk-session.ts reads it. */
 type InboxAware = { inbox?: { readonly nextTurn: readonly MessageLike[]; readonly nextStep?: readonly MessageLike[]; remove(id: string): boolean } };
+
+/** Whether `t` is a {@link FoldedPhoneText} as the face writes one. */
+function isFoldedText(t: unknown): t is FoldedPhoneText {
+  const x = t as Partial<Record<keyof FoldedPhoneText, unknown>> | null;
+  return x !== null && typeof x === "object" && typeof x.key === "string" && typeof x.network === "string" && typeof x.messageId === "string"
+    && (x.at === undefined || (typeof x.at === "number" && Number.isFinite(x.at))) && typeof x.parts === "number" && Number.isSafeInteger(x.parts) && x.parts > 0;
+}
+
+/** The phone texts `message` carries (the module header's THE PHONE): its source's `texts` when it is a fold the face
+ * wrote - every entry well formed, their parts adding up to its content - else the message alone, its key its id, when
+ * its source is the account inbox's (a `network` and a string `messageId`); `undefined` for any other message, the
+ * retired Telegram bridge's included. */
+export function phoneTexts(message: MessageLike): FoldedPhoneText[] | undefined {
+  const source = message.source as { kind?: unknown; network?: unknown; messageId?: unknown; texts?: unknown } | undefined;
+  if (source?.kind !== "telegram" || typeof source.network !== "string" || typeof source.messageId !== "string") return undefined;
+  const parts = (message.content ?? []).length;
+  const texts = source.texts;
+  if (Array.isArray(texts) && texts.length > 0 && texts.every(isFoldedText) && texts.reduce((n, t) => n + t.parts, 0) === parts) return [...texts];
+  return [{ key: message.id, network: source.network, messageId: source.messageId, parts }];
+}
+
+/** Every delivery key `message` answers for: each folded text's ({@link phoneTexts}), else its id. */
+function keysOf(message: MessageLike): string[] {
+  return phoneTexts(message)?.map((t) => t.key) ?? [message.id];
+}
+
+/** The delivery keys a session log event holds: a `user/message`'s ({@link keysOf}); none for any other event. */
+function loggedKeys(event: EventLike): string[] {
+  const id = loggedId(event);
+  return id === undefined ? [] : keysOf(event.data as unknown as MessageLike);
+}
+
+/** Whether a message waiting on `agent`'s inbox - either list - answers for delivery key `key`. */
+function pendingKey(agent: AgentLike, key: string): boolean {
+  const inbox = (agent as AgentLike & InboxAware).inbox;
+  return [...(inbox?.nextTurn ?? []), ...(inbox?.nextStep ?? [])].some((message) => keysOf(message).includes(key));
+}
+
+/** A phone message's texts one by one, for a carry: each text's key, the operator's own words (its content parts
+ * read as src/desk-conversation.ts `operatorText` reads a message's) and, when the fold kept it, when it was written. A
+ * message no {@link phoneTexts} reads is one text under its id. */
+function unfold(message: MessageLike): { key: string; words: string; at?: number }[] {
+  const texts = phoneTexts(message);
+  if (texts === undefined) return [{ key: message.id, words: operatorText(message) }];
+  let from = 0;
+  return texts.map((t) => {
+    const own = { ...message, content: (message.content ?? []).slice(from, from + t.parts) } as MessageLike;
+    from += t.parts;
+    return { key: t.key, words: operatorText(own), ...(t.at === undefined ? {} : { at: t.at }) };
+  });
+}
 
 /**
  * The resume's wake for the conversation: when `agent` is idle, take each `task` message and phone text waiting on its
@@ -527,6 +619,46 @@ function turnEndLine(r: DeskTurnRecord): string | undefined {
   }
 }
 
+/** A phone turn a crash cut (the module header's A RESTART): its session and turn, when its last phone text was logged
+ * (ISO-8601 UTC), and that text's network when its source names one. */
+type CrashCut = { sessionId: string; turn: number; at: string; network?: string };
+
+/** The turns of session `sessionId` that a `desk-carry` in the ledger's `events` names as cut: their restart line is
+ * the carry's. */
+function carriedCuts(events: readonly DeskEvent[], sessionId: string): Set<number> {
+  return new Set(events.flatMap((e) => {
+    const cut = e.kind === "desk-carry" && e.sessionId === sessionId ? (e.cut as { turn?: unknown } | null | undefined) : undefined;
+    return typeof cut?.turn === "number" ? [cut.turn] : [];
+  }));
+}
+
+/** A restart line to send ({@link installConversation}'s `tryLine`): the turn as a log line names it, when the cut text
+ * was written, how it goes, the record its settling writes (a crash's cut: its `desk-turn`; a carry's: none - its
+ * `desk-carried` is the carry's), what a shutdown that finds it still owed leaves of it, as its line says, and, once a
+ * try failed in transport, the last failure's reason and how many tries the account did not answer. */
+type OwedLine = { where: string; at: Date; opts: DeliverOpts; record?: () => Promise<void>; left: string; failed?: string; unanswered?: number };
+
+/** The answers of src/desk-conversation.ts `sendOut` that are its transport's: a send the account never answered -
+ * `send failed: the account could not be asked: …` (src/phone.ts: the request failed, timed out or lost its socket) -
+ * and the outlet's minute passing with no answer. Every answer the account gave is final, its refusals among them
+ * (`send failed: <its error>`, `send failed: the account answered HTTP <status> with no send's answer`): the same
+ * words would come back. The reading src/watch-eval.ts `transportFailureOf` gives the watch's alerts, kept here as
+ * two patterns so this module does not load the watch's. */
+const TRANSPORT_FAILURE = /^(?:send failed: the account could not be asked: |the outlet did not answer in )/;
+/** Of the {@link TRANSPORT_FAILURE}s, a request that never reached the account - a connection its port refused
+ * (`ECONNREFUSED`), as while the Account restarts, so nothing was sent - which may be tried again for the whole hour.
+ * Any other - the account's 30 s or the outlet's minute passing, a connection closed under the request, a throw - may
+ * have reached the phone (a send carries nothing that makes it once), so it is tried at most
+ * {@link LINE_UNANSWERED_MAX} times. */
+const UNREACHED = /^send failed: the account could not be asked: .*\bECONNREFUSED\b/;
+
+/** Whether the ledger's `events` hold a `desk-turn` of turn `turn` on session `sessionId` cancelled by `restart`: the
+ * record that its restart line was sent - the desk's boot's (src/desk-conversation.ts AFTER A RESTART), or this
+ * conversation's for a phone turn a crash cut. A carry's cut and a crash's both read it, so a turn gets one line. */
+function restartAnswered(events: readonly DeskEvent[], sessionId: string, turn: number): boolean {
+  return events.some((e) => e.kind === "desk-turn" && e.sessionId === sessionId && e.turn === turn && e.cancel === "restart");
+}
+
 /**
  * The face's hold on the conversation: {@link ensureConversation} serialised, and, once the agent is had, src/desk-
  * session.ts `superviseDeskTurns` over it - the {@link CONVERSATION_DEADLINE_MS} cut, {@link conversationFence} at every
@@ -541,6 +673,18 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
   let held: { agent: AgentLike; sessionId: string; handle?: Held; watch: Watch } | undefined;
   let disposed = false;
   let disposal: Promise<void> | undefined;
+  /** Whether no open has had the conversation yet: only the first - the boot's - looks for a phone turn a crash cut. A
+   * later open that resumes the session again (one disposed under the face) follows a turn this handle's supervision
+   * saw end, and answered. */
+  let firstOpen = true;
+  /** The phone turn a crash cut, found by the first open, until the carry pass answers it ({@link answerCrash}). */
+  let crashCut: CrashCut | undefined;
+  /** `<session> <turn>` of every restart line this handle sent or owes, so neither a record the ledger failed to take
+   * nor a line still owed lets a second go. */
+  const lined = new Set<string>();
+  const nowMs = deps.now ?? Date.now;
+  /** The boot, as the restart lines' hour counts it: this handle's install. */
+  const bootAt = nowMs();
 
   /** Supervise `agent` as session `sessionId`, and note, per turn, whether the turn has logged a message that is not
    * the operator's: once it has, the turn is not the operator's any more, whoever opened it. */
@@ -635,8 +779,9 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
   };
 
   /** How turn `r`'s answer goes ({@link ConversationDeps.deliver}): a turn that logged a phone text (`phone`, the last
-   * one's network) - whatever message named it - to that network; a phone task's report to that task's; else
-   * `undefined`. */
+   * one's network) - whatever message named it - to that network; a phone task's report to that task's, told as a
+   * `report` (src/phone.ts `PhoneWhat`; every other send of this module is an answer, as main.ts wires it, or a
+   * restart line, `line`); else `undefined`. */
   const answerOpts = async (r: DeskTurnRecord, phone: { network?: PhoneNetwork } | undefined): Promise<DeliverOpts | undefined> => {
     if (phone !== undefined || r.source === "telegram") {
       const network = phone !== undefined ? phone.network : r.message?.network;
@@ -644,7 +789,7 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
     }
     if (r.source !== TASK_KIND || r.message?.form !== "report" || typeof r.message.task !== "string") return undefined;
     const network = await taskNetwork(r.message.task, r.sessionId);
-    return network === undefined ? undefined : { kind: "chat", network };
+    return network === undefined ? undefined : { kind: "chat", network, what: "report" };
   };
 
   /* a turn's answer, in turn order; the chain never rejects */
@@ -661,6 +806,21 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
     }).catch((err: unknown) => {
       log(`${BIN}: conversation: the answer to turn ${r.turn} on ${r.sessionId} could not be delivered: ${errText(err)}`);
     });
+  };
+
+  /** The phone turn a crash cut in session `sessionId`, just resumed (the module header's A RESTART): src/desk-session.ts
+   * `cutPhoneTurn` by the conversation's rule - a turn that logged a phone text, whatever message named it - over the
+   * session's log as the restart left it, flushed and then read, past the turns a `desk-carry` in `ledger` names, whose
+   * line is the carry's. `undefined`, with one line, when the log cannot be read. Never rejects. */
+  const findCrashCut = async (sessionId: string, ledger: readonly DeskEvent[]): Promise<CrashCut | undefined> => {
+    try {
+      await deps.ctx.sessionPersistence?.flush();
+      const cut = cutPhoneTurn(await readSessionEvents(deps.ctx, sessionId), carriedCuts(ledger, sessionId), { anyText: true });
+      return cut === undefined ? undefined : { sessionId, ...cut };
+    } catch (err) {
+      log(`${BIN}: conversation: session ${sessionId}'s log could not be read (${errText(err)}); a phone turn a restart cut there goes unanswered`);
+      return undefined;
+    }
   };
 
   const open = async (): Promise<{ agent: AgentLike; sessionId: string }> => {
@@ -690,9 +850,29 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
       if (opened.handle !== undefined) await disposeQuietly(opened.handle, opened.sessionId, log);
       throw new Error("the conversation is disposed");
     }
+    /* Spent by the first open even when it finds the session live (`opened.handle` undefined, no read): in the face that
+     * cannot be the boot's open. Its first ensure is main.ts's `installRouter`, before `commitReady` lets a browser
+     * stream in, and nothing else resumes this session before it - src/desk-session.ts resumes the desk's sessions,
+     * src/room.ts its members, src/tasks.ts its workers, and that only after this ensure. And were it live, its log's
+     * tail could be a turn running now, which `cutPhoneTurn` would read as cut. */
+    const boot = firstOpen;
+    firstOpen = false;
     held = { agent: opened.agent, sessionId: opened.sessionId, watch: watch(opened.agent, opened.sessionId), ...(opened.handle === undefined ? {} : { handle: opened.handle }) };
-    /* resumed here, under supervision: what a restart left on its inbox is sent again */
-    if (!opened.created && opened.handle !== undefined) requeueTasks(opened.agent, opened.sessionId, log);
+    if (!opened.created && opened.handle !== undefined) {
+      /* resumed here at the boot, under supervision: the log as the restart left it, read before anything is woken -
+       * a turn the requeue opens is no cut. The carry pass answers it; one that already ran has it answered now. */
+      const cut = boot ? await findCrashCut(opened.sessionId, opened.ledger) : undefined;
+      if (cut !== undefined) {
+        crashCut = cut;
+        if (carrying !== undefined) {
+          const run = posting.then(answerCrash);
+          posting = run.catch(() => undefined);
+        }
+      }
+      /* what a restart left on its inbox, sent again - unless a shutdown began during the read: nothing is woken after
+       * a dispose has begun, and its carry holds the phone texts still on the inbox */
+      if (!disposed) requeueTasks(opened.agent, opened.sessionId, log);
+    }
     hearClaims();
     return { agent: opened.agent, sessionId: opened.sessionId };
   };
@@ -739,6 +919,40 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
     }
   };
 
+  /** Fold a phone text - its `content`, its logged `source`, its {@link FoldedPhoneText} `text` - with the latest phone
+   * message still waiting on `agent`'s next-turn list (the module header's THE PHONE): that message taken off the
+   * inbox (`remove`) and one message followed up in its stead - under the text's key, the waiting one's content then
+   * this one's, its source this text's with `texts`, the waiting message's texts, their times from {@link atOf} when it
+   * stood alone, then this one. A followup, not dsh-agent's bare `Inbox.replace`: it wakes an idle conversation - one a
+   * failed turn left with the text still waiting - and latches the wake behind a turn a cut aborted, so the fold is
+   * never stranded; and it lands at the end of the list, behind whatever was queued after the waiting text. `false`,
+   * and nothing changed, when no phone message waits there or the one found was taken by a turn first; a followup that
+   * throws, once the waiting text is off the inbox, is one line naming the texts lost, and throws on. Synchronous: no
+   * turn claims between the look and the followup. */
+  const foldInto = (agent: AgentLike, content: readonly { type: "text"; text: string }[], logged: object, text: FoldedPhoneText): boolean => {
+    const inbox = (agent as AgentLike & InboxAware).inbox;
+    if (inbox === undefined) return false;
+    const into = [...inbox.nextTurn].reverse().find((message) => phoneTexts(message) !== undefined);
+    if (into === undefined) return false;
+    const earlier = phoneTexts(into)!.map((t) => {
+      const at = t.at ?? atOf.get(t.key);
+      return at === undefined ? t : { ...t, at };
+    });
+    const merged = freezeMessage({
+      id: MessageId(text.key), role: "user",
+      content: [...((into.content ?? []) as { type: "text"; text: string }[]), ...content],
+      source: { ...logged, texts: [...earlier, text] } as unknown as MessageSource,
+    }) as unknown as MessageLike;
+    if (!inbox.remove(into.id)) return false;
+    try {
+      agent.followup(merged);
+    } catch (err) {
+      log(`${BIN}: conversation: the phone text(s) ${earlier.map((t) => t.key).join(", ")}, taken off the inbox to fold ${text.key} in, could not be queued again, and are lost: ${errText(err)}`);
+      throw err;
+    }
+    return true;
+  };
+
   /** {@link ConversationHandle.post}'s work, in its turn. */
   const postNow = async (input: PhonePost): Promise<PostResult> => {
     if (disposed) return failed("the conversation is disposed");
@@ -771,14 +985,18 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
       await persistence.flush();
       const seen = new Set<string>(sent);
       for (const event of await readSessionEvents(deps.ctx, sessionId)) {
-        const id = loggedId(event);
-        if (id !== undefined) seen.add(id);
+        for (const key of loggedKeys(event)) seen.add(key);
       }
       if (disposed) return failed("the conversation is disposed");
-      if (seen.has(input.key) || waiting(agent, input.key)) return { opened: true, sessionId, duplicate: true };
+      if (seen.has(input.key) || pendingKey(agent, input.key)) return { opened: true, sessionId, duplicate: true };
       const content = phoneContent(provenanceLine(source, new Date(clock())), input.text, input.context);
-      const message = freezeMessage({ id: MessageId(input.key), role: "user", content, source: logged as MessageSource });
-      agent.followup(message as unknown as MessageLike);
+      const text: FoldedPhoneText = {
+        key: input.key, network: msg.network, messageId: msg.messageId, ...(input.source.at === undefined ? {} : { at: input.source.at }), parts: content.length,
+      };
+      /* from the duplicate check to the fold or the followup, no await: the inbox read is the one acted on */
+      if (!foldInto(agent, content, logged, text)) {
+        agent.followup(freezeMessage({ id: MessageId(input.key), role: "user", content, source: logged as MessageSource }) as unknown as MessageLike);
+      }
       sent.add(input.key);
       if (input.source.at !== undefined) {
         atOf.delete(input.key);
@@ -881,32 +1099,141 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
     }
   };
 
-  /** The restart line for a carry's `cut` - a phone turn a graceful stop cut, the conversation's or a desk's from before
-   * the one entry - to the network its key names (`telegram` when it names none), through `deps.deliver`: unless the
-   * desk's boot already answered that turn (a `desk-turn` cancelled by `restart`), and none with no `deliver`. `false`
-   * when the ledger cannot be read - nothing sent, one line, and the carry left for a later boot (as the desk's
-   * src/desk-conversation.ts `carryOver`); else `true`, a failed delivery among them (one line). Never rejects. */
-  const answerCut = async (carry: Carry): Promise<boolean> => {
-    const cut = carry.cut!;
+  /** One try of the restart line `o` (src/desk-session.ts `cutPhoneTurnLine`) through `deps.deliver`. `true` once it is
+   * settled: the outlet took it, or a deliberate hold or an answer the account gave kept it back for good - the pause,
+   * no phone, the account's hold (quiet hours, not routed, nothing connected) or refusal, the pause or the desk that
+   * could not be read - then its `record`, and one line for a hold but the pause's, which holds it by design; or it
+   * was given up, with one line and no record: failing past {@link LINE_OWED_MS} from the boot, or met by
+   * {@link LINE_UNANSWERED_MAX} answers that may have reached the phone (all but {@link UNREACHED}). `false` while a
+   * transport failure ({@link TRANSPORT_FAILURE}) or a throw leaves it owed - its first failure one line. Never
+   * rejects. */
+  const tryLine = async (o: OwedLine): Promise<boolean> => {
     const deliver = deps.deliver;
     if (deliver === undefined) return true;
+    let failed: string | undefined;
+    let kept: string | undefined;
     try {
-      const { events } = await readEvents(deps.home);
-      if (events.some((e) => e.kind === "desk-turn" && e.sessionId === carry.sessionId && e.turn === cut.turn && e.cancel === "restart")) return true;
+      const result = await deliver(cutPhoneTurnLine(o.at, new Date(nowMs())), o.opts);
+      const undelivered = (result as { undelivered?: unknown } | undefined)?.undelivered;
+      if (typeof undelivered === "string") {
+        if (TRANSPORT_FAILURE.test(undelivered)) failed = undelivered;
+        else kept = undelivered;
+      }
+    } catch (err) {
+      failed = errText(err);
+    }
+    if (failed === undefined) {
+      if (kept !== undefined && kept !== "paused") log(`${BIN}: conversation: the restart line for ${o.where} could not be delivered: ${kept}`);
+      await o.record?.();
+      return true;
+    }
+    if (!UNREACHED.test(failed)) o.unanswered = (o.unanswered ?? 0) + 1;
+    if ((o.unanswered ?? 0) >= LINE_UNANSWERED_MAX) {
+      log(`${BIN}: conversation: the restart line for ${o.where} went unanswered ${LINE_UNANSWERED_MAX} times (${failed}); it may have reached the phone, and it is given up`);
+      return true;
+    }
+    if (nowMs() >= bootAt + LINE_OWED_MS) {
+      log(`${BIN}: conversation: the restart line for ${o.where} was not delivered within an hour of the boot (${failed}); it is given up`);
+      return true;
+    }
+    if (o.failed === undefined) {
+      log(`${BIN}: conversation: the restart line for ${o.where} could not be delivered (${failed}); it is tried again every minute, until an hour after the boot at most`);
+    }
+    o.failed = failed;
+    return false;
+  };
+
+  /** The restart lines owed, by `<session> <turn>`: tried again every {@link LINE_RETRY_MS} on a chain of their own -
+   * never the posts', which a failing outlet would hold up - until each is settled ({@link tryLine}) or the face shuts
+   * down. */
+  const owed = new Map<string, OwedLine>();
+  let owedTimer: ReturnType<typeof setTimeout> | undefined;
+  let owing: Promise<void> = Promise.resolve();
+  const retryLater = (): void => {
+    if (owedTimer !== undefined || owed.size === 0 || disposed) return;
+    owedTimer = setTimeout(() => {
+      owedTimer = undefined;
+      owing = owing.then(async () => {
+        for (const [key, o] of [...owed]) {
+          if (disposed) return;
+          if (await tryLine(o)) owed.delete(key);
+        }
+        retryLater();
+      }).catch((err: unknown) => {
+        log(`${BIN}: conversation: the restart lines owed could not be tried again: ${errText(err)}`);
+      });
+    }, LINE_RETRY_MS);
+    owedTimer.unref?.();
+  };
+  /** Restart line `o` of `key` tried now; owed, and tried again later, while it is not settled. Never rejects. */
+  const sendLine = async (key: string, o: OwedLine): Promise<void> => {
+    if (await tryLine(o)) return;
+    owed.set(key, o);
+    retryLater();
+  };
+
+  /** The restart line for a carry's `cut` - a phone turn a graceful stop cut, the conversation's or a desk's from before
+   * the one entry - to the network its key names (`telegram` when it names none), through `deps.deliver`: unless that
+   * turn's line was already sent or is owed - by this handle, or as the ledger's {@link restartAnswered} record says
+   * (the desk's boot, or a crash's cut answered just before) - and none with no `deliver`. `false` when the ledger
+   * cannot be read - nothing sent, one line, and the carry left for a later boot (as the desk's src/desk-conversation.ts
+   * `carryOver`); else `true`, the line tried ({@link sendLine}). A line a transport failure leaves owed is tried again
+   * in this boot only: the carry's `desk-carried` is written all the same, so its texts are never posted twice, and no
+   * later boot reads the carry again. Never rejects. */
+  const answerCut = async (carry: Carry): Promise<boolean> => {
+    const cut = carry.cut!;
+    const key = `${carry.sessionId} ${cut.turn}`;
+    if (deps.deliver === undefined || lined.has(key)) return true;
+    try {
+      if (restartAnswered((await readEvents(deps.home)).events, carry.sessionId, cut.turn)) return true;
     } catch (err) {
       log(`${BIN}: conversation: the ledger could not be read for turn ${cut.turn} on ${carry.sessionId}, which a graceful stop cut (${errText(err)}); a later boot tries again`);
       return false;
     }
     const prefix = cut.key === undefined ? "" : cut.key.slice(0, Math.max(0, cut.key.indexOf(":")));
     const network = isPhoneNetwork(prefix) ? prefix : "telegram";
-    const clock = deps.now ?? Date.now;
-    const at = [cut.at, carry.t].map((x) => (x === undefined ? NaN : Date.parse(x))).find(Number.isFinite) ?? clock();
-    try {
-      await deliver(cutPhoneTurnLine(new Date(at), new Date(clock())), { kind: "chat", network });
-    } catch (err) {
-      log(`${BIN}: conversation: the restart line for turn ${cut.turn} on ${carry.sessionId} could not be delivered: ${errText(err)}`);
-    }
+    const at = [cut.at, carry.t].map((x) => (x === undefined ? NaN : Date.parse(x))).find(Number.isFinite) ?? nowMs();
+    lined.add(key);
+    await sendLine(key, { where: `turn ${cut.turn} on ${carry.sessionId}`, at: new Date(at), opts: { kind: "chat", network, what: "line" }, left: "it is not sent" });
     return true;
+  };
+
+  /** The phone turn a crash cut ({@link crashCut}, taken: once per handle), answered (the module header's A RESTART):
+   * unless the ledger already holds its {@link restartAnswered} record, its restart line to the network its text came
+   * through (every network the Chat row ticks when it names none it knows), then that record - a `desk-turn` of source
+   * `telegram`, cancelled by `restart`, wall time 0 - once the line is settled: taken, or kept back by a deliberate
+   * hold or the account's own answer. A line a transport failure leaves owed is tried again ({@link sendLine}) with no
+   * record, so a later boot over
+   * the same log tail still owes it; given up, it is never recorded. The desk's boot writes its record first, because
+   * there it is the cut turn's outcome - every desk turn has one, and every turn's answer follows its record - and a
+   * desk turn's answer is not tried again; the conversation's turns have no record, so this one says only that the
+   * phone was told, and is written when it was: a face that boots before the Account answers keeps the turn owed
+   * rather than calling it answered. None with no `deliver` and after dispose: nothing is recorded. A ledger that cannot
+   * be read is one line, and the turn goes unanswered. Never rejects. */
+  const answerCrash = async (): Promise<void> => {
+    const cut = crashCut;
+    crashCut = undefined;
+    if (cut === undefined || deps.deliver === undefined || disposed) return;
+    const where = `turn ${cut.turn} on ${cut.sessionId}`;
+    try {
+      if (restartAnswered((await readEvents(deps.home)).events, cut.sessionId, cut.turn)) return;
+    } catch (err) {
+      log(`${BIN}: conversation: the ledger could not be read for ${where}, which a restart cut (${errText(err)}); it goes unanswered`);
+      return;
+    }
+    const key = `${cut.sessionId} ${cut.turn}`;
+    /* claimed before the first try: a carry that names the turn sends no line of its own, owed or not */
+    lined.add(key);
+    await sendLine(key, {
+      where,
+      at: new Date(cut.at),
+      opts: isPhoneNetwork(cut.network) ? { kind: "chat", network: cut.network, what: "line" } : { kind: "chat", what: "line" },
+      left: "a later boot sends it while the log still ends on that turn",
+      record: () => appendEvent(deps.home, {
+        t: new Date(nowMs()).toISOString(), kind: "desk-turn", sessionId: cut.sessionId, source: "telegram", turn: cut.turn,
+        outcome: "cancelled", wallMs: 0, cancel: "restart",
+      }, { log }),
+    });
   };
 
   /** One carry answered: each text posted again in order, as carried; then its cut turn's restart line; then its
@@ -939,8 +1266,10 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
     return true;
   };
 
-  /** Every carry no boot has answered, oldest first (the module header's A RESTART). Never rejects. */
+  /** The phone turn a crash cut, then every carry no boot has answered, oldest first (the module header's A RESTART).
+   * Never rejects. */
   const carryAll = async (): Promise<void> => {
+    await answerCrash();
     let carries: Carry[];
     try {
       carries = pendingCarries((await readEvents(deps.home)).events, log, "conversation");
@@ -974,18 +1303,22 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
     const seenHere = new Set<string>();
     let dropped = 0;
     for (const message of [...held, ...(inbox?.nextTurn ?? []), ...(inbox?.nextStep ?? [])]) {
-      if (message.source?.kind !== "telegram" || seenHere.has(message.id)) continue;
-      seenHere.add(message.id);
-      if (queued.length >= CARRY_MAX) {
-        dropped += 1;
-        continue;
+      if (message.source?.kind !== "telegram") continue;
+      /* a folded message is carried text by text, each under its own key */
+      for (const one of unfold(message)) {
+        if (seenHere.has(one.key)) continue;
+        seenHere.add(one.key);
+        if (queued.length >= CARRY_MAX) {
+          dropped += 1;
+          continue;
+        }
+        const at = one.at ?? atOf.get(one.key);
+        queued.push({
+          key: one.key,
+          text: cutText(one.words, CARRY_TEXT_MAX),
+          ...(at === undefined ? {} : { at: new Date(at).toISOString() }),
+        });
       }
-      const at = atOf.get(message.id);
-      queued.push({
-        key: message.id,
-        text: cutText(operatorText(message), CARRY_TEXT_MAX),
-        ...(at === undefined ? {} : { at: new Date(at).toISOString() }),
-      });
     }
     if (dropped > 0) log(`${BIN}: conversation: ${dropped} phone text(s) queued past the first ${CARRY_MAX} are not carried over the shutdown`);
     let cut: Carry["cut"];
@@ -1036,16 +1369,21 @@ export function installConversation(deps: ConversationDeps): ConversationHandle 
       /* once: a second call answers the first's promise */
       disposal ??= (async () => {
         disposed = true;
+        /* no restart line is tried again from here: a try under way is waited for with the answers */
+        clearTimeout(owedTimer);
+        owedTimer = undefined;
         await posting;
         await tail;
         /* the answers under way, bounded: a delivery that hangs must not hold the shutdown */
         let timer: ReturnType<typeof setTimeout> | undefined;
         const waited = await Promise.race([
-          answering.then(() => true),
+          Promise.all([answering, owing]).then(() => true),
           new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ANSWER_WAIT_MS); timer.unref?.(); }),
         ]);
         clearTimeout(timer);
         if (!waited) log(`${BIN}: conversation: an answer was still being delivered after ${ANSWER_WAIT_MS / 1000} s at shutdown; it may not reach the phone`);
+        for (const o of owed.values()) log(`${BIN}: conversation: the restart line for ${o.where} was still owed at the shutdown (${o.failed}); ${o.left}`);
+        owed.clear();
         offStatus?.();
         offStatus = undefined;
         heldLines.clear();

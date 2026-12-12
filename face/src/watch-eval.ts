@@ -490,8 +490,14 @@ export type AlertHit = {
 
 /** A sent alert's delivery: its `delivery.sent` ids are `<network>:<id>` - alerts.jsonl keeps an older face's numeric
  * ids as written, and src/watch.ts reads them as `telegram:<n>` in memory. `tradeMs` from the quote's `as_of`,
- * `receivedMs` from its `receivedAt`, each to the send resolving; both `null` for a send the outlet queued, and for a replay. `replayed` marks an orphan sent late at the
- * ledger's first read ({@link findOrphans}). */
+ * `receivedMs` from its `receivedAt`, each to the send resolving; both `null` for a send the outlet queued, and for a
+ * late one. `replayed` marks an alert sent late: an orphan at the ledger's first read ({@link findOrphans}), or one
+ * whose send failed in transport and was tried again ({@link isTransportFailure}) - then `retried` holds the last
+ * failure's reason. `lost` marks one that never reached the phone and was named in the lost line - an orphan too old
+ * to replay, or a send that failed for {@link ALERT_REPLAY_MS}: it spends none of the hour's cap ({@link rebuildDay}).
+ * `note` is what the text the outlet took promised, its last line: `why` (`reason follows`) before a why turn,
+ * `follows` (`annotation follows`) before a plan check - absent when it promised neither, on a late send, and on an
+ * older record, which cannot say ({@link findCutReasons}). */
 export type AlertDelivered = {
   t: string;
   kind: "delivered";
@@ -499,6 +505,9 @@ export type AlertDelivered = {
   delivery: DeliverResult;
   latency: { tradeMs: number | null; receivedMs: number | null };
   replayed?: true;
+  retried?: string;
+  lost?: true;
+  note?: "why" | "follows";
 };
 
 /** One batch of capped alerts: sent, or dropped when it fell due under OFF or MUTE. */
@@ -544,13 +553,62 @@ export function isAlertRecord(x: unknown): x is AlertRecord {
 
 /* ---------- the rebuild ---------- */
 
-/** How old an orphan may be and still be sent late at the ledger's first read: ten minutes (spec §16 H2). */
+/** How old an orphan may be and still be sent late at the ledger's first read: ten minutes (spec §16 H2). Also how
+ * long, from its decision, a send that failed in transport is tried again before it is named lost. */
 export const ALERT_REPLAY_MS = 600_000;
+/** How long after a send that never reached the account (`unreached`, {@link transportFailureOf}) the watch tries
+ * again - each tick sees whether it is due: the US poll's cadence, so at most 30 tries in {@link ALERT_REPLAY_MS}. */
+export const ALERT_RETRY_MS = 20_000;
+/** How many times a send the account did not answer (`unanswered`) is tried again, counting every such failure: the
+ * account may have sent each one, so each try is a possible copy. */
+export const ALERT_UNANSWERED_TRIES = 2;
+/** How long after a send the account did not answer the watch tries again; twice that after a second. */
+export const ALERT_UNANSWERED_BACKOFF_MS = 60_000;
+/** How long a line the watch owes the phone - the one naming lost alerts - is tried again before it is dropped. */
+export const LOST_LINE_MS = HOUR_MS;
+
+/** How a send failed in its transport: `unreached` when the request never reached the account (a refused
+ * connection), so a try again cannot be a copy; `unanswered` when the account was asked and did not answer, so it may
+ * have sent it. */
+export type TransportFailure = "unreached" | "unanswered";
+
+/** src/phone.ts's words, through src/desk-conversation.ts `sendOut`: a request the account could not be asked, and
+ * within it a connection the account's port refused; and the outlet's own minute. */
+const NOT_ASKED = "send failed: the account could not be asked: ";
+const REFUSED_RE = /\bECONNREFUSED\b/;
+const OUTLET_LATE = "the outlet did not answer in ";
+
+/**
+ * How a delivery failed in its transport ({@link TransportFailure}), else `undefined` - the answer is final, the send's
+ * last word. `unreached`: `send failed: the account could not be asked: …` with a refused connection (`ECONNREFUSED`),
+ * as while the account restarts. `unanswered`: any other `could not be asked` - `the account did not answer in 30 s`, a
+ * connection closed under the request - and `the outlet did not answer in 60 s`. Final: sent, queued, each deliberate
+ * hold - `paused`, `no phone`, the account's (`quiet hours`, `not routed`, `nothing connected`), the pause that could
+ * not be read, the desk that could not load - the watch's own (`the face shut down`, `lost to a restart`, `muted`),
+ * and every other `send failed: …`: the account's own refusal in its words (`Telegram refused the message …`, a
+ * request it does not take, `the account layer is not mounted`) or an answer that is none, which a try again would
+ * only repeat. An `unanswered` try can be a copy - a send carries nothing that makes it once (src/phone.ts posts
+ * `{kind, text, replyTo?, network?}` and the account numbers each post afresh) - so src/watch.ts tries one at most
+ * {@link ALERT_UNANSWERED_TRIES} more times, each marked late.
+ * @param d - what `deliver` answered.
+ */
+export function transportFailureOf(d: DeliverResult): TransportFailure | undefined {
+  if (!("undelivered" in d)) return undefined;
+  const reason = d.undelivered;
+  if (reason.startsWith(NOT_ASKED)) return REFUSED_RE.test(reason.slice(NOT_ASKED.length)) ? "unreached" : "unanswered";
+  return reason.startsWith(OUTLET_LATE) ? "unanswered" : undefined;
+}
+
+/** Whether a delivery failed in its transport ({@link transportFailureOf}). */
+export function isTransportFailure(d: DeliverResult): d is { undelivered: string } {
+  return transportFailureOf(d) !== undefined;
+}
 
 /**
  * The orphans in `alerts.jsonl` (spec §16 H2): each `send` decision of the last 36 hours with no `delivered` record
- * for its id - a restart came between the watch's two writes. One younger than {@link ALERT_REPLAY_MS} is to be
- * replayed, sent late; an older one is lost, named in one line. Each list in the ledger's order.
+ * for its id - a restart came between the watch's two writes, or while its send, failed in transport, waited to be
+ * tried again ({@link isTransportFailure}). One younger than {@link ALERT_REPLAY_MS} is to be replayed, sent late; an
+ * older one is lost, named in one line. Each list in the ledger's order.
  * @param records - the file's lines, parsed; anything not a record is skipped.
  * @param now - the time of the read.
  */
@@ -574,13 +632,82 @@ export function findOrphans(records: readonly unknown[], now: number): { replay:
   return { replay, lost };
 }
 
+/** How old a reason a restart cut may be - from its post's opening, else its first alert's delivery - and still get
+ * its line at the ledger's first read: an hour. An older one is closed with its record alone. */
+export const CUT_LINE_MS = HOUR_MS;
+
+/** A pass whose reason - a why turn or a plan check - the phone was promised and a restart cut ({@link findCutReasons}):
+ * its alerts in the post's order, the session its turn ran on (`""` for a post that never opened), the message its
+ * line replies to - its first alert's first sent id, none when the outlet queued that alert - when the promise was
+ * last carried (`at`: the post's opening, else the first alert's delivery), and whether that is recent enough for a
+ * line ({@link CUT_LINE_MS}). */
+export type CutReason = { pass: string; alerts: AlertHit[]; sessionId: string; replyTo?: string; at: number; line: boolean };
+
+/**
+ * The reasons a restart cut, in `alerts.jsonl` as a restart left it - each pass, once, with no `annotated` record:
+ * - **opened:** an `annotation` record `opened` - its turn was under way, and its run's end never noted;
+ * - **never opened:** an alert whose `delivered` record says its text promised a reason or a check (its `note`), which
+ *   reached the phone (sent or queued, never late), and which no `annotation` record names - its post was waiting on
+ *   the buffer or the lane when the face stopped. An older record names no note and is never taken for one.
+ * The opened ones first, then the others by their pass, each in the ledger's order.
+ * @param records - the file's lines, parsed; anything not a record is skipped.
+ * @param now - the time of the read.
+ */
+export function findCutReasons(records: readonly unknown[], now: number): CutReason[] {
+  const hits = new Map<string, AlertHit>();
+  const delivered = new Map<string, AlertDelivered>();
+  const answered = new Set<string>();
+  const named = new Set<string>();
+  const opened: AlertAnnotation[] = [];
+  for (const r of records) {
+    if (isRecord(r) && r.kind === "annotated" && isText(r.pass)) {
+      answered.add(r.pass);
+      continue;
+    }
+    if (!isAlertRecord(r)) continue;
+    if (r.kind === "alert") hits.set(r.id, r);
+    else if (r.kind === "delivered") delivered.set(r.id, r);
+    else if (r.kind === "annotation") {
+      for (const id of r.alerts) named.add(id);
+      if (r.result === "opened") opened.push(r);
+    }
+  }
+  const replyOf = (id: string | undefined): string | undefined => {
+    const d = id === undefined ? undefined : delivered.get(id)?.delivery;
+    const first: unknown = d !== undefined && "sent" in d && Array.isArray(d.sent) ? d.sent[0] : undefined;
+    return isText(first) ? first : undefined;
+  };
+  const out: CutReason[] = [];
+  const add = (pass: string, alerts: AlertHit[], sessionId: string, at: number): void => {
+    const replyTo = replyOf(alerts[0]?.id);
+    out.push({ pass, alerts, sessionId, ...(replyTo === undefined ? {} : { replyTo }), at, line: now - at < CUT_LINE_MS });
+  };
+  const cut = new Set<string>();
+  for (const a of opened) {
+    if (answered.has(a.pass) || cut.has(a.pass)) continue;
+    cut.add(a.pass);
+    add(a.pass, a.alerts.flatMap((id) => hits.get(id) ?? []), a.sessionId ?? "", Date.parse(a.t));
+  }
+  const waiting = new Map<string, { alerts: AlertHit[]; at: number }>();
+  for (const h of hits.values()) {
+    if (h.pass === "" || named.has(h.id) || answered.has(h.pass) || cut.has(h.pass)) continue;
+    const d = delivered.get(h.id);
+    if (d === undefined || (d.note !== "why" && d.note !== "follows") || d.replayed === true || "undelivered" in d.delivery) continue;
+    const w = waiting.get(h.pass);
+    if (w === undefined) waiting.set(h.pass, { alerts: [h], at: Date.parse(d.t) });
+    else w.alerts.push(h);
+  }
+  for (const [pass, w] of waiting) add(pass, w.alerts, "", w.at);
+  return out;
+}
+
 /**
  * The day as `alerts.jsonl` leaves it, from its `alert` and `batch` records of the last {@link REBUILD_WINDOW_MS}: a
  * key's reference is its newest record's `ref` (a record without one: its `date`), alerted, its `lastHitAt` that
  * reference's latest record not suppressed `cooldown`, its side unknown and nothing pending; `sends` the `send`
- * decisions within the hour, but for the `lost` ones - never sent, they spend none of the hour's cap, though each
- * still starts its key's cooldown; `pending` the `cap` alerts no batch lists held within the hour (an older one would
- * have batched by now, and is not restored).
+ * decisions within the hour, but for the lost ones - the orphans `lost` names and each whose `delivered` record says
+ * `lost` - never sent, they spend none of the hour's cap, though each still starts its key's cooldown; `pending` the
+ * `cap` alerts no batch lists held within the hour (an older one would have batched by now, and is not restored).
  * @param records - the file's lines, parsed; anything not a record is skipped.
  * @param now - the time of the rebuild.
  * @param lost - the ids of the orphans {@link findOrphans} found lost.
@@ -588,8 +715,10 @@ export function findOrphans(records: readonly unknown[], now: number): { replay:
 export function rebuildDay(records: readonly unknown[], now: number, lost: ReadonlySet<string> = new Set()): WatchDay {
   const alerts: { at: number; r: AlertHit }[] = [];
   const batched = new Set<string>();
+  const recordedLost = new Set(lost);
   for (const r of records) {
     if (!isAlertRecord(r)) continue;
+    if (r.kind === "delivered" && r.lost === true) recordedLost.add(r.id);
     const at = Date.parse(r.t);
     if (!Number.isFinite(at) || now - at > REBUILD_WINDOW_MS) continue;
     if (r.kind === "alert") alerts.push({ at, r });
@@ -606,7 +735,7 @@ export function rebuildDay(records: readonly unknown[], now: number, lost: Reado
       if (r.suppressed !== "cooldown") kd.lastHitAt = at;
       day.keys.set(r.key, kd);
     }
-    if (r.decision === "send" && !lost.has(r.id) && now - at < HOUR_MS && at <= now) day.sends.push(at);
+    if (r.decision === "send" && !recordedLost.has(r.id) && now - at < HOUR_MS && at <= now) day.sends.push(at);
     /* a held alert waits at most into the next ET hour for its batch: one older than an hour is not restored - no
      * send and no batch record for it - while the crossing state keeps the five days */
     if (r.suppressed === "cap" && !batched.has(r.id) && now - at < HOUR_MS && at <= now) day.pending.push({ id: r.id, t: at });

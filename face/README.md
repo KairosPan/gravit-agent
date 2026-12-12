@@ -340,8 +340,8 @@ phone bridge stops reading first, so the one conversation takes no text it
 would then refuse, and its claimed and queued phone texts are written as one
 `desk-carry` for the next boot. The ledger also records each pause and its
 lift, the one conversation, each desk session the face opens (the phone's only
-with `FACE_ROUTER=0`), each desk turn and each turn it refused ("The desk"
-below).
+with `FACE_ROUTER=0`), each desk turn and each turn it refused, and each text
+the account took for the phone, `phone-sent` ("The desk" below).
 
 **A second face uses a scratch home.** A face beside the service — a terminal
 `npm start`, a drill face — runs on its own home and port with the desk off and
@@ -1229,8 +1229,8 @@ init`.
 alert to the phone, it asks the memory which of the owner's lessons apply, as `gravit-face`,
 `main.ts` building the ask (`createAlertLessons`) and `installDesk` handing it to the watch. Asked:
 a hit of a level or a price rule, in either market, that the outlet took or queued. Not asked: a
-filing, an alert held by the hour's cap and sent with the next hour's batch line, an alert replayed
-after a restart, a hit with no quote or no positive price, a symbol off its market's shape. What
+filing, an alert held by the hour's cap and sent with the next hour's batch line, an alert sent
+late (replayed after a restart, or tried again after its send failed), a hit with no quote or no positive price, a symbol off its market's shape. What
 might be done is read from the desk's book and the hit's own quote: not held, `buy`; held and up on
 the day, `add`, `trim` and `hold`; held and down, `add`, `sell` and `hold`. The day's change is the
 quote's own change when it has one, else its price against its previous close, and only with neither
@@ -3058,8 +3058,9 @@ from the Slack DM (since plan B2), the time you wrote it; a photo, a file or a v
 `Chat with gravit is off on Telegram: Account › Identity turns it on.` (or `… on Slack: …`) and
 reaches no one — but the five commands below still reach the bridge, so the phone can always
 pause or mute. A phone text's answer and a command's reply go back to the network the text came
-through; a line no text names (a restart's cut-turn line, or a turn an older face recorded with
-no network) goes to every network the Chat with gravit row ticks. Five commands are the bridge's
+through; a line no text names (with `FACE_ROUTER=0` a restart's cut-turn line, or a turn an older
+face recorded with no network) goes to every network the Chat with gravit row ticks — the one
+conversation's restart line goes to the network of the text the restart cut. Five commands are the bridge's
 own, in any letter case, with or without `@<bot>` after them — **on Slack typed with `!`**
 (`!status`, `!pause 30m`, `!mute 30m`, `!new`, `!stop`), since Slack's composer keeps a leading
 `/` for its own commands (`/status` and `/mute` are Slack's built-ins); the account rewrites the
@@ -3067,7 +3068,7 @@ own, in any letter case, with or without `@<bot>` after them — **on Slack type
 
 | Command | What it does, and the reply |
 |---|---|
-| `/status` | `npm run service -- status`'s desk, pause and phone lines — with the budget, standing-order and watch lines after them — then `conversation <id>`, `tasks: <n> running, <m> waiting for you` and `desk turns today <n> (firings, annotations)`; with `FACE_ROUTER=0`, `desk session <id>` and `turns today <n>` instead |
+| `/status` | `npm run service -- status`'s desk, pause and phone lines — the phone's with what reached it today — with the budget, standing-order and watch lines after them — then `conversation <id>`, `tasks: <n> running, <m> waiting for you` and `desk turns today <n> (firings, annotations)`; with `FACE_ROUTER=0`, `desk session <id>` and `turns today <n>` instead |
 | `/pause` | pauses the desk until a terminal resumes it: `paused; a terminal resumes it: npm run desk -- resume` — what a pause stops is "The pause" below |
 | `/pause 30m` (`Nm`, `Nh`, `Nd`) | pauses it for that long: `paused until 14:33 ET; …`; any other argument pauses nothing and says how to write one |
 | `/mute 30m` (`Nm`, `Nh`, `Nd`) | silences the watch's alerts for that long ("The watch" below): `alerts muted until 14:33 ET; detection and the ledger go on. A terminal lifts it: npm run desk -- unmute`; no or a bad duration mutes nothing and says `mute needs a duration: /mute 30m, /mute 2h or /mute 1d` |
@@ -3099,7 +3100,9 @@ or someone else with the token — and `status` says `telegram conflict at …`;
 30 s and polls again. A revoked or mistyped token fails every poll, and `status` says `telegram
 poll failing since <time>: <reason>` until a poll answers. An account that does not answer the
 face is `the account has not answered since <time>: <reason>` on the phone line, and what the desk
-meant to send meanwhile is `send failed` in the ledger: the face queues nothing. Every value of a
+meant to send meanwhile is `send failed` in the ledger: the face queues nothing, but for the watch's
+alerts and batch lines, which it tries again for 10 minutes, and its lines naming lost alerts or a check a restart cut
+("The ledgers", under the watch). Every value of a
 key in the face's environment goes out as `<secret>`, the token as `<token>`.
 
 **A card waiting.** When Gate 2 raises a card for a seat write (`src/orders.ts`), a face with the
@@ -3108,7 +3111,9 @@ waiting in gravit` (`src/card-notice.ts`). You answer the card in the browser; t
 button. The notice carries no link: every link becomes `<link>` and every `.` not between two digits
 becomes `·` — `evil.com` reads `evil·com`, `NVDA.US` `NVDA·US` — so nothing in it is tappable. The
 account's Guard card for the same write sends a notice of its own, so one seat write is two notices;
-the Cards waiting row and quiet hours decide both, and `/pause` and `/mute` hold neither.
+the Cards waiting row and quiet hours decide both, and `/pause` and `/mute` hold neither. A card
+left unanswered for 30 minutes closes, not approved ("Gate 2 on the seat's writes"), and no second
+notice follows: the phone's last word on it is that it waits.
 
 **A lost phone.** The account admits by your user id, not by the device, so a phone that is still
 signed in to your Telegram account keeps talking to gravit — since one entry's plan 3 with the web
@@ -3119,6 +3124,18 @@ Cut it off at once. Rotating the token does not stop it. End that device's sessi
 Disconnect… Telegram in Account › Identity until you can. Rotate the token — @BotFather's
 `/revoke`, then connect again with the new one — only when the token itself leaked: whoever holds it can read what you send the bot, through `getUpdates` or a
 webhook of their own, which the face sees only as a 409 (`conflict at …`).
+
+**What reached the phone today.** Every text the face sends the phone goes through the account's one client, and
+each one the account takes — sent, or all of it queued in its outbox — is a `phone-sent` line in `events.jsonl`
+saying what it was: `alert` (late ones too), `check` (an alert's why or annotation), `line` (a lost, cut or restart
+line), `lessons`, `notice` (the watch's own lines), `firing` (a standing order's brief or report, and its clock's
+lines), `card` (Gate 2's notice), `answer` (gravit's answer to a phone text), `report` (a task's report to the phone
+that asked), `other` (the bridge's own replies — `/status`, the paused line — and, with `FACE_ROUTER=0`, the desk
+session's answers). `GET /data/desk/status` counts today's, New York's day, as `phoneToday` — `{date, total, queued,
+by}` — and `npm run service -- status` and `/status` say it under the phone line: `phone today: 14 sent (1 still
+queued) - 3 alerts, 1 check, 2 answers, …`, or `phone today: none sent`. A text the pause or the account held back is
+not counted, nor are the watchdog's messages, which the account sends itself. It only counts: nothing is capped. The
+Desk screen does not show it.
 
 **The pause.** The switch is a file, `$DSH_HOME/face/desk/OFF`. While it is there a phone text
 opens no turn and gets `paused since 14:03 ET by telegram until 16:03 ET; a terminal resumes it:
@@ -3336,7 +3353,16 @@ route, behind the instruction-chain fence, under the turn's 10-minute deadline. 
 confirmed, the face's rules — the first line a headline of at most 80 characters with its number
 (`1 idea: long AMD`, `No ideas`), then a blank line and the report, every figure with its source
 and time, ending with its sources under `来源：`, one a line, each with its link (none for
-`desk_quotes` or a desk file) — and the desk's state while the watch runs. Its message's source is `routine`, so its
+`desk_quotes` or a desk file); and, when the last report is quoted, what is new since it, in one
+line when nothing is —, then the routine's last report, and the desk's state while the watch runs.
+Each run is a fresh agent, so its last report is all it knows of the runs before: the latest
+`report` line of that routine in `routines.jsonl` (the current file; a rotation carries today's
+runs alone), headed `Your last report, written <time>:`, its headline, a blank line and its body
+cut together at 1,000 characters and quoted as data (`<<<desk-data …>>>`, every line starting `[`
+or `<<<` given a leading space, so a page the report quoted can neither close the quote nor pass
+for a head). A routine with no report yet is woken without one, and so is a run whose ledger
+cannot be read, with one line, and a test run (**Test**): run by hand, it reports whole, not what
+is new since the last slot. Its message's source is `routine`, so its
 `desk-turn` in `events.jsonl` carries `source: "routine"`, which the cap counts. A one-line answer
 is the headline alone (the first line, trimmed, with markdown's bold markers `**` taken out, cut at 80 characters); a
 longer one is a report too — a `report` line in `routines.jsonl` (its
@@ -3814,7 +3840,16 @@ fall whose names cross on different polls is one reply, at most one turn late. I
 as a reply to the first alert, within its 240 s deadline (90 s until the why-it-moved plan), and
 goes `urgent`, through quiet hours, when its alerts did. Its own failures come as replies too:
 `timed out after 4 min; a card or a long tool was pending`, `the desk could not annotate this
-alert: <error>`, `the desk's check of this alert ended with no text`. Alerts the hourly cap holds
+alert: <error>`, `the desk's check of this alert ended with no text`. A check a restart cut — its
+turn under way, or its post still waiting, when the face stopped or crashed — is answered by the
+next face as soon as it reads the ledger: `a restart cut the desk's reason for NVDA watch-nvda
+10:15 ET; reply to the alert to ask again` (`check of` for a plan check), as a reply under the
+alert while the cut is under an hour old, and an `annotated` record of outcome `restart` either
+way, so it is said once and the Feed stops showing it as running. A line the account fails is
+tried again as a failed alert is (under "The ledgers"), the record written once it goes, or alone
+when the hour runs out. A post that never opened is
+found by the alert's `delivered` record, which keeps what its last line promised (`note`: `why` or
+`follows`); a record written before that field is not guessed at. Alerts the hourly cap holds
 for the batch get no turn — by then the reason is late; reply to ask. The budget stops annotations, never alerts; a paused desk sends neither, and each
 alert is still recorded (`suppressed: off`). Before each of your phone texts, while the desk
 session is idle, the face adds `[desk · state · <HH:MM ET>]` — every holding, the levels within
@@ -3953,14 +3988,33 @@ second face on another home reading the same account would watch too — start i
 
 **The ledgers.** `$DSH_HOME/face/desk/alerts.jsonl` holds every alert with its gate's decision, its
 delivery and latency, each batch and each annotation, with the lane's `annotated` record of each
-check (its reply cut at 2,000 characters, `cut: true` when it was longer, and the `sources` of gravit's own
+check (its reply cut at 2,000 characters, `cut: true` when it was longer, outcome `restart` when the next face closed
+a check a restart cut, and the `sources` of gravit's own
 `来源` blocks parsed whole before the cut: outlet, time, title and link, at most twelve); `filings.jsonl` the filings' baseline and
 every filing seen; `pictures.jsonl` and `pictures/` the links' pictures ("The links' pictures", under the desk's
 routes); `events.jsonl` each mute, each file load and each page a desk turn opened. A
 restart rebuilds the watch from the last five days of `alerts.jsonl`, so no gap fires twice, a
 long weekend does not forget Friday's after-hours alert, and the cooldowns and the hour's count
 hold (R75 has the edges); an alert a restart caught before it was sent goes late, `late: the face restarted …`, when
-it is younger than 10 minutes, and is named lost in one line otherwise (spec §16 H2, R92). The pre-close brief lists the alerts and filings since the last brief, and `desk_state`
+it is younger than 10 minutes, and is named lost in one line otherwise (spec §16 H2, R92). An alert whose send failed
+on the way to the account has no `delivered` record yet, and the watch tries it again, late, as `late: the first
+send of this alert failed (raised <time>)` with no check after it, recording it `replayed` with the failure under
+`retried`. How often depends on how it failed. A connection the account refused (`send failed: the account could
+not be asked: … ECONNREFUSED`, as while the account restarts) never reached it, so it is tried every 20 s or so. An
+account that was asked and did not answer (`… the account did not answer in 30 s`, `the outlet did not answer in
+60 s`, as when it hangs) may have sent it, so it is tried at most twice more, a minute and then two minutes on — at
+most three copies if the account sends them all when it wakes, the later ones marked late. After either, nothing
+waiting is tried until that wait is over, so the account is asked once a round; each round goes in the order the
+sends failed and stops at its first failure. Still unsent 10 minutes after it was raised, an alert is recorded
+`lost` with its last reason and leaves the hour's count, and the phone is owed one line, `1 alert could not be sent
+in 10 minutes: NVDA stop 10:21 ET`, tried the same way until it goes or an hour passes. A batch line is tried again
+the same way, and recorded with its last reason past the 10 minutes. While you are muted, a waiting alert is
+recorded `muted` and leaves the hour's count, and a waiting batch is dropped, neither sent. Final as before, never tried again: a hold (paused, quiet
+hours, not routed, nothing connected, no phone) and the account's own refusal in its words (`Telegram refused the
+message …`). The watch tries nothing while its lease cannot be written, so a send can then wait past its 10 minutes;
+a face that loses the lease drops what it was trying, one log line each, to the face that took it, whose first read
+finds those alerts as orphans. A restart while one waits leaves it with no `delivered` record, an orphan the next face
+sends late; a line still owed is dropped. The pre-close brief lists the alerts and filings since the last brief, and `desk_state`
 carries the watch's state. Each market's watch status carries `lastPollAt` (its last poll's start), `lastGoodPollAt` (its last poll that priced a quote, kept across failed polls, absent before the first in this run) and `lastError` (why its last poll failed, cleared by a good one); the Desk page reads them from `/data/desk/status`.
 
 **In the browser: the Desk screen** ("In the browser" above). Its notice line carries the watch's
@@ -4037,9 +4091,12 @@ right column reads `Nothing under way`); History and the strategies' records sti
 **The phone and the desk's lines** (since plan 3, `../docs/superpowers/plans/2026-11-09-one-entry-3-desk.md`).
 Your phone reaches this conversation too ("The desk" above): a text arrives as your own bubble under
 a `Phone · Telegram` (手机) chip, it is your turn as a browser prompt is — so it may start a task,
-whose line names the phone as its origin — and gravit's answer goes back to that phone. A text sent
-while a turn runs waits for it and is answered once, after it; the bridge's retries never open a
-second turn (the message's id is the key). A task asked for from the phone reports to that phone as
+whose line names the phone as its origin — and gravit's answer goes back to that phone. Texts sent
+while a turn runs wait for it, and for what was queued before the last of them, and are answered
+together in one turn — "NVDA?", "and AMD", "forget it, AMD first" get one reply, not three — as one
+bubble holding each text, and the reply goes to the network the last of them came through; a text
+sent while nothing runs is answered at once, with any text a failed turn left unanswered.
+The bridge's retries never open a second turn (each text's id is its key). A task asked for from the phone reports to that phone as
 well as here. What the desk sent the phone — a firing's brief or report, an alert, an annotation — is
 a line here too, under a `Scheduled` (定时) or `Watch` (盯盘) chip, its first line as the summary (markdown's
 bold markers `**` dropped there, the body below as written) and the rest folded under it: it starts no turn, it is quoted between `<<<desk-data …>>>` fences that
@@ -4049,7 +4106,14 @@ page's plan 1 it holds tasks and approvals only, and the alerts and the standing
 Desk screen ("The desk" above; `GET /data/tasks` still carries its `desk`). A restart while a phone text is
 queued, claimed or being answered answers it once after the boot: a graceful stop writes it to the
 ledger as a `desk-carry`, and the next boot sends it again, `(carried over a restart)`, with the cut
-turn's restart line.
+turn's restart line. A crash — a `kill -9`, an out-of-memory kill, a power loss — writes no carry:
+the texts still queued are sent again from the inbox dsh kept, and the turn it cut while a phone
+text was in it gets `a restart cut your message of <time> before it was answered; send it again`
+once, on the network that text came through, recorded in `events.jsonl` as a `desk-turn` with
+`"cancel":"restart"` and `"wallMs":0` — the one `desk-turn` the conversation writes — once the line
+went. When the Account is not answering yet (the Mac rebooted, the Account restarting), a restart
+line is tried again every minute for an hour after the boot, one line in the face's log saying so;
+past the hour it is given up with one more line.
 
 **What to ask it.** A question — "what is AAPL at", "what does <name>'s status say" (`<name>` a strategy the
 memory holds) — it answers itself. A piece of work — "check <name>'s levels against today's prices
@@ -4202,7 +4266,10 @@ running, and at least one standing order armed. Hard-reload the page first.
    once, then `npm run service -- restart`. PASS: after the boot the phone gets `a restart cut your
    message of <time> before it was answered; send it again` for the first and an answer for the
    second, each once; `events.jsonl` has a `desk-carry` before the `shutdown` and a `desk-carried`
-   after the boot.
+   after the boot. Then again with `kill -9 <pid>` (the pid `status` prints) in place of the
+   restart. PASS: the same two, each once, the line on the network the first text came from;
+   `events.jsonl` has no `desk-carry` for that run, and a `desk-turn` with `"cancel":"restart"` and
+   `"wallMs":0` after the boot.
 
 **PASS is steps 1–7.** Record the date, the commit, the network and what each step met in
 `DEVELOPMENT.md` §7.4's one-entry plan 3 row. With `FACE_ROUTER=0` the phone is the desk
@@ -5931,6 +5998,28 @@ human said yes. The card's text is the order itself — `Account seat - <tool>:
 side=… usd=… symbol=… venue=…`, sent as both the audit `reason` and the display
 text, so whichever a client draws, it names the order.
 
+**A card lives 30 minutes** (`src/order-card-expiry.ts`, `ORDER_CARD_TTL_MS` in
+`src/orders.ts`), as the Account's own Guard card does: one left unanswered that
+long was raised for a plan that may no longer stand. dsh's approval seam has no
+timeout, and a request is withdrawn only by aborting its own signal, which dsh
+takes from the caller; so beside the ask listener, on the same `approval` fiber,
+an `approval/request` listener (prepended) hands the answerers a copy of each
+order card's request whose signal is the caller's joined to the card's own, and
+races their answer against the card's timer. An answer inside the 30 minutes —
+approve, reject — passes as it is; a `/stop` or a shutdown ends the card as
+before. At 30 minutes the card is withdrawn — every tab gets the gateway's
+`cancel`, so the card reads closed in the thread and leaves the task rail, and a
+click after that finds nothing to answer — and the request answers `cancelled`:
+the log holds `approval/asked` and `approval/decided` `cancelled`, the guard finds
+no grant, and the memory's gate marks the card answered and writes nothing in
+your name, as for a stop. A `tools/post-execute` listener then words the refusal
+gravit reads: `<tool>: its approval card went unanswered for 30 minutes and
+expired, so the order does not run - nobody approved or refused it; tell the
+operator the card expired, and do not place the order again unless they ask.` A
+worker runs unattended: told to propose again, it could raise a card, and a phone
+notice, every 30 minutes with nobody there. The phone hears nothing more of the
+expired card: its notice said a card waits, and in gravit the card reads closed.
+
 The guard reads the log through `snapshotEvents()`, because 0.2.0 removed the
 `Session.events` getter it used to read — and that removal failed silently: the
 read went `undefined`, and every APPROVED order was denied as though nobody had
@@ -7546,6 +7635,39 @@ the date, the commit, step 1's two times, step 2's lines and step 3's line and i
 
 **Not yet run.** The automated half passes 2026-11-02; launchd, the phone and a real model are the
 operator's.
+
+### After the silent-loss fixes: a send the account missed, a check a restart cut
+
+**The automated half.** `npm test` runs the cases in `watch`, `watch-eval`, `alert-text`,
+`desk-feed`, `desk` and the client's `desk-feed-view`. What only this drill checks: a real account
+that stops answering and comes back, and a real why turn a real restart cuts.
+
+1. **A send the account missed.** Put a level a hair from its price, and take the account away
+   while the level crosses: `launchctl bootout gui/$(id -u)/com.buyer-agent-demo.account`, then,
+   a minute later, `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.buyer-agent-demo.account.plist`.
+   PASS: within about 20 s of the account answering, the phone gets `late: the first send of this
+   alert failed (raised <time>)` over the alert's text, and nothing follows it; `alerts.jsonl` has
+   one `delivered` record for the alert, with `"replayed":true` and `"retried":"send failed: …
+   ECONNREFUSED …"`. Again, kept away past ten minutes: PASS: the record says `"lost":true` with the
+   last reason, and the line `1 alert could not be sent in 10 minutes: …` arrives once, after the
+   account is back. Then freeze it instead, `kill -STOP <pid>` (`launchctl list | grep
+   buyer-agent`) for four minutes, and `kill -CONT <pid>`: PASS: the alert is tried three times
+   in all (the first send, a minute on, two more minutes on), and the phone gets at most that many
+   copies.
+2. **A check a restart cut.** Let a US move rule cross (its alert ends `reason follows`) and,
+   inside the why turn's first minute, `npm run service -- restart`; do it again with `kill -9
+   <pid>`. PASS each time: soon after the boot, a reply under the alert, `a restart cut the desk's
+   reason for <SYMBOL> <rule> <time>; reply to the alert to ask again`; `alerts.jsonl` has the
+   pass's `annotated` record with `"outcome":"restart"`; the Desk's card says `a restart cut
+   gravit's check of this one`; a reply to the alert gets the reason; another restart sends
+   nothing more. With the account stopped across the restart, the line comes once it is back,
+   within the hour.
+
+**PASS is steps 1 and 2.** Record the date, the commit and the lines in `DEVELOPMENT.md` §7.4's
+**Desk** rows.
+
+**Not yet run.** The automated half passes 2026-12-12; the account, the phone and a real model are
+the operator's.
 
 ### After plan B1a: the phone through the account
 

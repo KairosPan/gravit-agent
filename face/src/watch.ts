@@ -15,7 +15,9 @@
  * for a book that names something to watch, a check re-read only when a book file's stamp or the ET date changed.
  *
  * THE TICK, every {@link WATCH_TICK_MS}, each step caught - one `gravit-face: desk: watch <step>: <reason>` line per
- * distinct failure - and the next tick always armed: the lease; the ET date's line memories; the files (ruling 8:
+ * distinct failure - and the next tick always armed: the lease - the tick ends there when it fails or another face
+ * holds it; the ET date's line memories; a round of the sends that failed, when one is due (A SEND THAT FAILED,
+ * below); the files (ruling 8:
  * `desk/levels.yml`, every `strategies/<name>/levels.yml`, `desk/holdings.yml`, `desk/rules.yml`, re-read on an
  * mtime or size change and on each new ET date, a broken file keeping its last good load, one line per distinct
  * change); an expired mute lifted; nothing to watch is `idle`, and the tick stops there - no calendar, no poll, no
@@ -30,7 +32,8 @@
  *
  * A PASS is one market's poll - one snapshot over that market's ids alone - or one filings poll. Its hits are judged
  * synchronously and go on the send chain in order: the flags read once (OFF and MUTE, then the budget when an alert
- * would be annotated), each hit recorded with its gate's decision, each send delivered and its delivery recorded, and
+ * would be annotated), each hit recorded with its gate's decision, each send delivered and its delivery recorded - or,
+ * failed in transport, held to be tried again (A SEND THAT FAILED) - and
  * then its posted alerts - an annotated hit that is a US price move (a why post: its headlines from the Market since
  * its reference close and its 8-K filings of the last 24 h, each read bounded at {@link WHY_READ_MS}, and the
  * read-through it asks for, {@link WatchDeps.readThrough}) or has a plan to
@@ -48,8 +51,53 @@
  * decision and its send. At the ledger's first read each is handled once, on the send chain ahead of any pass: one
  * younger than src/watch-eval.ts `ALERT_REPLAY_MS` is delivered late (alert-text.ts `lateAlertText`) and recorded
  * `replayed`, with no annotation post - a check would read a market that has moved; the older ones are one line
- * (`lostAlertsLine`) and each a `{ undelivered: "lost to a restart" }` record, left out of the hour's cap though
- * still in their keys' cooldowns. Whatever `deliver` answers is recorded, a pause's hold among them.
+ * (`lostAlertsLine`) and each a `{ undelivered: "lost to a restart" }` record marked `lost`, left out of the hour's
+ * cap though still in their keys' cooldowns. Whatever `deliver` answers is recorded, a pause's hold among them - but a
+ * failure in transport, which waits to be tried again as below: a replay under its restart line, the lost line as a
+ * line owed. Once dispose has begun nothing more is sent or recorded, and what is left stays an orphan.
+ *
+ * A SEND THAT FAILED. A delivery that failed in transport is not the send's last word. src/watch-eval.ts
+ * `transportFailureOf` says how it failed: `unreached`, a connection the account's port refused (`send failed: the
+ * account could not be asked: … ECONNREFUSED`, as while it restarts), which cannot have sent anything; `unanswered`,
+ * the account asked and silent (`… the account did not answer in 30 s`, a connection closed under the request, `the
+ * outlet did not answer in 60 s`), which may have. Any other answer is final: a hold, `paused`, `no phone`, `the face
+ * shut down`, and every other `send failed: …` - the account's own refusal in its words, the same at every try. On a
+ * transport failure no `delivered` record is written; the alert waits in memory, and a tick tries it again, late
+ * (alert-text.ts `lateAlertText`, `send`): an unreached one `ALERT_RETRY_MS` (20 s) later, as long as it fails so; an
+ * unanswered one at most `ALERT_UNANSWERED_TRIES` (two) more times, a minute and then two later, and then not at all.
+ * After any such failure no waiting send is tried for that first wait: a dead or hung account is asked once a round,
+ * not once a send - one round at a time on the send chain, in the order they failed, each stopping at its first
+ * failure. A round reads OFF and MUTE once: muted, a waiting alert is recorded `{ undelivered: "muted" }` and a batch
+ * dropped, none sent. Sent, or answered any other way, the alert is recorded as a replay is - `replayed`, with
+ * `retried` the last failure's reason - with no post, no lessons and no note; still unsent `ALERT_REPLAY_MS` after its
+ * decision, it is recorded `lost` with its last reason and given back its place in the hour's cap, and the alerts a
+ * round gives up are owed one line (`lostAlertsLine`, `send`), which waits as any send does - tried until it is
+ * answered or `LOST_LINE_MS` (an hour) has passed, an unanswered one at most twice more - then dropped with one log
+ * line. A replay at the first read goes the
+ * same way under its restart line; a batch is sent again as it was and, past the window, recorded with its last reason
+ * and no line. The tries stop at dispose - nothing more is recorded, so the next first read takes an alert as an
+ * orphan and a batch's alerts as held - and when another face holds the lease, which takes them as its orphans: this
+ * face drops each with one log line. A tick that cannot write the lease stops before the retry step, so a send can
+ * wait past its ten minutes, and is given up at the first round after the lease is back. At most the hour's sends
+ * wait. A try after an unanswered send can be a second copy, marked late - a send carries nothing that makes it once
+ * (src/phone.ts), the risk the orphans' replay takes too - so a hung account that sends everything when it wakes
+ * gives the phone at most three copies of one alert, two of them late; a line owed whose account was silent is in
+ * memory alone, and a restart before it goes drops it.
+ *
+ * THE CUT REASONS. An alert that said `reason follows` or `annotation follows` promised the phone a reply, and a stop
+ * - a crash, or a graceful one: src/annotator.ts sends and notes nothing for a turn it cuts - can leave it with none.
+ * At the ledger's first read, after the orphans, src/watch-eval.ts `findCutReasons` names each such pass with no
+ * `annotated` record: one whose `annotation` was `opened`, and one never posted - an alert whose `delivered` record
+ * keeps the `note` its text ended with (sent or queued, never late), named by no `annotation`: its post was on the
+ * buffer, or waiting on the lane, when the face stopped. A refusal the lane answers once dispose has begun is left
+ * unrecorded for this, as its line could not go. Each is closed once, on the send chain: younger than
+ * src/watch-eval.ts `CUT_LINE_MS`, one line as a reply under its first alert, as the lane's reply would have gone
+ * (alert-text.ts `cutReasonLine`: `a restart cut the desk's reason for NVDA watch-nvda 10:15 ET; reply to the alert to
+ * ask again`); then, young or old, an `annotated` record of outcome `restart` - its line's ids, the line - which is the
+ * once: no later read finds it again. A line that fails in transport writes no record and waits as a failed send does
+ * (A SEND THAT FAILED) until `CUT_LINE_MS` from the cut, when the record goes alone. A reply to the line or the alert carries both (`contextFor`). An older
+ * `delivered` record names no note, so a post a stop cut before this change is not guessed at; and a turn whose reply
+ * went just before a crash, its record not yet written, gets the line after its reply.
  *
  * A SHARES PAST THE XSHG TABLE. A failed A-share calendar answer once the Beijing date is past `XSHG_COVERED` is no
  * missing calendar: the session is 09:30-15:00 Beijing on a weekday, marked `uncovered`, said once per Beijing date.
@@ -62,7 +110,8 @@ import { lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { withFileLock, writeFileAtomic } from "@deepseek-ai/dsh-atomic-write";
 import {
-  alertText, annotationPost, batchText, lateAlertText, lostAlertsLine, priceStamp, stateBody, WATCH_LINES, whyPost, type DeskStateView, type NearView, type WhyContext,
+  alertText, annotationPost, batchText, cutReasonLine, lateAlertText, lostAlertsLine, priceStamp, stateBody, WATCH_LINES, whyPost, type DeskStateView, type LateCause,
+  type NearView, type WhyContext,
 } from "./alert-text.ts";
 import { listChannelDirs } from "./channels.ts";
 import {
@@ -91,9 +140,10 @@ import type { AlertLessonsAnswer } from "./memory-alert.ts";
 import { READ_THROUGH_NEVER, type ReadThroughAsk, type ReadThroughEvent, type ReadThroughLane } from "./readthrough-lane.ts";
 import { idOf, type Market } from "./symbols.ts";
 import {
-  AFTER_HOURS_MS, alertId, batchDue, batchId, CLOSE_PRINT_MS, emptyDay, evaluatePass, findOrphans, gate, isAlertRecord, passId, priceKeys, REBUILD_WINDOW_MS, rebuildDay, snapOf,
-  takeBatch, watchQuoteOf,
-  type AlertAnnotation, type AlertBatch, type AlertDelivered, type AlertHit, type AlertRecord, type Hit, type PriceKey, type WatchDay, type WatchQuote,
+  AFTER_HOURS_MS, ALERT_REPLAY_MS, ALERT_RETRY_MS, ALERT_UNANSWERED_BACKOFF_MS, ALERT_UNANSWERED_TRIES, alertId, batchDue, batchId, CLOSE_PRINT_MS, CUT_LINE_MS, emptyDay,
+  evaluatePass, findCutReasons, findOrphans, gate, isAlertRecord, LOST_LINE_MS, passId, priceKeys, REBUILD_WINDOW_MS, rebuildDay, snapOf, takeBatch, transportFailureOf,
+  watchQuoteOf, type TransportFailure,
+  type AlertAnnotation, type AlertBatch, type AlertDelivered, type AlertHit, type AlertRecord, type CutReason, type Hit, type PriceKey, type WatchDay, type WatchQuote,
 } from "./watch-eval.ts";
 import { XSHG_COVERED } from "./xshg-clock.ts";
 
@@ -165,7 +215,8 @@ export interface WatchDeps {
   clock: DeskClock;
   deliver: DeskConversation["deliver"];
   /** Note an alert or a batch `deliver` did not refuse as a line in gravit's one conversation (src/conversation.ts
-   * `note`, through src/desk.ts); none when absent - and never a late replay or the lost line. */
+   * `note`, through src/desk.ts); none when absent - and never a late send (a replay, or a send tried again) or a lost
+   * line. */
   note?: (line: DeskLine) => void;
   post: Annotator["post"];
   budget: () => Promise<BudgetState>;
@@ -174,7 +225,7 @@ export interface WatchDeps {
   idle?: () => Promise<void>;
   readThrough?: Pick<ReadThroughLane, "ready" | "given">;
   /** The owner's lessons on a price alert the phone got (src/memory-alert.ts `createAlertLessons`), asked beside the
-   * send chain once its delivery is recorded - never for a filing, a batch or a late replay; none, nothing asked. */
+   * send chain once its delivery is recorded - never for a filing, a batch or a late send; none, nothing asked. */
   lessons?: (hit: AlertHit) => Promise<AlertLessonsAnswer | undefined>;
   pid?: number;
   alive?: (pid: number) => boolean;
@@ -275,13 +326,15 @@ export interface WatchStatus {
  * (`<network>:<id>`; an older record's numbers read as `telegram:<n>`) - none when the reply was held back or queued -
  * the reply, at most 2,000 characters, and `directions`, the ids of the read-through blocks appended to it - absent when
  * none. `sources` are the refs of gravit's own 来源 blocks, parsed whole before the cut - absent when none - and `cut` is
- * `true` when the reply was longer than 2,000 characters, absent otherwise. */
+ * `true` when the reply was longer than 2,000 characters, absent otherwise. The watch writes one itself, outcome
+ * `restart`, for a pass a restart cut (the module header's THE CUT REASONS): `sessionId` `""` when its post never
+ * opened, `sent` its line's ids - none when no line went - and `text` the line. */
 export type AnnotatedRecord = {
   t: string;
   kind: "annotated";
   pass: string;
   sessionId: string;
-  outcome: DeskTurnRecord["outcome"];
+  outcome: DeskTurnRecord["outcome"] | "restart";
   sent: string[];
   text: string;
   directions?: string[];
@@ -356,11 +409,14 @@ export interface WatchHandle {
 const CONTEXT_MAX = 4_000;
 
 /** How the watch's sends go (src/phone.ts): an alert of a rule marked `urgent: true` as `urgent`, which quiet hours do
- * not hold, and so a batch or a late replay that carries one; every other alert, batch and late replay, the lost line
+ * not hold, and so a batch or a late send that carries one; every other alert, batch and late send, a lost line
  * and the watch's own lines as `alert`. */
 const ALERT: DeliverOpts = { kind: "alert" };
 const URGENT: DeliverOpts = { kind: "urgent" };
-/** How a send carrying `hits` goes - a batch, a late replay: `urgent` when any of them is an urgent rule's, else
+/* What the desk counts each send as (src/phone.ts PhoneWhat): an alert and a batch line are the watch's wiring's
+ * `alert` (src/desk.ts deliverAs); its own lines, the lessons under an alert and a lost or cut line say so here. */
+const NOTICE: DeliverOpts = { ...ALERT, what: "notice" };
+/** How a send carrying `hits` goes - a batch, a late send: `urgent` when any of them is an urgent rule's, else
  * `alert`. */
 const kindOfHits = (hits: readonly AlertHit[]): DeliverOpts => (hits.some((h) => h.urgent === true) ? URGENT : ALERT);
 
@@ -408,6 +464,19 @@ type Pending = { record: Omit<AlertHit, "decision" | "suppressed" | "id">; pre?:
 /** A pass's posted alerts waiting for the annotation lane: its pass, its hits, the message its post replies to, and
  * whether any of its hits is an urgent rule's. */
 type PostEntry = { pass: string; hits: AlertHit[]; replyTo: string | undefined; urgent: boolean };
+
+/** A send owed the phone whose send failed in transport (the module header's A SEND THAT FAILED): an alert - first
+ * sent, or sent late at the ledger's first read, as `cause` says; a batch, its record but for its delivery, with the
+ * alerts it lists; the line naming alerts lost for `cause`, owed `since` they were given up; or the line of a reason a
+ * restart cut (THE CUT REASONS). */
+type Owed =
+  | { kind: "alert"; hit: AlertHit; cause: LateCause }
+  | { kind: "batch"; rec: Omit<AlertBatch, "delivery" | "dropped">; held: AlertHit[] }
+  | { kind: "lost"; hits: AlertHit[]; cause: LateCause; since: number }
+  | { kind: "cut"; cut: CutReason };
+/** An owed send waiting: `reason` its last failure's, `next` when it is tried next (never, past its tries of the
+ * unanswered class), `unanswered` how many of its tries the account did not answer. */
+type Unsent = Owed & { reason: string; next: number; unanswered: number };
 
 /* ---------- small helpers ---------- */
 
@@ -554,6 +623,13 @@ export function installWatch(deps: WatchDeps): WatchHandle {
   const lessonsNotes = new Map<string, { text: string; at: number }>();
   const lessonsSent = new Map<string, { alert: string; text: string; at: number }>();
 
+  /* ---- the sends that failed in transport, by their alert's or batch's id (`lost:` and `cut:` for the lines) in the
+   * order they failed, and whether a round is on the send chain (A SEND THAT FAILED) ---- */
+  const unsent = new Map<string, Unsent>();
+  let retryQueued = false;
+  /* before it, no waiting send is tried: a failure in transport is the account's, not one send's (scheduleOwed) */
+  let quietUntil = 0;
+
   /* ---- the chains: sends in order, posts on their own, and every pass and poll in flight ---- */
   let sendChain: Promise<void> = Promise.resolve();
   let postChain: Promise<void> = Promise.resolve();
@@ -592,7 +668,7 @@ export function installWatch(deps: WatchDeps): WatchHandle {
     const replyTo = opts.replyTo;
     onSendChain(async () => {
       if (stopped) return;
-      await deps.deliver(text, replyTo === undefined ? ALERT : { ...ALERT, replyTo });
+      await deps.deliver(text, replyTo === undefined ? NOTICE : { ...NOTICE, replyTo });
     });
   };
   const track = (work: Promise<void>): void => {
@@ -1018,7 +1094,8 @@ export function installWatch(deps: WatchDeps): WatchHandle {
     return { off, muted: mute };
   }
 
-  /** Record a pass's hits, deliver its sends in order, and queue its annotation - on the send chain. */
+  /** Record a pass's hits, deliver its sends in order, and queue its annotation - on the send chain. A send that fails
+   * in transport is held to be tried again, with no `delivered` record, and is posted nothing (A SEND THAT FAILED). */
   function queueHits(pass: string, pending: Pending[], at: number): void {
     onSendChain(async () => {
       const needsGate = pending.some((p) => p.pre === undefined);
@@ -1050,17 +1127,25 @@ export function installWatch(deps: WatchDeps): WatchHandle {
         const why = whyOf(rec);
         const note = !rec.annotate || (!why && rec.plan === null) ? "none" : spent ? "budget" : why ? "why" : "follows";
         let result: DeliverResult;
+        /* whether the text was built: a throw before it is final, as no try again mends it */
+        let built = false;
         if (stopped) result = { undelivered: "the face shut down" };
         else {
           /* the text built inside the try, as before: a throw is this alert's undelivered answer, never the pass's */
           let text = "";
           try {
             text = alertText(rec, clock.now(), note);
+            built = true;
             result = await deps.deliver(text, rec.urgent === true ? URGENT : ALERT);
           } catch (err) {
             result = { undelivered: `send failed: ${errText(err)}` };
           }
           if (!("undelivered" in result)) noteLine({ kind: "alert", alert: rec.id, symbol: rec.symbol, label: rec.label, text });
+        }
+        const failure = built ? transportFailureOf(result) : undefined;
+        if (failure !== undefined && "undelivered" in result) {
+          holdUnsent(rec.id, { kind: "alert", hit: rec, cause: "send" }, result, failure);
+          continue;
         }
         const done = clock.now();
         const sent = "sent" in result;
@@ -1069,6 +1154,8 @@ export function installWatch(deps: WatchDeps): WatchHandle {
         const d: AlertDelivered = {
           t: iso(done), kind: "delivered", id: rec.id, delivery: result,
           latency: { tradeMs: sent && Number.isFinite(asOf) ? done - asOf : null, receivedMs: sent && Number.isFinite(received) ? done - received : null },
+          /* what the phone was promised, for the next first read should the stop cut the post (THE CUT REASONS) */
+          ...(!("undelivered" in result) && (note === "why" || note === "follows") ? { note } : {}),
         };
         records.push(d);
         deliveries.set(rec.id, d);
@@ -1128,7 +1215,7 @@ export function installWatch(deps: WatchDeps): WatchHandle {
           }
           let sent: DeliverResult;
           try {
-            sent = await deps.deliver(phone, replyTo === undefined ? kind : { ...kind, replyTo });
+            sent = await deps.deliver(phone, { ...kind, what: "lessons", ...(replyTo === undefined ? {} : { replyTo }) });
           } catch (err) {
             fail("lessons", err);
             return;
@@ -1181,7 +1268,8 @@ export function installWatch(deps: WatchDeps): WatchHandle {
 
   /** One post over `entries`' hits, in order: the first entry's pass and reply, `urgent` if any entry's is - a why
    * post when any hit is a US price move, else the plan check; then one annotation record naming every alert, and a
-   * refused post's line as a reply once per ET date. A why post asks the read-through ({@link readThroughOf}) for the
+   * refused post's line as a reply once per ET date - neither for a refusal answered once dispose has begun, which the
+   * next first read closes (THE CUT REASONS). A why post asks the read-through ({@link readThroughOf}) for the
    * fallen companies with no direction on record and lists the others for the face's line; when that variant cannot be
    * built it is one line and the plain why post goes - a read-through never costs the reason. */
   async function postFolded(entries: readonly PostEntry[]): Promise<void> {
@@ -1216,6 +1304,9 @@ export function installWatch(deps: WatchDeps): WatchHandle {
     } catch (err) {
       r = { refused: "error", line: `the desk could not annotate this alert: ${errText(err)}` };
     }
+    /* a refusal answered once dispose has begun - the lane shut down behind it - goes unrecorded, as its line could not
+     * go: the next face's first read closes the pass with its own line (THE CUT REASONS) */
+    if (stopped && "refused" in r) return;
     const done = clock.now();
     const rec: AlertAnnotation = "opened" in r
       ? { t: iso(done), kind: "annotation", pass, alerts: hits.map((h) => h.id), result: "opened", sessionId: r.sessionId }
@@ -1360,7 +1451,8 @@ export function installWatch(deps: WatchDeps): WatchHandle {
     return out;
   }
 
-  /** The batch step: the held alerts, once due, delivered as one line - or dropped under OFF or MUTE. */
+  /** The batch step: the held alerts, once due, delivered as one line - or dropped under OFF or MUTE. A send that fails
+   * in transport is held to be tried again, with no record (A SEND THAT FAILED). */
   function batchStep(at: number): void {
     if (!batchDue(day, at)) return;
     const ids = takeBatch(day);
@@ -1377,20 +1469,247 @@ export function installWatch(deps: WatchDeps): WatchHandle {
         const held = ids.flatMap((id) => { const r = byId.get(id); return r === undefined ? [] : [r]; });
         let delivery: DeliverResult;
         let text = "";
+        let built = false;
         try {
           text = batchText(held, at);
+          built = held.length > 0;
           delivery = held.length === 0 ? { undelivered: "the held alerts are not in memory" } : await deps.deliver(text, kindOfHits(held));
         } catch (err) {
           delivery = { undelivered: `send failed: ${errText(err)}` };
         }
-        if (!("undelivered" in delivery)) {
-          noteLine({ kind: "alert", alert: base.id, symbol: [...new Set(held.map((h) => h.symbol))].join(","), label: "batch", text });
+        const failure = built ? transportFailureOf(delivery) : undefined;
+        if (failure !== undefined && "undelivered" in delivery) {
+          holdUnsent(base.id, { kind: "batch", rec: base, held }, delivery, failure);
+          return;
         }
+        if (!("undelivered" in delivery)) noteBatch(base.id, held, text);
         rec = { ...base, delivery };
       }
       records.push(rec);
       alerts.append(rec);
     });
+  }
+
+  /** A batch the phone got, noted in the conversation. */
+  function noteBatch(id: string, held: readonly AlertHit[], text: string): void {
+    noteLine({ kind: "alert", alert: id, symbol: [...new Set(held.map((h) => h.symbol))].join(","), label: "batch", text });
+  }
+
+  /* ---------- the sends that failed (A SEND THAT FAILED) ---------- */
+
+  /** Hold `owed` - its send failed in transport, `failure` - to be tried again, when {@link scheduleOwed} says. */
+  function holdUnsent(id: string, owed: Owed, failure: { undelivered: string }, cls: TransportFailure): void {
+    const u: Unsent = { ...owed, reason: failure.undelivered, next: 0, unanswered: 0 };
+    scheduleOwed(u, cls, failure.undelivered);
+    unsent.set(id, u);
+  }
+
+  /** When `u` is tried next after a failure of class `cls`: {@link ALERT_RETRY_MS} after one that never reached the
+   * account; after one it did not answer - which it may have sent - {@link ALERT_UNANSWERED_BACKOFF_MS}, then twice
+   * that, and after the {@link ALERT_UNANSWERED_TRIES}th such try again never: the send waits out its window. Every
+   * other waiting send waits as long, at least - the next class's first wait - so a dead or hung account is asked once
+   * a round, not once a send. */
+  function scheduleOwed(u: Unsent, cls: TransportFailure, reason: string): void {
+    const now = clock.now();
+    u.reason = reason;
+    if (cls === "unreached") u.next = now + ALERT_RETRY_MS;
+    else {
+      u.unanswered += 1;
+      u.next = u.unanswered > ALERT_UNANSWERED_TRIES ? Number.POSITIVE_INFINITY : now + ALERT_UNANSWERED_BACKOFF_MS * 2 ** (u.unanswered - 1);
+    }
+    quietUntil = Math.max(quietUntil, now + (cls === "unreached" ? ALERT_RETRY_MS : ALERT_UNANSWERED_BACKOFF_MS));
+  }
+
+  /** When a waiting send's window began, and how long it is: an alert's decision and a batch's own time,
+   * src/watch-eval.ts `ALERT_REPLAY_MS`; a lost line's giving up, `LOST_LINE_MS`; a cut reason's, `CUT_LINE_MS`. */
+  const windowOf = (u: Unsent): { from: number; ms: number } => {
+    switch (u.kind) {
+      case "alert": return { from: Date.parse(u.hit.t), ms: ALERT_REPLAY_MS };
+      case "batch": return { from: Date.parse(u.rec.t), ms: ALERT_REPLAY_MS };
+      case "lost": return { from: u.since, ms: LOST_LINE_MS };
+      case "cut": return { from: u.cut.at, ms: CUT_LINE_MS };
+    }
+  };
+  /** Whether a waiting send has outlived its window at `at` - one whose time cannot be read has. */
+  const expiredAt = (u: Unsent, at: number): boolean => {
+    const w = windowOf(u);
+    return !(at - w.from < w.ms);
+  };
+
+  /** A `delivered` record with no latency for alert `id` - a late send, a lost one - in memory and in the ledger. */
+  function recordLate(id: string, delivery: DeliverResult, more: Pick<AlertDelivered, "replayed" | "retried" | "lost">): void {
+    const d: AlertDelivered = { t: iso(clock.now()), kind: "delivered", id, delivery, latency: { tradeMs: null, receivedMs: null }, ...more };
+    records.push(d);
+    deliveries.set(id, d);
+    alerts.append(d);
+  }
+
+  /** A batch record, in memory and in the ledger. */
+  function recordBatch(rec: AlertBatch): void {
+    records.push(rec);
+    alerts.append(rec);
+  }
+
+  /** The line of a reason a restart cut; with an alert whose time cannot be read, one naming none. */
+  function cutText(c: CutReason, now: number): string {
+    const why = c.alerts.some(whyOf);
+    try {
+      return cutReasonLine(c.alerts, why, now);
+    } catch {
+      return cutReasonLine([], why, now);
+    }
+  }
+
+  /** The `annotated` record of outcome `restart` that closes a cut reason (THE CUT REASONS): its line's ids, the line. */
+  function recordCut(c: CutReason, sent: string[], text: string): void {
+    const rec: AnnotatedRecord = { t: iso(clock.now()), kind: "annotated", pass: c.pass, sessionId: c.sessionId, outcome: "restart", sent, text };
+    records.push(rec);
+    alerts.append(rec);
+  }
+
+  /** One try of a waiting send, late: answered other than in transport, it leaves the list and is recorded as its kind
+   * is - an alert `replayed` with `retried` its last failure, a batch with its delivery, a cut reason closed with its
+   * line's ids, a lost line done; failed in transport, it stays, rescheduled ({@link scheduleOwed}). A text that cannot
+   * be built is final. Whether it failed in transport. */
+  async function tryOwed(id: string, u: Unsent): Promise<boolean> {
+    let text: string | undefined;
+    let result: DeliverResult;
+    try {
+      const now = clock.now();
+      switch (u.kind) {
+        case "alert": text = lateAlertText(u.hit, now, u.cause); break;
+        case "batch": text = batchText(u.held, now); break;
+        case "lost": text = lostAlertsLine(u.hits, now, u.cause); break;
+        case "cut": text = cutText(u.cut, now); break;
+      }
+      const opts: DeliverOpts = u.kind === "alert" ? kindOfHits([u.hit]) : u.kind === "batch" ? kindOfHits(u.held)
+        : { ...(u.kind === "lost" ? ALERT : kindOfHits(u.cut.alerts)), what: "line" };
+      const replyTo = u.kind === "cut" ? u.cut.replyTo : undefined;
+      result = await deps.deliver(text, replyTo === undefined ? opts : { ...opts, replyTo });
+    } catch (err) {
+      result = { undelivered: `send failed: ${errText(err)}` };
+    }
+    const cls = text === undefined ? undefined : transportFailureOf(result);
+    if (cls !== undefined && "undelivered" in result) {
+      scheduleOwed(u, cls, result.undelivered);
+      unsent.set(id, u);
+      return true;
+    }
+    unsent.delete(id);
+    switch (u.kind) {
+      case "alert": recordLate(id, result, { replayed: true, retried: u.reason }); break;
+      case "batch":
+        if (!("undelivered" in result)) noteBatch(id, u.held, text ?? "");
+        recordBatch({ ...u.rec, delivery: result });
+        break;
+      case "cut": recordCut(u.cut, "sent" in result ? result.sent : [], text ?? cutText(u.cut, clock.now())); break;
+      case "lost": break;
+    }
+    return false;
+  }
+
+  /** A line owed the phone, tried now - or, while the account is quiet ({@link scheduleOwed}), held for a round. */
+  async function owe(id: string, u: Unsent): Promise<void> {
+    if (clock.now() < quietUntil) unsent.set(id, u);
+    else await tryOwed(id, u);
+  }
+
+  /** Owe the line naming `hits`, lost for `cause`: tried at the next round, and after it as any waiting send is. */
+  function oweLostLine(hits: AlertHit[], cause: LateCause): void {
+    unsent.set(`lost:${hits[0].id}`, { kind: "lost", hits, cause, since: clock.now(), reason: "", next: 0, unanswered: 0 });
+  }
+
+  /** A waiting send as a log line names it. */
+  const owedName = (id: string, u: Unsent): string => {
+    switch (u.kind) {
+      case "alert": return `the alert ${id} (${u.hit.symbol} ${u.hit.label})`;
+      case "batch": return `the batch ${id}`;
+      case "lost": return `the line naming ${u.hits.length} lost ${u.hits.length === 1 ? "alert" : "alerts"}`;
+      case "cut": return `the line of the reason a restart cut for ${u.cut.pass}`;
+    }
+  };
+
+  /** A waiting alert's place in the hour's cap given back: it was counted when it was decided `send`, and it will never
+   * be sent - lost, or recorded muted by a round. */
+  function givePlaceBack(hit: AlertHit): void {
+    const i = day.sends.indexOf(Date.parse(hit.t));
+    if (i >= 0) day.sends.splice(i, 1);
+  }
+
+  /** The retry step: a round on the send chain, never two queued, once a waiting send is due - its next try's time and
+   * the account's quiet passed ({@link scheduleOwed}), or past its window. */
+  function retryStep(at: number): void {
+    if (unsent.size === 0 || retryQueued) return;
+    if (![...unsent.values()].some((u) => (at >= u.next && at >= quietUntil) || expiredAt(u, at))) return;
+    retryQueued = true;
+    onSendChain(async () => {
+      try {
+        await retryRound();
+      } finally {
+        retryQueued = false;
+      }
+    });
+  }
+
+  /** One round over the waiting sends, in the order they failed. With an alert or a batch among them OFF and MUTE are
+   * read once: muted, each waiting alert is recorded `{ undelivered: "muted" }` and given back its place in the hour's
+   * cap ({@link givePlaceBack}), and each batch dropped `muted` (`off`
+   * under OFF; an alert under OFF is held by `deliver`'s pause), none sent. Then each past its window taken out; each
+   * other due tried once, late ({@link tryOwed}), until one fails in transport again - which leaves the rest for a later
+   * round; then the ones taken out given up: the alerts recorded `lost` with their last reasons, given back their
+   * places in the hour's cap, and owed one line a cause ({@link oweLostLine}); a batch recorded with its last reason; a
+   * cut reason closed with no line; a lost line dropped, with one line in the log. Once dispose has begun nothing more
+   * is tried or recorded: what still waits has no record, for the next face's first read. */
+  async function retryRound(): Promise<void> {
+    if (stopped) return;
+    if ([...unsent.values()].some((u) => u.kind === "alert" || u.kind === "batch")) {
+      const flags = await flagsAt(clock.now());
+      if (stopped) return;
+      if (flags.muted || flags.off) {
+        for (const [id, u] of unsent) {
+          if (u.kind === "alert" && flags.muted) {
+            unsent.delete(id);
+            recordLate(id, { undelivered: "muted" }, {});
+            givePlaceBack(u.hit);
+          } else if (u.kind === "batch") {
+            unsent.delete(id);
+            recordBatch({ ...u.rec, dropped: flags.off ? "off" : "muted" });
+          }
+        }
+      }
+    }
+    const start = clock.now();
+    const expired: [string, Unsent][] = [];
+    for (const [id, u] of unsent) {
+      if (!expiredAt(u, start)) continue;
+      unsent.delete(id);
+      expired.push([id, u]);
+    }
+    for (const [id, u] of unsent) {
+      if (stopped) return;
+      if (clock.now() < quietUntil) break;
+      if (clock.now() < u.next) continue;
+      if (await tryOwed(id, u)) break;
+    }
+    if (stopped) return;
+    const lost: Record<LateCause, AlertHit[]> = { restart: [], send: [] };
+    for (const [id, u] of expired) {
+      switch (u.kind) {
+        case "alert": {
+          recordLate(id, { undelivered: u.reason }, { lost: true });
+          /* never sent: as the rebuild leaves a lost one out */
+          givePlaceBack(u.hit);
+          lost[u.cause].push(u.hit);
+          break;
+        }
+        case "batch": recordBatch({ ...u.rec, delivery: { undelivered: u.reason } }); break;
+        case "cut": recordCut(u.cut, [], cutText(u.cut, clock.now())); break;
+        case "lost":
+          log(`${BIN}: desk: watch: the line naming ${u.hits.length} lost ${u.hits.length === 1 ? "alert" : "alerts"} could not be sent in ${LOST_LINE_MS / 60_000} minutes (${u.reason}); it is dropped`);
+          break;
+      }
+    }
+    for (const cause of ["restart", "send"] as const) if (lost[cause].length > 0) oweLostLine(lost[cause], cause);
   }
 
   /* ---------- the filings ---------- */
@@ -1530,39 +1849,49 @@ export function installWatch(deps: WatchDeps): WatchHandle {
   }
 
   /** The first read's orphans, on the send chain: each young one delivered late and recorded `replayed`, never
-   * posted; then the lost ones as one line, each recorded undelivered. */
+   * posted - or, failing in transport, held to be tried again (A SEND THAT FAILED); then the lost ones as one line -
+   * owed when it fails in transport - and each recorded undelivered and `lost`. Once dispose has begun nothing more is
+   * sent or recorded: what is left stays an orphan for the next first read. */
   function queueOrphans({ replay, lost }: { replay: AlertHit[]; lost: AlertHit[] }): void {
     if (replay.length === 0 && lost.length === 0) return;
-    const record = (id: string, delivery: DeliverResult, replayed: boolean): void => {
-      const d: AlertDelivered = {
-        t: iso(clock.now()), kind: "delivered", id, delivery, latency: { tradeMs: null, receivedMs: null }, ...(replayed ? { replayed: true as const } : {}),
-      };
-      records.push(d);
-      deliveries.set(id, d);
-      alerts.append(d);
-    };
     onSendChain(async () => {
       for (const hit of replay) {
+        if (stopped) return;
         let result: DeliverResult;
-        if (stopped) result = { undelivered: "the face shut down" };
-        else {
-          try {
-            result = await deps.deliver(lateAlertText(hit, clock.now()), kindOfHits([hit]));
-          } catch (err) {
-            result = { undelivered: `send failed: ${errText(err)}` };
-          }
-        }
-        record(hit.id, result, true);
-      }
-      if (lost.length === 0) return;
-      if (!stopped) {
+        let text: string | undefined;
         try {
-          await deps.deliver(lostAlertsLine(lost, clock.now()), ALERT);
+          text = lateAlertText(hit, clock.now());
+          result = await deps.deliver(text, kindOfHits([hit]));
         } catch (err) {
-          fail("lost alerts line", err);
+          result = { undelivered: `send failed: ${errText(err)}` };
         }
+        const failure = text === undefined ? undefined : transportFailureOf(result);
+        if (failure !== undefined && "undelivered" in result) {
+          holdUnsent(hit.id, { kind: "alert", hit, cause: "restart" }, result, failure);
+          continue;
+        }
+        recordLate(hit.id, result, { replayed: true });
       }
-      for (const hit of lost) record(hit.id, { undelivered: "lost to a restart" }, false);
+      if (lost.length === 0 || stopped) return;
+      await owe(`lost:${lost[0].id}`, { kind: "lost", hits: lost, cause: "restart", since: clock.now(), reason: "", next: 0, unanswered: 0 });
+      if (stopped) return;
+      for (const hit of lost) recordLate(hit.id, { undelivered: "lost to a restart" }, { lost: true });
+    });
+  }
+
+  /** The first read's reasons a restart cut (THE CUT REASONS), on the send chain after the orphans: each younger than
+   * src/watch-eval.ts `CUT_LINE_MS` one line under its first alert, as the lane's reply would have gone, then its
+   * `annotated` record `restart` - the line's ids, the line - which closes it for every later read; a line that fails
+   * in transport is held, with no record, and tried again until the hour is out, when the record goes alone ({@link
+   * tryOwed}). An older one, the record alone. None once dispose has begun: the next first read finds it again. */
+  function queueCuts(cuts: readonly CutReason[]): void {
+    if (cuts.length === 0) return;
+    onSendChain(async () => {
+      for (const c of cuts) {
+        if (stopped) return;
+        if (c.line) await owe(`cut:${c.pass}`, { kind: "cut", cut: c, reason: "", next: 0, unanswered: 0 });
+        else recordCut(c, [], cutText(c, clock.now()));
+      }
     });
   }
 
@@ -1582,6 +1911,7 @@ export function installWatch(deps: WatchDeps): WatchHandle {
         alertsRead = true;
         ledgerError = undefined;
         queueOrphans(orphans);
+        queueCuts(findCutReasons(merged, at));
       } catch (err) {
         ledgerError = reasonOf(err);
         sayOnce(`ledger:${ledgerError}`, `the alert ledger ${join(dir, ALERTS_FILE)} cannot be read (${ledgerError}), so the watch sends nothing until it can`, { ever: true, at });
@@ -1662,6 +1992,10 @@ export function installWatch(deps: WatchDeps): WatchHandle {
     if (!held) {
       if (holder !== undefined && holder.pid !== pid) {
         state = "held-elsewhere";
+        /* the face that holds the lease now takes these as orphans at its ledger's first read: tried from here too,
+         * they could go twice */
+        for (const [id, u] of unsent) log(`${BIN}: desk: watch: another face holds the lease, so this one drops ${owedName(id, u)}, which waited to be sent again`);
+        unsent.clear();
         try {
           await heldLine(at);
         } catch (err) {
@@ -1671,6 +2005,11 @@ export function installWatch(deps: WatchDeps): WatchHandle {
       return;
     }
     datesStep(at);
+    try {
+      retryStep(at);
+    } catch (err) {
+      fail("retry", err);
+    }
     try {
       await filesStep(at);
     } catch (err) {
@@ -1916,12 +2255,18 @@ export function installWatch(deps: WatchDeps): WatchHandle {
         const text = hit === undefined ? undefined : textOf(hit);
         if (hit === undefined || text === undefined) continue;
         const post = live.find((p): p is AlertAnnotation => p.kind === "annotation" && Array.isArray(p.alerts) && p.alerts.includes(hit.id));
-        parts = [text, ...noteOf(post === undefined ? undefined : annotatedOf(post.pass)), ...lessonsOf(hit.id)];
+        /* with no post named it, its own pass's annotation when that pass has no post at all: one a restart cut before
+         * it opened (THE CUT REASONS), an older record */
+        const pass = post?.pass ?? (live.some((p) => p.kind === "annotation" && p.pass === hit.pass) ? undefined : hit.pass);
+        parts = [text, ...noteOf(pass === undefined ? undefined : annotatedOf(pass)), ...lessonsOf(hit.id)];
         break;
       }
       if (r.kind === "annotated" && sentIt(r.sent)) {
         const post = live.find((p): p is AlertAnnotation => p.kind === "annotation" && p.pass === r.pass);
-        const ids = Array.isArray(post?.alerts) ? post.alerts : [];
+        /* a pass with no post of its own - one a restart cut before it opened, an older record - gives its sent
+         * alerts, in order */
+        const ids = Array.isArray(post?.alerts) ? post.alerts
+          : live.flatMap((h) => (h.kind === "alert" && h.pass === r.pass && h.decision === "send" ? [h.id] : [])).reverse();
         const texts = ids.flatMap((id) => { const hit = hitOf(id); const text = hit === undefined ? undefined : textOf(hit); return text === undefined ? [] : [text]; });
         parts = [...texts, ...noteOf(r)];
         break;
