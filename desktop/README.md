@@ -21,20 +21,22 @@ setup, signing and notarization, updates, Windows. Neither is built.
 # desktop/
 npm ci                      # once: the Tauri CLI, pinned
 npm test                    # the core crate's tests
-npm run check               # cargo fmt --check, clippy on core with warnings as errors, cargo check of the app
+npm run check               # cargo fmt --check; clippy on core and on the app, warnings as errors; cargo check
 npm run drill               # on a Mac: builds the drill app and runs the scripted drill
 npm run build               # the operator's app (below)
 ```
 
-CI runs core's format, clippy and tests on Ubuntu; the app itself is built and drilled on a Mac only.
+CI runs core's format, clippy and tests on Ubuntu, among them `core/tests/boundary.rs`, which reads
+the app crate's capability, configuration, `tauri` dependency, declared commands and sources as
+files; the app itself is built and drilled on a Mac only.
 
 ## What it does when opened
 
 The app has two windows. `main` holds the face's page and nothing else. `status` holds the app's
 own small page and exists only while there is something to say.
 
-An entry is tried at launch, by the status page every 2 seconds while it shows, by its Try again
-and by View › Reload (⌘R):
+An entry is tried at launch, by the status page every 2 seconds for as long as its window exists,
+shown or hidden, by its Try again and by View › Reload (⌘R):
 
 1. It asks the face `GET /data/desk/status` (1.5 s); any HTTP answer means the face answers.
 2. No answer: the status window.
@@ -42,14 +44,17 @@ and by View › Reload (⌘R):
    `http://127.0.0.1:<the face's port>/` with a non-empty `token` counts; any other last link is
    no link, so a line in a log cannot send the window anywhere else.
 4. With a link, `main` is made on the link itself, or, when it exists, sent to the link with its
-   current `#/…` screen kept.
-5. The load ends on the face without the token: signed in. `main` shows and the status window goes.
-6. The load ends with the token still in the address: the face refused the link. `main` goes; the
-   status window says so and offers Try again. The 2-second poll does not try that link again until
-   the log's last link is another one; Try again does.
-7. No end within 10 seconds counts as no answer. A face that answers with no link in its log (the
-   log rotated, or the face was not started by the service) is said so, naming
-   `npm run service -- restart` in `face/`, which prints a new one.
+   current `#/…` screen kept. The landing is decided when the page commits — its address final,
+   after the face's `303` — not when it finishes, so a stylesheet the page asks of another host
+   never holds it up.
+5. The page commits on the face without the token: signed in. `main` shows and the status window
+   goes.
+6. The page commits with the token still in the address: the face refused the link. `main` goes;
+   the status window says so and offers Try again. The 2-second poll does not try that link again
+   until the log's last link is another one; Try again does.
+7. No commit within 10 seconds — the face did not answer the page — counts as no answer. A face
+   that answers with no link in its log (the log rotated, or the face was not started by the
+   service) is said so, naming `npm run service -- restart` in `face/`, which prints a new one.
 
 At launch nothing is shown before the first probe: `main` when the face answers with a link, the
 status window otherwise. While `main` shows, the app does nothing: a face that restarts is the
@@ -82,12 +87,12 @@ system's serif, asks the network for nothing, and speaks Chinese on a Chinese sy
 otherwise.
 
 **The windows.** Both have a real title strip, its title hidden, in the page's ground colour —
-`#f3f6f7` in light, `#0b151b` in dark — that follows the system's appearance as it changes.
-`main` opens at 1280 × 800 and is never smaller than 760 × 520; its size, place, maximized and full
-screen states are remembered across launches, whether it was showing is not, and the status
-window is not remembered at all. The red light and ⌘W hide a window and the page stays loaded; a
-click on the Dock icon shows `main`, or the status window when there is no `main` yet or while
-`main` is still loading an entry's link. ⌘Q quits
+`#f3f6f7` in light, `#0b151b` in dark — that follows the system's appearance as it changes. `main`
+opens at 1280 × 800 and is never smaller than 760 × 520; its size, place, maximized and full screen
+states are remembered across launches, whether it was showing is not, and the status window is not
+remembered at all. The red light and ⌘W hide a window and the page stays loaded; a click on the
+Dock icon shows `main`, or the status window when there is no `main` yet; while an entry's load is
+under way it does nothing, since the entry's own outcome shows a window within seconds. ⌘Q quits
 the app. Neither ends the face or anything else. The menu is the system's standard one — About,
 Hide, Quit, Edit, Window — with View › Reload added. A file dropped on the page reaches the page.
 
@@ -173,30 +178,35 @@ reports each). It judges the app's trace, the stand-in's records and the drill's
 and prints one line per check:
 
 1. Nothing listens: the status window, not answering.
-2. A stand-in that never finishes the load: the entry, then the 10-second timeout and the status
+2. A stand-in that never answers the page: the entry, then the 10-second timeout and the status
    window again.
 3. A wrong link: refused, the status window says so, and the poll leaves it alone for 6 seconds.
 4. The log's link changes: the entry by itself, signed in in one hop with the cookie on the
    request after the `303`, `main` shown, the status window gone.
-5. From the face's origin: the four commands and a plugin's refused, `about:blank` and an
-   outside address as new windows answered `null`.
+5. From the face's origin: the four commands and a plugin's refused in the access control's own
+   words (any other rejection fails the check), `about:blank` and an outside address as new
+   windows answered `null`.
 6. Every way out traced where the fence sends it — outside links and a `mailto` to the browser —
    and none opened.
 7. Two downloads in the drill's folder, the second beside the first.
 8. No token in anything the app wrote.
 
-The window is drilled by a script rather than unit-tested because macOS has no WebDriver for it.
-It shows the drill app's windows on the screen for about a minute and needs no one at the
-keyboard; run it once, not in a loop. Its files are left in `drill/out/` (the app's stderr and
-stdout, the stand-in's records, the log and the downloads).
+The window is drilled by a script rather than unit-tested because macOS has no WebDriver for it. It
+shows the drill app's windows on the screen for about a minute and needs no one at the keyboard;
+run it once, not in a loop. Interrupted (^C), it ends the drill app and closes the stand-in before
+it exits. Its files are left in `drill/out/` (the app's stderr and stdout, the stand-in's records,
+the log and the downloads).
 
-Drill mode is on when `GRAVIT_DESKTOP_DRILL_PORT` is set, and it then requires
+The build decides its mode from its own identifier. The drill build (`….drill`) runs only in drill
+mode: it refuses to start, and reads no plist, unless all three of `GRAVIT_DESKTOP_DRILL_PORT`,
 `GRAVIT_DESKTOP_DRILL_LOG` (the log to read, absolute) and `GRAVIT_DESKTOP_DRILL_DOWNLOADS` (where
-downloads go, absolute); the app refuses to start when one is missing. In drill mode the plist is
-not read, `launchctl` is never run, Start is not offered, the Account and the Market are not
-probed (their rows say not answering) and no launchd line is shown, an outside address or a reveal
-is traced rather than opened, the status page is marked "drill build", and every decision is one
-`trace` line on stderr that never holds a token.
+downloads go, absolute) are set and valid, so a double-click on it or a mistyped variable never
+opens the installed service. The operator's build never runs in drill mode: it refuses to start
+while `GRAVIT_DESKTOP_DRILL_PORT` is set. In drill mode the plist is not read, `launchctl` is never
+run, Start is not offered, the Account and the Market are not probed (their rows say not answering)
+and no launchd line is shown, an outside address or a reveal is traced rather than opened, the
+status page is marked "drill build", and every decision is one `trace` line on stderr that never
+holds a token.
 
 An agent runs the drill build, against its stand-in, and nothing else: never `npm run build`'s
 app, `tauri dev` or a drill pointed at the installed service. The real page makes a key and knocks
@@ -210,7 +220,7 @@ expected.
 
 1. Look at the face's window and the Dock icon in light and in dark (System Settings ›
    Appearance): the title strip is the page's ground colour with the three lights on it; the Dock
-   icon is the cyan open G on the dark ground. (The status window's look is step 14's.)
+   icon is the cyan open G on the dark ground. (The status window's look is step 15's.)
 2. Open the app: the face's page, signed in, with no token URL pasted.
 3. On the Account screen, press Get a code, then `npm run account:service -- code` in `account/`
    shows the code the Account made for this waiting browser; type it on the page: the app pairs.
@@ -221,22 +231,27 @@ expected.
    window is back; ⌘Q: the app quits and the face still answers (open it in a browser).
 8. ⌘R on a screen other than the first: the page reloads on the same screen.
 9. Resize and move the window, quit, open again: the same size and place.
-10. Click an outside link (a cited page or a source): it opens in the default browser, and the
+10. Full screen (the green light, or ⌃⌘F), quit, open again: the window opens in full screen. In
+    full screen, the red light and ⌘W hide the window and a click on the Dock icon brings it back.
+11. Click an outside link (a cited page or a source): it opens in the default browser, and the
     window stays where it was.
-11. Drop a file on the composer and paste an image into it: both reach the composer.
-12. The page's four keys — ⌥⌘N, ⌥⌘K, ⌥⌘, and ⌘/ — do what they do in a browser.
-13. Account › the statement, exported: `statement.csv` lands in `~/Downloads` and is shown in the
+12. Drop a file on the composer and paste an image into it: both reach the composer.
+13. The page's four keys — ⌥⌘N, ⌥⌘K, ⌥⌘, and ⌘/ — do what they do in a browser.
+14. Account › the statement, exported: `statement.csv` lands in `~/Downloads` and is shown in the
     Finder.
-14. `npm run service -- stop` in `face/`, then ⌘R in the app: the status window comes forward, the
+15. `npm run service -- stop` in `face/`, then ⌘R in the app: the status window comes forward, the
     face not answering, installed and stopped, with Start gravit. Look at it in light and in dark:
-    the title strip and the page in the face's colours. Press Start gravit: within about 30
-    seconds the face answers and the window enters the page by itself.
-15. If you connect a venue from the app: its sign-in opens in the default browser, and the sheet
+    the title strip and the page in the face's colours; no empty band under the title strip, and
+    the page fits its window. Press Start gravit: within about 30 seconds the face answers and the
+    window enters the page by itself, on the screen it was on.
+16. If the status window shows a Start error, it fits the window too, and goes once the face
+    answers.
+17. If you connect a venue from the app: its sign-in opens in the default browser, and the sheet
     in the app completes.
-16. After a rebuild (`npm run build` and the `cp -R` line), open the app: macOS is expected to ask
+18. After a rebuild (`npm run build` and the `cp -R` line), open the app: macOS is expected to ask
     for the login keychain's password once; answer Always Allow. If it does not ask, note that —
     it is not a failure. What to see is that the app is still paired.
-17. A week later: still paired.
+19. A week later: still paired.
 
 ## Limits
 
@@ -247,3 +262,9 @@ expected.
   other shade: the app follows the system's appearance and cannot see the page's without touching
   the page.
 - No find in page, zoom keys, tabs or printing.
+- A frame from another origin inside the face's page would be cancelled and opened in the browser:
+  the fence covers subframes. The page has none today.
+- When the face answers but its page does not come within 10 seconds, the status window says "not
+  running" beside a face row that says answering, and tries again by itself.
+- View › Reload with a good cookie but no sign-in link in the log shows the status window (no
+  link) instead of reloading the page.
