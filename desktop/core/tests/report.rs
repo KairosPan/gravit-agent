@@ -8,7 +8,7 @@ const PLIST: &str = include_str!("fixtures/face.plist");
 const JOBS: [Job; 4] = [Job::NotInstalled, Job::NotLoaded, Job::Loaded, Job::Running];
 
 fn service() -> Facts {
-    service_facts(Some(PLIST), Path::new("/h"))
+    service_facts(Some(PLIST.as_bytes()), Path::new("/h"))
 }
 
 fn drill() -> Facts {

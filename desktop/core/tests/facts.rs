@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 const PLIST: &str = include_str!("fixtures/face.plist");
 const PLIST_PORT: &str = include_str!("fixtures/face-port.plist");
+const PLIST_BINARY: &[u8] = include_bytes!("fixtures/face-binary.plist");
+const PLIST_PORT_BINARY: &[u8] = include_bytes!("fixtures/face-port-binary.plist");
 fn expect() -> serde_json::Value {
     serde_json::from_str(include_str!("fixtures/expect.json")).unwrap()
 }
@@ -10,7 +12,7 @@ fn expect() -> serde_json::Value {
 #[test]
 fn the_plist_service_plan_writes() {
     let e = expect();
-    let f = service_facts(Some(PLIST), Path::new("/h"));
+    let f = service_facts(Some(PLIST.as_bytes()), Path::new("/h"));
     assert_eq!(f.mode, Mode::Service);
     assert!(f.installed);
     assert_eq!(f.port as u64, e["plist"]["port"].as_u64().unwrap());
@@ -24,7 +26,7 @@ fn the_plist_service_plan_writes() {
         PathBuf::from("/h/Library/LaunchAgents/com.gravit.face.plist")
     );
     assert_eq!(
-        service_facts(Some(PLIST_PORT), Path::new("/h")).port as u64,
+        service_facts(Some(PLIST_PORT.as_bytes()), Path::new("/h")).port as u64,
         e["plistWithPort"]["port"].as_u64().unwrap()
     );
 }
@@ -49,7 +51,7 @@ fn a_plist_that_is_not_ours_is_installed_with_the_defaults() {
         "bplist00\u{0}\u{1}",
         "<plist><dict><key>EnvironmentVariables</key><string>x</string></dict></plist>",
     ] {
-        let f = service_facts(Some(text), Path::new("/h"));
+        let f = service_facts(Some(text.as_bytes()), Path::new("/h"));
         assert!(f.installed, "{text:?}");
         assert_eq!(f.port, 3090, "{text:?}");
         assert_eq!(
@@ -76,19 +78,23 @@ fn a_bad_port_or_a_relative_home_falls_back() {
     };
     for port in ["0", "abc", "70000", ""] {
         assert_eq!(
-            service_facts(Some(&with(port, "/h/.dsh")), Path::new("/h")).port,
+            service_facts(Some(with(port, "/h/.dsh").as_bytes()), Path::new("/h")).port,
             3090,
             "{port:?}"
         );
     }
     // no StandardOutPath and a relative DSH_HOME: the log is under ~/.dsh
     assert_eq!(
-        service_facts(Some(&with("3555", "relative/home")), Path::new("/h")).log,
+        service_facts(
+            Some(with("3555", "relative/home").as_bytes()),
+            Path::new("/h")
+        )
+        .log,
         PathBuf::from("/h/.dsh/face/service/face.log")
     );
     // no StandardOutPath and an absolute DSH_HOME: the log is under it
     assert_eq!(
-        service_facts(Some(&with("3555", "/elsewhere")), Path::new("/h")).log,
+        service_facts(Some(with("3555", "/elsewhere").as_bytes()), Path::new("/h")).log,
         PathBuf::from("/elsewhere/face/service/face.log")
     );
 }
@@ -134,6 +140,86 @@ fn drill_mode_needs_all_three() {
         ("GRAVIT_DESKTOP_DRILL_DOWNLOADS", "/d/downloads")
     ]))
     .is_err());
+    // an empty port, port 0
+    for port in ["", "0"] {
+        let set = [
+            ("GRAVIT_DESKTOP_DRILL_PORT", port),
+            ("GRAVIT_DESKTOP_DRILL_LOG", "/d/face.log"),
+            ("GRAVIT_DESKTOP_DRILL_DOWNLOADS", "/d/downloads"),
+        ];
+        let env = |k: &str| {
+            set.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        };
+        assert!(drill_facts(&env).is_err(), "{port:?}");
+    }
+    // a valid log, and the downloads missing or empty
+    assert!(drill_facts(&env(&[
+        ("GRAVIT_DESKTOP_DRILL_PORT", "39418"),
+        ("GRAVIT_DESKTOP_DRILL_LOG", "/d/face.log")
+    ]))
+    .is_err());
+    assert!(drill_facts(&env(&[
+        ("GRAVIT_DESKTOP_DRILL_PORT", "39418"),
+        ("GRAVIT_DESKTOP_DRILL_LOG", "/d/face.log"),
+        ("GRAVIT_DESKTOP_DRILL_DOWNLOADS", "")
+    ]))
+    .is_err());
+}
+
+#[test]
+fn a_binary_plist_gives_the_same_facts_as_the_xml_one() {
+    let h = Path::new("/h");
+    assert_eq!(
+        service_facts(Some(PLIST_BINARY), h),
+        service_facts(Some(PLIST.as_bytes()), h)
+    );
+    assert_eq!(
+        service_facts(Some(PLIST_PORT_BINARY), h),
+        service_facts(Some(PLIST_PORT.as_bytes()), h)
+    );
+    assert_eq!(service_facts(Some(PLIST_PORT_BINARY), h).port, 3555);
+}
+
+#[test]
+fn the_log_paths_count_only_when_absolute() {
+    let relative = PLIST
+        .replace(
+            "<string>/h/.dsh/face/service/face.log</string>",
+            "<string>face.log</string>",
+        )
+        .replace(
+            "<string>/h/.dsh/face/service/face.err.log</string>",
+            "<string>logs/face.err.log</string>",
+        )
+        .replace(
+            "<key>DSH_HOME</key><string>/h/.dsh</string>",
+            "<key>DSH_HOME</key><string>/elsewhere</string>",
+        );
+    let f = service_facts(Some(relative.as_bytes()), Path::new("/h"));
+    assert_eq!(f.log, PathBuf::from("/elsewhere/face/service/face.log"));
+    assert_eq!(
+        f.err_log,
+        PathBuf::from("/elsewhere/face/service/face.err.log")
+    );
+    let absolute = PLIST
+        .replace(
+            "<string>/h/.dsh/face/service/face.log</string>",
+            "<string>/logs/out.log</string>",
+        )
+        .replace(
+            "<string>/h/.dsh/face/service/face.err.log</string>",
+            "<string>/logs/err.log</string>",
+        );
+    let f = service_facts(Some(absolute.as_bytes()), Path::new("/h"));
+    assert_eq!(
+        (f.log, f.err_log),
+        (
+            PathBuf::from("/logs/out.log"),
+            PathBuf::from("/logs/err.log")
+        )
+    );
 }
 
 const DRILL_ID: &str = "com.gravit.desktop.drill";

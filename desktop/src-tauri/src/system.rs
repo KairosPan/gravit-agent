@@ -40,11 +40,12 @@ pub fn facts_now(identifier: &str) -> Result<Facts, String> {
         return Ok(facts);
     }
     let home = home_dir();
-    let path = plist_path(&home);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Ok(service_facts(Some(&text), &home)),
+    // Bytes, XML or binary. Not found: not installed. Any other error (no permission, a directory): installed,
+    // with the defaults; it never ends the app.
+    match std::fs::read(plist_path(&home)) {
+        Ok(bytes) => Ok(service_facts(Some(&bytes), &home)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(service_facts(None, &home)),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        Err(_) => Ok(service_facts(Some(&[]), &home)),
     }
 }
 

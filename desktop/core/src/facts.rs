@@ -39,10 +39,10 @@ pub fn plist_path(home_dir: &Path) -> PathBuf {
         .join(format!("{FACE_LABEL}.plist"))
 }
 
-/// The installed service's facts. `plist_text` is the plist's contents, `None` when there is no file.
-pub fn service_facts(plist_text: Option<&str>, home_dir: &Path) -> Facts {
-    let root =
-        plist_text.and_then(|text| plist::Value::from_reader(Cursor::new(text.as_bytes())).ok());
+/// The installed service's facts. `plist_bytes` is the plist's contents, XML or binary, `None` when there is no
+/// file; contents that are not a plist of the expected shape, or empty ones, are installed with the defaults.
+pub fn service_facts(plist_bytes: Option<&[u8]>, home_dir: &Path) -> Facts {
+    let root = plist_bytes.and_then(|bytes| plist::Value::from_reader(Cursor::new(bytes)).ok());
     let dict = root.as_ref().and_then(plist::Value::as_dictionary);
     let env = dict
         .and_then(|d| d.get("EnvironmentVariables"))
@@ -55,6 +55,7 @@ pub fn service_facts(plist_text: Option<&str>, home_dir: &Path) -> Facts {
         dict.and_then(|d| d.get(key))
             .and_then(plist::Value::as_string)
             .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
     };
 
     let port = env_string("FACE_PORT")
@@ -69,7 +70,7 @@ pub fn service_facts(plist_text: Option<&str>, home_dir: &Path) -> Facts {
 
     Facts {
         mode: Mode::Service,
-        installed: plist_text.is_some(),
+        installed: plist_bytes.is_some(),
         port,
         plist: plist_path(home_dir),
         log: path_at("StandardOutPath").unwrap_or_else(|| service_dir.join("face.log")),
