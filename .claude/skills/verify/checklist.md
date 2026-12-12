@@ -35,7 +35,7 @@ operator's), and `- why:`. `match.mjs` reads this file and refuses an item missi
 
 ### desktop-drill — the desktop app's drill build
 - when: `desktop/core/**`, `desktop/src-tauri/**`, `desktop/ui/**`, `desktop/drill/**`
-- check: `npm run drill` in `desktop/` on a Mac, once: it shows the drill build's windows for some seconds, and no build is ever pointed at the installed service.
+- check: `npm run drill` in `desktop/` on a Mac, once: it shows the drill build's windows for about a minute, and no build is ever pointed at the installed service.
 - why: `desktop/README.md` — macOS has no WebDriver for the window, and the real page knocks at the Account by itself.
 
 ### desktop-pin — the shell's copies of the face's facts

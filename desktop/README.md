@@ -86,7 +86,8 @@ otherwise.
 `main` opens at 1280 × 800 and is never smaller than 760 × 520; its size, place, maximized and full
 screen states are remembered across launches, whether it was showing is not, and the status
 window is not remembered at all. The red light and ⌘W hide a window and the page stays loaded; a
-click on the Dock icon shows `main`, or the status window when there is no `main` yet. ⌘Q quits
+click on the Dock icon shows `main`, or the status window when there is no `main` yet or while
+`main` is still loading an entry's link. ⌘Q quits
 the app. Neither ends the face or anything else. The menu is the system's standard one — About,
 Hide, Quit, Edit, Window — with View › Reload added. A file dropped on the page reaches the page.
 
@@ -115,10 +116,11 @@ the log and runs `launchctl`); the signature is ad hoc and nothing is notarized.
 No address bar, tabs, find in page, zoom keys or printing. A link out of the face — a cited page,
 a source, a `mailto` — and a venue's sign-in open in the default browser; the app never makes a
 second window. A venue's sign-in returns to the face's callback, which needs no cookie, so it
-completes there and the page in the app learns it by its own poll. A download from the page is
-saved in `~/Downloads` under the name the page gave, without a prompt, never over an existing file
-(`statement (2).csv`), and revealed in the Finder when it finishes; macOS may ask once whether
-gravit may use the Downloads folder. The web inspector is absent. The engine is the Mac's WebKit:
+completes there and the page in the app learns it by its own poll. A download the face's own page
+started is saved in the folder the engine suggests (normally `~/Downloads`) under the name the page
+gave, without a prompt, never over an existing file (`statement (2).csv`), and revealed in the
+Finder when it finishes; nothing else is downloaded. macOS may ask once whether gravit may use the
+Downloads folder. The web inspector is absent. The engine is the Mac's WebKit:
 where the page looks or behaves differently from Chrome, it differs here as in Safari.
 
 ## Building
@@ -148,9 +150,10 @@ Account screen the page makes its own key there and knocks at the Account, the s
 browser does not sign, and Get a code pairs it with the Account's own words and limits; Settings ›
 Devices lists it as any device, and any signer removes it. The app takes no part.
 
-The key lives in the engine's store under `~/Library/WebKit/com.gravit.desktop`, wrapped with a
-master key WebKit keeps in the login keychain for this app (account
-`com.apple.WebKit.WebCrypto.master+com.gravit.desktop`). Two consequences:
+The key is expected to live in the engine's store under `~/Library/WebKit/com.gravit.desktop`,
+wrapped with a master key WebKit keeps in the login keychain for this app, under the account
+`com.apple.WebKit.WebCrypto.master+com.gravit.desktop`. Both follow the pattern measured on
+2026-12-12 for a probe's own identifier; neither has been seen for this app. Two consequences:
 
 - Deleting that folder or that keychain item loses the key. The device stays listed until a signer
   removes it.
@@ -182,6 +185,7 @@ and prints one line per check:
 7. Two downloads in the drill's folder, the second beside the first.
 8. No token in anything the app wrote.
 
+The window is drilled by a script rather than unit-tested because macOS has no WebDriver for it.
 It shows the drill app's windows on the screen for about a minute and needs no one at the
 keyboard; run it once, not in a loop. Its files are left in `drill/out/` (the app's stderr and
 stdout, the stand-in's records, the log and the downloads).
@@ -204,11 +208,12 @@ drill.
 With the built app in `/Applications` and the installed service running. Each step names what is
 expected.
 
-1. Look at both windows in light and in dark (System Settings › Appearance): the title strip is
-   the page's ground colour with the three lights on it, the status page in the face's colours,
-   the Dock icon the cyan open G on the dark ground.
+1. Look at the face's window and the Dock icon in light and in dark (System Settings ›
+   Appearance): the title strip is the page's ground colour with the three lights on it; the Dock
+   icon is the cyan open G on the dark ground. (The status window's look is step 14's.)
 2. Open the app: the face's page, signed in, with no token URL pasted.
-3. On the Account screen, Get a code and enter the code the Account prints: the app pairs.
+3. On the Account screen, press Get a code, then `npm run account:service -- code` in `account/`
+   shows the code the Account made for this waiting browser; type it on the page: the app pairs.
 4. One signed act of your choosing on a paper venue: it goes through.
 5. Settings › Devices: the app is listed as a device.
 6. Quit (⌘Q) and open the app again: still paired.
@@ -223,12 +228,14 @@ expected.
 13. Account › the statement, exported: `statement.csv` lands in `~/Downloads` and is shown in the
     Finder.
 14. `npm run service -- stop` in `face/`, then ⌘R in the app: the status window comes forward, the
-    face not answering, installed and stopped, with Start gravit. Press it: within about 30
+    face not answering, installed and stopped, with Start gravit. Look at it in light and in dark:
+    the title strip and the page in the face's colours. Press Start gravit: within about 30
     seconds the face answers and the window enters the page by itself.
 15. If you connect a venue from the app: its sign-in opens in the default browser, and the sheet
     in the app completes.
-16. After a rebuild (`npm run build` and the `cp -R` line): macOS asks for the login keychain's
-    password; Always Allow; still paired.
+16. After a rebuild (`npm run build` and the `cp -R` line), open the app: macOS is expected to ask
+    for the login keychain's password once; answer Always Allow. If it does not ask, note that —
+    it is not a failure. What to see is that the app is still paired.
 17. A week later: still paired.
 
 ## Limits

@@ -17,14 +17,14 @@ operator-authored bots, reset 2026-08-29 from the previous product; the repo hol
 (dsh) in-process and serves the one page; the Account (`account/`, 4820) is the wallet; the Market
 (`market/`, 4821) serves the public market reads, with AKShare (A shares and more) as its sidecar.
 A fourth, optional package, `desktop/`, is the Mac app: a Tauri shell whose window is the face's
-page, serving nothing. gravit is one conversation (`face/src/conversation.ts`) that runs its tasks as worker sessions;
-both reach the Market through `mcp-market`, the Account through the seat (`mcp-account`, paper
-venues only, its writes the workers' alone) and the owner's record of decisions, lessons and
-strategies through `mcp-memory` (gravit-memory, a dependency of `face/`). The desk
-(`face/src/desk*.ts`) is the always-on part: standing orders, the watch's alerts, routines and the
-phone's outlet. The face's server holds no Account key and signs nothing itself: the owner's
-signed acts are signed in the browser page, one of the Account's owner devices, and the seat signs
-with its own key, kept in the Account's home with the phone networks' secrets.
+page, serving nothing. gravit is one conversation (`face/src/conversation.ts`) that runs its tasks
+as worker sessions; both reach the Market through `mcp-market`, the Account through the seat
+(`mcp-account`, paper venues only, its writes the workers' alone) and the owner's record of
+decisions, lessons and strategies through `mcp-memory` (gravit-memory, a dependency of `face/`).
+The desk (`face/src/desk*.ts`) is the always-on part: standing orders, the watch's alerts,
+routines and the phone's outlet. The face's server holds no Account key and signs nothing itself:
+the owner's signed acts are signed in the browser page, one of the Account's owner devices, and the
+seat signs with its own key, kept in the Account's home with the phone networks' secrets.
 
 ## Map
 | Where | What |
