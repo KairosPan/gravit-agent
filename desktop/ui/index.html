@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>gravit</title>
+<link rel="stylesheet" href="status.css">
+<script src="words.js" defer></script>
+<script src="status.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <svg class="mark" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M19.5 8.5A8.5 8.5 0 1 0 20.5 12h-7.5"/></svg>
+    <h1 id="title"></h1>
+    <span id="drill" class="badge" hidden></span>
+  </header>
+  <section class="card">
+    <div class="service" id="face">
+      <div class="row">
+        <span class="sign"></span>
+        <span class="name"></span>
+        <span class="address"></span>
+        <span class="state"></span>
+      </div>
+      <p class="note" id="note" hidden></p>
+    </div>
+    <div class="service" id="account">
+      <div class="row">
+        <span class="sign"></span>
+        <span class="name"></span>
+        <span class="address"></span>
+        <span class="state"></span>
+      </div>
+    </div>
+    <div class="service" id="market">
+      <div class="row">
+        <span class="sign"></span>
+        <span class="name"></span>
+        <span class="address"></span>
+        <span class="state"></span>
+      </div>
+    </div>
+  </section>
+  <div class="buttons">
+    <button type="button" id="start" class="primary" hidden></button>
+    <button type="button" id="log" hidden></button>
+    <button type="button" id="again" hidden></button>
+  </div>
+  <p class="error" id="error" hidden></p>
+  <p class="foot" id="foot"></p>
+</main>
+</body>
+</html>

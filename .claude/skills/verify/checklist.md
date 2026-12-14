@@ -26,7 +26,22 @@ operator's), and `- why:`. `match.mjs` reads this file and refuses an item missi
 - check: `npm test && npm run typecheck` in `market/`, never at the same time as the Account's suite.
 - why: AGENTS.md; both suites bind the same fixed ports.
 
+### desktop-suite — the desktop app's suite
+- when: `desktop/**`
+- check: `npm test && npm run check` in `desktop/`.
+- why: AGENTS.md, and `npm run check` builds the app crate CI does not.
+
 ## Focused checks
+
+### desktop-drill — the desktop app's drill build
+- when: `desktop/core/**`, `desktop/src-tauri/**`, `desktop/ui/**`, `desktop/drill/**`
+- check: `npm run drill` in `desktop/` on a Mac, once: it shows the drill build's windows for about a minute, and no build is ever pointed at the installed service.
+- why: `desktop/README.md` — macOS has no WebDriver for the window, and the real page knocks at the Account by itself.
+
+### desktop-pin — the shell's copies of the face's facts
+- when: `face/scripts/service.ts`, `face/client/css/tokens.css`, `desktop/core/tests/fixtures/**`, `desktop/core/src/look.rs`, `desktop/ui/status.css`
+- check: `npx --no -- tsx --test tests/desktop-pin.test.ts` in `face/` and `npm test` in `desktop/`.
+- why: the shell repeats the service's plist, its sign-in line and the page's ground colours.
 
 ### client-words — words the client writes
 - when: `face/client/js/render/**`, `face/client/js/host/**`, `face/client/js/composer/**`, `face/client/js/i18n/**`, `face/client/index.html`
@@ -45,11 +60,11 @@ operator's), and `- why:`. `match.mjs` reads this file and refuses an item missi
 
 ### caps — byte caps on what agents read
 - when: `GRAVIT.md`, `CLAUDE.md`, `AGENTS.md`, `dsh/profile/*.md`, `roles/*/ROLE.md`, `face/src/cycle.ts`, `face/src/protocols.ts`, `face/src/roles.ts`, `face/tests/gravit-md.test.ts`, `face/tests/claude-md.test.ts`, `face/tests/cycle.test.ts`, `face/tests/protocols.test.ts`
-- check: measure each touched file after your edit (`wc -c`) against its cap: `ROLE_MD_MAX_BYTES` (`face/src/roles.ts`); `CYCLE_MAX_BYTES`, `DESK_MAX_BYTES`, `ROUTER_MAX_BYTES` (`face/src/cycle.ts`); `PROTOCOL_MAX_BYTES`, `LUNHUI_MODULE_MAX_BYTES`, `MEMORY_MAX_BYTES` (`face/src/protocols.ts`); the budgets in `face/tests/gravit-md.test.ts` and `face/tests/claude-md.test.ts`. A change that raises a cap, or edits the test that pins it, goes under Decisions.
+- check: measure each touched file after your edit (`wc -c`) against its cap: `ROLE_MD_MAX_BYTES` (`face/src/roles.ts`); `CYCLE_MAX_BYTES`, `DESK_MAX_BYTES`, `ROUTER_MAX_BYTES` (`face/src/cycle.ts`); `PROTOCOL_MAX_BYTES`, `MEMORY_MAX_BYTES` (`face/src/protocols.ts`); the budgets in `face/tests/gravit-md.test.ts` and `face/tests/claude-md.test.ts`. A change that raises a cap, or edits the test that pins it, goes under Decisions.
 - why: these files go into model requests (every desk turn, every gravit request); a change that loosens the check judging it is not verified by passing it.
 
 ### roles-mirror — gravit's composition
-- when: `roles/**`, `dsh/profile/cycle.md`, `dsh/profile/lunhui-run.md`, `dsh/profile/lunhui-module.md`, `face/scripts/render-roles.ts`
+- when: `roles/**`, `dsh/profile/cycle.md`, `dsh/profile/memory.md`, `face/scripts/render-roles.ts`
 - check: `npm run render:roles` in `face/`, before the face suite; the regenerated `bots/gravit/agent.cordis.yml` goes in the same commit. A `roles/` edit is the operator's to ask for (AGENTS.md), and the mirror it regenerates goes with it.
 - why: `face/scripts/render-roles.ts` is the one writer of that file; `face/tests/roles.test.ts` fails on a stale or hand-edited one.
 
@@ -134,3 +149,8 @@ operator's), and `- why:`. `match.mjs` reads this file and refuses an item missi
 - when: `account/src/portfolio/identity/{photon-link,photon-real,imessage-pending,imessage}.ts`, `face/src/phone.ts`, `face/src/phone-bridge.ts`, `face/src/account-proxy.ts`
 - owed: the iMessage phone drill (also for the iMessage cases elsewhere in `identity/`).
 - why: its heading in face/README.md.
+
+### desktop-operator-drill — the desktop app's operator drill
+- when: `desktop/src-tauri/**`, `desktop/ui/**`
+- owed: the operator's drill in `desktop/README.md`, with the built app on the installed service.
+- why: the look, the real page, pairing and the keychain's question are the operator's to see.
