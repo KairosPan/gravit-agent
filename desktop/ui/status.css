@@ -1,0 +1,162 @@
+/* The status page: board 3 of the canvas, in the face's colours (face/client/css/tokens.css). */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f3f6f7; --surface: #ffffff; --text: #18313b; --dim: #596d77; --border: #d5dfe4;
+  --up: #0d7a52; --down: #b4441c; --primary: #18313b; --on-primary: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b151b; --surface: #12232b; --text: #e4fcfe; --dim: #97aeb5; --border: #2a424c;
+    --up: #4cc38a; --down: #f08a6c; --primary: #e4fcfe; --on-primary: #0b151b;
+  }
+}
+
+* { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Newsreader", "Songti SC", Georgia, serif;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+/* The page starts below the window's title strip, which holds the traffic lights. A page taller than its
+   window scrolls rather than being cut. */
+main {
+  height: 100%;
+  overflow: auto;
+  padding: 24px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.mark { flex: none; }
+
+h1 {
+  margin: 0;
+  font-weight: 400;
+  font-size: 32px;
+  line-height: 1;
+}
+
+.badge {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--dim);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 4px 18px;
+  display: flex;
+  flex-direction: column;
+  font-size: 14px;
+}
+
+.service + .service { border-top: 1px solid var(--border); }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+/* A square for "not answering", a dot for "answering". */
+.sign {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--down);
+}
+
+.answering .sign { border-radius: 50%; background: var(--up); }
+
+.name { font-weight: 700; width: 80px; }
+
+.address {
+  flex-grow: 1;
+  font-family: Menlo, monospace;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.state { font-weight: 600; color: var(--down); }
+
+.answering .state { color: var(--up); }
+
+.note {
+  margin: -4px 0 12px 22px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dim);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.buttons {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.buttons:not(:has(button:not([hidden]))) { display: none; }
+
+button {
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 18px;
+  min-height: 44px;
+}
+
+button.primary {
+  color: var(--on-primary);
+  background: var(--primary);
+  border-color: var(--primary);
+  padding: 12px 22px;
+}
+
+button:disabled { opacity: 0.6; }
+
+.error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--down);
+  white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.foot {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dim);
+}
