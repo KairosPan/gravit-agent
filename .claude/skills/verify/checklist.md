@@ -26,7 +26,22 @@ operator's), and `- why:`. `match.mjs` reads this file and refuses an item missi
 - check: `npm test && npm run typecheck` in `market/`, never at the same time as the Account's suite.
 - why: AGENTS.md; both suites bind the same fixed ports.
 
+### desktop-suite — the desktop app's suite
+- when: `desktop/**`
+- check: `npm test && npm run check` in `desktop/`.
+- why: AGENTS.md, and `npm run check` builds the app crate CI does not.
+
 ## Focused checks
+
+### desktop-drill — the desktop app's drill build
+- when: `desktop/core/**`, `desktop/src-tauri/**`, `desktop/ui/**`, `desktop/drill/**`
+- check: `npm run drill` in `desktop/` on a Mac, once: it shows the drill build's windows for about a minute, and no build is ever pointed at the installed service.
+- why: `desktop/README.md` — macOS has no WebDriver for the window, and the real page knocks at the Account by itself.
+
+### desktop-pin — the shell's copies of the face's facts
+- when: `face/scripts/service.ts`, `face/client/css/tokens.css`, `desktop/core/tests/fixtures/**`, `desktop/core/src/look.rs`, `desktop/ui/status.css`
+- check: `npx --no -- tsx --test tests/desktop-pin.test.ts` in `face/` and `npm test` in `desktop/`.
+- why: the shell repeats the service's plist, its sign-in line and the page's ground colours.
 
 ### client-words — words the client writes
 - when: `face/client/js/render/**`, `face/client/js/host/**`, `face/client/js/composer/**`, `face/client/js/i18n/**`, `face/client/index.html`
@@ -139,3 +154,8 @@ operator's), and `- why:`. `match.mjs` reads this file and refuses an item missi
 - when: `account/src/portfolio/identity/{photon-link,photon-real,imessage-pending,imessage}.ts`, `face/src/phone.ts`, `face/src/phone-bridge.ts`, `face/src/account-proxy.ts`
 - owed: the iMessage phone drill (also for the iMessage cases elsewhere in `identity/`).
 - why: its heading in face/README.md.
+
+### desktop-operator-drill — the desktop app's operator drill
+- when: `desktop/src-tauri/**`, `desktop/ui/**`
+- owed: the operator's drill in `desktop/README.md`, with the built app on the installed service.
+- why: the look, the real page, pairing and the keychain's question are the operator's to see.

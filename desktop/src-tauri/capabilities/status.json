@@ -1,0 +1,6 @@
+{
+  "identifier": "status",
+  "description": "the bundled status page's four commands; no remote field",
+  "windows": ["status"],
+  "permissions": ["allow-status", "allow-start", "allow-reveal-log", "allow-try-again"]
+}

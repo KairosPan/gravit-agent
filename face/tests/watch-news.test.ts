@@ -678,7 +678,7 @@ test("the follow store unreadable: the rule's names go on, one phone line an ET 
   });
   await r.wall.advance(0);
   await until("the line", () => r.sent.length === 1);
-  assert.deepEqual(r.sent[0], { text: UNREADABLE_LINE, opts: { kind: "alert" } });
+  assert.deepEqual(r.sent[0], { text: UNREADABLE_LINE, opts: { kind: "alert", what: "notice" } }, "a watch notice, as the desk counts it");
   assert.equal(r.watch.newsStatus()?.follows, "follows.json is not JSON: x");
 
   /* the rule's names go on, and the line is not said again that day */

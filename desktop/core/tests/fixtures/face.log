@@ -1,0 +1,10 @@
+gravit-face: agent presets: drill-bear, drill-bull, gravit, news-scout (default gravit; bots under /repo/bots)
+gravit-face: http://127.0.0.1:3090/?token=b2xkZXItcnVu (profile: face)
+gravit-face: the ?token= is a per-process secret: it mints a 30-day cookie for this host:port; later visits to the plain URL work
+gravit-face: rooms: dispatch registered; caps {"members":4}
+desk: watch: watching
+gravit-face: agent presets: drill-bear, drill-bull, gravit, news-scout (default gravit; bots under /repo/bots)
+gravit-face: http://127.0.0.1:3090/?token=Zm9vYmFy (profile: face)
+gravit-face: the ?token= is a per-process secret: it mints a 30-day cookie for this host:port; later visits to the plain URL work
+gravit-face: rooms: dispatch registered; caps {"members":4}
+desk: watch: watching
