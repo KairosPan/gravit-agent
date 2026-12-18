@@ -141,9 +141,11 @@ test("the guided connect on a real face: connect_card is on the conversation's l
   stops.push(() => booted.dispose());
   const { ctx } = booted;
   const offered: string[][] = [];
+  const requests: string[] = [];
   const lines: string[] = [];
   const log = (line: string): void => { lines.push(line); };
   ctx.llm.registerAdapter([STUB.provider], new StubAdapter((r: GenerateOptions): StubReply => {
+    requests.push(JSON.stringify({ messages: r.messages, tools: r.tools }));
     if (r.purpose !== undefined) return { kind: "text", text: "connect smoke" };
     const header = ctx.sessions.get(r.sessionId!)?.header;
     if (header?.agentPreset !== CONVERSATION_PRESET) return { kind: "text", text: "OK" };
@@ -181,7 +183,17 @@ test("the guided connect on a real face: connect_card is on the conversation's l
     return { isError: m.isError, text: m.content.map((b) => b.text ?? "").join("\n") };
   });
 
-  /* 1-2. an operator prompt; the stub calls connect_card */
+  /* 1. the token first, as the page posts it, through the face's proxy: the turns after it run with it already in the face */
+  const body = JSON.stringify({ token: TOKEN });
+  const posted = await fetch(`${base}/data/account/identity/telegram/token`, {
+    method: "POST", headers: { "content-type": "application/json", cookie, origin: base }, body,
+  });
+  assert.equal(posted.status, 200, await posted.clone().text());
+  const view = (await posted.json()) as { ok?: boolean; pending?: { state?: string } };
+  assert.deepEqual([view.ok, view.pending?.state], [true, "waiting"], "the face answers the Account's view");
+  assert.deepEqual(account.tokenBodies, [body], "the token reached the Account byte for byte, once");
+
+  /* 2. then an operator prompt: the stub calls connect_card; later a second turn */
   await remote(base, cookie, "session/prompt", {
     request: { requestId: `connect-smoke-${crypto.randomUUID()}`, sessionId, mode: "queue", content: [{ type: "text", text: CONNECT }] },
   });
@@ -197,17 +209,16 @@ test("the guided connect on a real face: connect_card is on the conversation's l
   assert.deepEqual(Object.keys(answer.guide).sort(), ["done", "hi", "token", "who"], "the guide has its four stages");
   assert.deepEqual(answer.guide, JSON.parse(JSON.stringify(CONNECT_GUIDE.telegram)), "and it is Telegram's");
 
-  /* 3. the token, as the page posts it, through the face's proxy */
-  const body = JSON.stringify({ token: TOKEN });
-  const posted = await fetch(`${base}/data/account/identity/telegram/token`, {
-    method: "POST", headers: { "content-type": "application/json", cookie, origin: base }, body,
+  const before = requests.length;
+  await remote(base, cookie, "session/prompt", {
+    request: { requestId: `connect-smoke-${crypto.randomUUID()}`, sessionId, mode: "queue", content: [{ type: "text", text: "and now?" }] },
   });
-  assert.equal(posted.status, 200, await posted.clone().text());
-  const view = (await posted.json()) as { ok?: boolean; pending?: { state?: string } };
-  assert.deepEqual([view.ok, view.pending?.state], [true, "waiting"], "the face answers the Account's view");
-  assert.deepEqual(account.tokenBodies, [body], "the token reached the Account byte for byte, once");
+  await waitFor("the second turn's request", () => requests.length > before, 60_000);
+  await waitFor("the conversation idle again", () => ctx.agents.get(SessionId(sessionId))!.status === "idle", 60_000);
 
-  /* 4. no trace of it anywhere the conversation or the face keeps */
+  /* 3. no trace of it anywhere the conversation or the face keeps, or in anything the model was sent */
+  assert.ok(requests.length >= 3, "the model saw the first turn, its tool result and the second turn");
+  assert.ok(requests.every((q) => !q.includes(TOKEN)), "no model request body holds the token");
   assert.ok(!JSON.stringify(events()).includes(TOKEN), "the conversation's log holds no token");
   assert.ok(!lines.join("\n").includes(TOKEN), "nor does the face's log");
 });
