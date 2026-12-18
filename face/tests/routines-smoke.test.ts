@@ -6,8 +6,9 @@
  * 1. the store (`routines.json`) is written through src/routines.ts's acts - a proposal, then its confirmation - at
  *    08:00 ET, before the routine's one slot, 09:30 ET every day, so no market calendar decides it;
  * 2. a tick at 09:30:10 ET queues the slot and runs it: one fresh `gravit-desk` session in `desk/journal`, woken by a
- *    message whose source is `routine`, which sees `desk_headlines` among its tools - and the market row's two reads,
- *    `mcp__market__market_explore` and `mcp__market__market_candles`, whenever this boot mounts that row;
+ *    message whose source is `routine`, which sees `desk_headlines` among its tools - and the market row's three reads,
+ *    `mcp__market__market_explore`, `mcp__market__market_candles` and `mcp__market__market_flows`, whenever this boot
+ *    mounts that row;
  * 3. the stub answers a headline and a report: `routines.jsonl` holds the run's `started`, `finished` (`ended`, the
  *    headline, reported) and `report`; `events.jsonl` holds its `desk-turn` with `source: "routine"` - what the daily
  *    cap counts, and what no unit test could show of the real supervisor; `GET /data/desk/routines` shows the run
@@ -98,8 +99,8 @@ const HEADLINE = "1 idea: long AMD";
 const BODY = "AMD +3.1% pre-market on the MI400 order (Reuters, 09:12 ET).\nNVDA flat (market row, 09:29 ET).\n来源：\n- Reuters 11-16 09:12 ET · AMD wins an MI400 order · https://www.example.com/amd-mi400";
 const ANSWER = `${HEADLINE}\n\n${BODY}`;
 
-/** The market row's two reads in the desk's mask: present in the tree only when this boot mounts that row. */
-const MARKET_READS = ["mcp__market__market_explore", "mcp__market__market_candles"] as const;
+/** The market row's three reads in the desk's mask: present in the tree only when this boot mounts that row. */
+const MARKET_READS = ["mcp__market__market_explore", "mcp__market__market_candles", "mcp__market__market_flows"] as const;
 
 /* ---------- the model ---------- */
 
@@ -297,7 +298,7 @@ test("routines smoke: a routine confirmed in the store runs at its slot on a rea
     assert.equal(wakeText.split("\n")[0], `[routine · ${NAME} · ${DATE} ${SLOT} ET]`, "the wake opens with its provenance line");
     assert.ok(wakeText.includes(`\n${INSTRUCTION}\n`), "and carries the instruction as confirmed");
 
-    /* the tools it saw: desk_headlines always; the market row's two reads when this boot mounts that row */
+    /* the tools it saw: desk_headlines always; the market row's three reads when this boot mounts that row */
     const offered = (first.tools ?? []).map((t) => t.name);
     assert.ok(offered.includes("desk_headlines"), `the run sees desk_headlines; saw ${JSON.stringify(offered)}`);
     const tools = ctx.get("tools") as { schemas(agent?: unknown): { name: string }[] };
@@ -305,10 +306,10 @@ test("routines smoke: a routine confirmed in the store runs at its slot on a rea
     const marketMounted = MARKET_READS.every((name) => known.has(name));
     if (marketMounted) {
       for (const name of MARKET_READS) assert.ok(offered.includes(name), `the market row is mounted, so the run sees ${name}`);
-      assert.deepEqual(expandAllow([...MARKET_READS], known).missing, [], "the desk's mask names both, and both are in this tree");
+      assert.deepEqual(expandAllow([...MARKET_READS], known).missing, [], "the desk's mask names all three, and all three are in this tree");
     }
-    console.log(`routines smoke: the market row's two reads are ${marketMounted ? "mounted, and the run saw both" : "not in this tree; asserted desk_headlines alone"}`);
-    assert.ok(MARKET_READS.every((name) => DESK_ALLOW.includes(name)), "the desk's mask names the market row's two reads");
+    console.log(`routines smoke: the market row's three reads are ${marketMounted ? "mounted, and the run saw all three" : "not in this tree; asserted desk_headlines alone"}`);
+    assert.ok(MARKET_READS.every((name) => DESK_ALLOW.includes(name)), "the desk's mask names the market row's three reads");
 
     /* ---------- 3. THE COUNT: the desk-turn the real supervisor wrote carries source "routine" ---------- */
     const turns = (await readEvents(HOME)).events.filter((e): e is DeskTurnEvent => e.kind === "desk-turn" && e.sessionId === runId);

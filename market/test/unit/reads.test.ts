@@ -13,6 +13,7 @@ import type { CnHttp, CnReply } from "../../src/live/cn-http.ts";
 import { historyUrl } from "../../src/live/cn-history.ts";
 import { searchUrl } from "../../src/live/cn-search.ts";
 import type { ExploreItem } from "../../src/live/explore.ts";
+import type { FlowAsk, FlowsSource, FlowTable } from "../../src/live/flows.ts";
 import { INTERVAL_MS, type Candle, type CandleInterval, type CandlePage, type CandleWindow } from "../../src/live/trade.ts";
 import { no } from "../../src/refuse.ts";
 import { startMarketServer, type MarketServerHandle } from "../../src/server.ts";
@@ -1672,5 +1673,72 @@ describe("compute in the market's reads", () => {
     const page = await get("/api/candles?venue=ornn&symbol=h100&range=1M&before=1700000000000");
     expect(page.status).toBe(409);
     expect(page.body.refusal.message).toBe("an Ornn index's history is read by range");
+  });
+});
+
+/** THE FLOWS READ, GET /api/flows: the ask checked and filled (flows.ts flowAsk), then one table of the core's flows source, answered as
+ * /api/options answers a chain: `{ok: true, value}` */
+describe("the flows read, GET /api/flows", () => {
+  const refused = (v: unknown): Refusal => { if (!isRefusal(v)) throw new Error(`answered: ${JSON.stringify(v).slice(0, 160)}`); return v; };
+  const TABLE: FlowTable = {
+    region: "cn", unit: "sector", currency: "CNY", window: "1d", windows: ["1d", "5d", "10d"], sort: "in",
+    measures: [{ id: "estimate", method: "m", source: "Eastmoney · delayed", asOf: "2026-12-04" }],
+    rows: [{ id: "BK1201", name: "电子", flows: { estimate: { "1d": 9e8 } } }], read: { rows: 1, of: 31, missing: ["综合"] }, notes: [],
+  };
+  /** a flows source that answers TABLE under the asked region and unit, or `refusal`, and keeps what it was asked */
+  function fakeFlows(refusal?: Refusal) {
+    const asked: FlowAsk[] = [];
+    const source: FlowsSource = { table: async (a) => { asked.push(a); return refusal ?? { ...TABLE, region: a.region, unit: a.unit }; } };
+    return { source, asked };
+  }
+  async function flowsMarket(flows?: FlowsSource) {
+    const core = createMarketCore({ ...(flows ? { flows } : {}) });
+    const srv = await startMarketServer({ port: 0, mount: (app) => mountReads(app, core, marketReads(core)) });
+    servers.push(srv);
+    return async (path: string) => { const res = await fetch(`${srv.url}${path}`); return { status: res.status, body: (await res.json()) as Record<string, any> }; };
+  }
+
+  it("/api/flows?region=cn answers {ok: true, value} as /api/options does, the ask filled; the five names reach the source", async () => {
+    const f = fakeFlows();
+    const get = await flowsMarket(f.source);
+    const r = await get("/api/flows?region=cn");
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ ok: true, value: TABLE });
+    expect(f.asked).toEqual([{ region: "cn", unit: "sector", sort: "in", limit: 30 }]);
+    expect((await get("/api/flows?region=cn&unit=stock&window=5d&sort=out&limit=10")).body.value.unit).toBe("stock");
+    expect(f.asked[1]).toEqual({ region: "cn", unit: "stock", window: "5d", sort: "out", limit: 10 });
+    // a sector table's limit is not checked, and answered as the default
+    await get("/api/flows?region=crypto&limit=x");
+    expect(f.asked[2]).toEqual({ region: "crypto", unit: "chain", sort: "in", limit: 30 });
+  });
+
+  it("a bad unit, window, sort or limit answers the refusal, 409, nothing asked of the source; a name given twice is 400", async () => {
+    const f = fakeFlows();
+    const get = await flowsMarket(f.source);
+    const unit = await get("/api/flows?region=cn&unit=chain");
+    expect(unit.status).toBe(409);
+    expect(unit.body).toEqual({ ok: false, refusal: expect.objectContaining({ code: "E_MARKET_BAD_REQUEST", message: "flows in cn are by sector or stock" }) });
+    for (const path of ["/api/flows", "/api/flows?region=eu", "/api/flows?region=cryptox", "/api/flows?region=us&window=10d", "/api/flows?region=us&sort=up", "/api/flows?region=cn&unit=stock&limit=0"]) {
+      const r = await get(path);
+      expect([path, r.status, r.body.refusal?.code]).toEqual([path, 409, "E_MARKET_BAD_REQUEST"]);
+    }
+    expect((await get("/api/flows?region=cn&region=us")).status).toBe(400);
+    expect(f.asked).toEqual([]);
+  });
+
+  it("the source's refusal is the read's, 409, in its words", async () => {
+    const said = no("E_VENUE_UNREACHABLE", { venue: "Eastmoney", message: "Eastmoney is not answering: A-share flows cannot be read now" });
+    const get = await flowsMarket(fakeFlows(said).source);
+    const r = await get("/api/flows?region=cn");
+    expect(r.status).toBe(409);
+    expect(r.body.refusal).toMatchObject({ code: "E_VENUE_UNREACHABLE", venue: "Eastmoney", message: "Eastmoney is not answering: A-share flows cannot be read now" });
+  });
+
+  it("a market with no flows source refuses the read in words", async () => {
+    const get = await flowsMarket();
+    const r = await get("/api/flows?region=cn");
+    expect(r.status).toBe(409);
+    expect(r.body.refusal).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Flows are not read by this market" });
+    expect(refused(await marketReads(createMarketCore({})).flows({ region: "us" }))).toMatchObject({ message: "Flows are not read by this market" });
   });
 });

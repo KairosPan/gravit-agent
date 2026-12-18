@@ -76,9 +76,9 @@ afterAll(async () => {
 });
 
 describe("market:mcp", () => {
-  it("lists seven read tools", async () => {
+  it("lists eight read tools", async () => {
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["market_akshare", "market_book", "market_candles", "market_explore", "market_option_chain", "market_quotes", "market_wencai"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["market_akshare", "market_book", "market_candles", "market_explore", "market_flows", "market_option_chain", "market_quotes", "market_wencai"]);
     for (const t of tools) expect(t.annotations?.readOnlyHint).toBe(true);
     // the market's words: no connected venue, no "Account" for the market
     for (const t of tools) expect(t.description ?? "").not.toMatch(/the Account|connected venue|venue the owner connected/);
@@ -165,6 +165,66 @@ describe("market:mcp", () => {
       await c.close();
       await new Promise((r) => stand.close(r));
     }
+  });
+
+  it("market_flows: read-only, its five names, its words in their order, and one read of /api/flows passed through", async () => {
+    const { tools } = await client.listTools();
+    const t = tools.find((x) => x.name === "market_flows")!;
+    expect(t.annotations?.readOnlyHint).toBe(true);
+    const props = t.inputSchema.properties as Record<string, { enum?: string[]; minimum?: number; maximum?: number; type?: string }>;
+    expect(t.inputSchema.required).toEqual(["region"]);
+    expect(Object.keys(props)).toEqual(["region", "unit", "window", "sort", "limit"]);
+    expect(props.region!.enum).toEqual(["us", "cn", "hk", "tw", "kr", "crypto"]);
+    expect(props.unit!.enum).toEqual(["sector", "stock", "market", "chain"]);
+    expect(props.window!.enum).toEqual(["1d", "5d", "7d", "10d", "20d", "30d"]);
+    expect(props.sort!.enum).toEqual(["in", "out"]);
+    expect(props.limit).toMatchObject({ type: "integer", minimum: 1, maximum: 100 });
+    const d = t.description ?? "";
+    expect(d.length).toBeLessThanOrEqual(1_800);
+    expect(d).toContain("estimate");
+    // the estimate rule names the measure, never the source: southbound is Eastmoney's too, and it is the exchanges' net buying
+    expect(d).toContain("The `estimate` measure (Eastmoney's) is a model of order sizes");
+    expect(d).not.toContain("Eastmoney's figure");
+    // the two tables that are not rankings keep their own order, so the rows are not always sorted
+    expect(d).toContain("Korea's and Hong Kong's `market` tables keep their own order");
+    // what each share and the chains' amount are of: the share of turnover is one session's whatever the window, the share of assets the
+    // window's, the amount what is in circulation
+    expect(d).toContain("`ofTurnover` is one session's whatever `window`, `ofAssets` the asked window's");
+    expect(d).toContain("in circulation by chain (`amount`)");
+    // the brief's points, in its order: each region's measure, then the rules, then where the full table is
+    const points = ["State Street", "level-one industry", "southbound", "TWSE", "KOSPI", "stablecoins", "`method`", "call it an estimate", "never compared", "`read.missing`", "never a forecast", "three columns", "Markets › Flows"];
+    const at = points.map((p) => d.indexOf(p));
+    expect(at.every((i) => i >= 0), JSON.stringify(points.filter((_, i) => at[i]! < 0))).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(d).not.toMatch(/the Account|connected venue/);
+    const seen: string[] = [];
+    const stand = createServer((req, res) => {
+      seen.push(req.url ?? "");
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, value: { region: "cn", unit: "stock", rows: [] } }));
+    });
+    await new Promise<void>((r) => stand.listen(0, "127.0.0.1", r));
+    const c = await seat(`http://127.0.0.1:${(stand.address() as AddressInfo).port}`);
+    try {
+      const r = await c.callTool({ name: "market_flows", arguments: { region: "cn", unit: "stock", window: "5d", sort: "out", limit: 10 } });
+      expect(r.isError).toBeFalsy();
+      expect(body(r)).toEqual({ ok: true, value: { region: "cn", unit: "stock", rows: [] } });
+      await c.callTool({ name: "market_flows", arguments: { region: "crypto" } });
+      expect(seen).toEqual(["/api/flows?region=cn&unit=stock&window=5d&sort=out&limit=10", "/api/flows?region=crypto"]);
+      for (const args of [{}, { region: "eu" }, { region: "cn", limit: 101 }, { region: "cn", sort: "up" }]) {
+        const no = await c.callTool({ name: "market_flows", arguments: args });
+        expect(no.isError, JSON.stringify(args)).toBe(true);
+      }
+      expect(seen).toHaveLength(2);
+    } finally {
+      await c.close();
+      await new Promise((r) => stand.close(r));
+    }
+  });
+
+  it("market_flows passes the market's refusal on: a market reading no flows says so", async () => {
+    const r = await client.callTool({ name: "market_flows", arguments: { region: "cn" } });
+    expect(r.isError).toBe(true);
+    expect(body(r)).toEqual({ ok: false, code: "E_MARKET_BAD_REQUEST", message: "Flows are not read by this market" });
   });
 
   it("market_option_chain passes the market's refusal on", async () => {
@@ -337,6 +397,7 @@ describe("market:mcp", () => {
         ["market_quotes", { pairs: ["china|600519"] }],
         ["market_candles", { venue: "fake", symbol: "BTC/USDT" }],
         ["market_book", { venue: "fake", symbol: "BTC/USDT" }],
+        ["market_flows", { region: "us" }],
         ["market_akshare", { tool: "akshare_discover" }],
         ["market_wencai", { question: "q" }],
       ] as const) {

@@ -4,10 +4,10 @@ import { readFileSync } from 'node:fs';
 
 const shelf = data => ({ status: 'ready', data, at: 1 });
 
-// /data/abilities.json as the face answers it on a booted tree (src/abilities.ts abilityListing): the two shipped
-// declarations, read from their files once, in the face's folder order, both on — every row enabled and active, every tool
+// /data/abilities.json as the face answers it on a booted tree (src/abilities.ts abilityListing): the three shipped
+// declarations, read from their files once, in the face's folder order, all on — every row enabled and active, every tool
 // registered, every role and skill present
-const DECLARED = ['analog', 'readthrough'].map(folder => JSON.parse(readFileSync(new URL(`../../../plugins/${folder}/ability.json`, import.meta.url), 'utf8')));
+const DECLARED = ['analog', 'flows', 'readthrough'].map(folder => JSON.parse(readFileSync(new URL(`../../../plugins/${folder}/ability.json`, import.meta.url), 'utf8')));
 const served = a => ({
   id: a.id, name: a.name, blurb: a.blurb, icon: a.icon ?? null, about: a.about, asks: a.asks ?? [], limits: a.limits ?? [], zh: a.zh ?? null,
   state: 'on',

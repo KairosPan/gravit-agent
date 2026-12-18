@@ -4,9 +4,9 @@
  * as the account's half (src/upstream-proxy.ts: the fence, 405, the rebuilt query, the kept-answer cache, stale
  * re-serve, the unreachable codes, the piped stream and the POST rules).
  *
- * Nine exact routes, mapped one to one onto the market's own paths:
- * - seven reads ({@link MARKET_READS}): `explore`, `quotes`, `candles`, `book`, `trades`, `sources` and `options`, each
- *   `/data/market/<read>` → `/api/<read>`, their query names, TTLs and aborts the market's own
+ * Ten exact routes, mapped one to one onto the market's own paths:
+ * - eight reads ({@link MARKET_READS}): `explore`, `quotes`, `candles`, `book`, `trades`, `sources`, `options` and
+ *   `flows`, each `/data/market/<read>` → `/api/<read>`, their query names, TTLs and aborts the market's own
  *   ({@link MARKET_QUERY}, {@link MARKET_TTL_MS}, {@link MARKET_ABORT_MS}; the account's public reads they came from
  *   are gone since plan A2's Task 7), `pairs` with its own 2 000 characters;
  * - the stream, `/data/market/stream` → `/api/stream`, piped per browser connection, and its follows,
@@ -25,7 +25,7 @@ import type { RouteRegistrar } from "./static.ts";
 import { mountReads, mountStream, type UpstreamRead, type UpstreamRouteRead, type UpstreamSettings } from "./upstream-proxy.ts";
 
 /** The market's public reads and source directory, in the order they are mounted. */
-const READ_NAMES = ["explore", "quotes", "candles", "book", "trades", "sources", "options"] as const;
+const READ_NAMES = ["explore", "quotes", "candles", "book", "trades", "sources", "options", "flows"] as const;
 type MarketReadName = typeof READ_NAMES[number];
 /** `pairs` carries twelve `venue|symbol` markets: its bound is its own, as the account's `quotes` has it. */
 const LONG_VALUES: Readonly<Partial<Record<MarketReadName, ReadonlyMap<string, number>>>> = { quotes: new Map([["pairs", 2_000]]) };
@@ -41,17 +41,20 @@ export const MARKET_QUERY: Readonly<Record<MarketReadName, readonly string[]>> =
   trades: ["venue", "symbol", "limit"],
   sources: [],
   options: ["underlying", "venue", "expiry"],
+  flows: ["region", "unit", "window", "sort", "limit"],
 };
 
 /** How long one answer is served without asking again, per read. */
-export const MARKET_TTL_MS: Readonly<Record<MarketReadName, number>> = { explore: 20_000, quotes: 3_000, candles: 30_000, book: 2_000, trades: 2_000, sources: 30_000, options: 15_000 };
+export const MARKET_TTL_MS: Readonly<Record<MarketReadName, number>> = { explore: 20_000, quotes: 3_000, candles: 30_000, book: 2_000, trades: 2_000, sources: 30_000, options: 15_000, flows: 20_000 };
 
 /** How long the market may take, headers and body, per read: a first candles view waits for a source; an option chain is waited
- * for longer than the market's own 20 s wait for it (market/src/reads.ts HISTORY_WAIT_MS: a Nasdaq expiry is paged). */
-export const MARKET_ABORT_MS: Readonly<Record<MarketReadName, number>> = { explore: 10_000, quotes: 7_000, candles: 25_000, book: 7_000, trades: 7_000, sources: 7_000, options: 25_000 };
+ * for longer than the market's own 20 s wait for it (market/src/reads.ts HISTORY_WAIT_MS: a Nasdaq expiry is paged); a flows
+ * table for longer than the market's own 12 s bound on it, after which it answers what was read by then
+ * (market/src/live/flows-source.ts FLOWS_WAIT_MS). */
+export const MARKET_ABORT_MS: Readonly<Record<MarketReadName, number>> = { explore: 10_000, quotes: 7_000, candles: 25_000, book: 7_000, trades: 7_000, sources: 7_000, options: 25_000, flows: 15_000 };
 
-/** explore, quotes, candles, book, trades, sources, options: face `/data/market/<r>` → `/api/<r>`, with the read's query names, TTL and
- * abort. */
+/** explore, quotes, candles, book, trades, sources, options, flows: face `/data/market/<r>` → `/api/<r>`, with the read's query
+ * names, TTL and abort. */
 export const MARKET_READS: readonly UpstreamRead[] = READ_NAMES.map((name) => ({
   face: `/data/market/${name}`,
   upstream: `/api/${name}`,
@@ -64,7 +67,7 @@ export const MARKET_READS: readonly UpstreamRead[] = READ_NAMES.map((name) => ({
 /** A malformed request's answer, in the market's words. */
 const INVALID = '{"ok":false,"error":"invalid market request"}';
 
-/** Mount the market's nine routes on the host webserver. `url` defaults to `FACE_MARKET_URL` or
+/** Mount the market's ten routes on the host webserver. `url` defaults to `FACE_MARKET_URL` or
  * `http://127.0.0.1:4821`; `disabled` is the composed `mcp-market` row's. `explore`, `quotes` and `candles` are those reads
  * in-process, through the same caches their routes are served from; `dispose` forgets every kept answer and aborts
  * every open stream's upstream. */

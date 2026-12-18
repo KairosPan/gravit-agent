@@ -15,6 +15,8 @@ export const SESSIONS: Record<"us" | "hk" | "kr" | "tw" | "jp" | "in" | "xetr" |
   xlon: { zone: "Europe/London", windows: [["08:00", "16:30"]] },
   xpar: { zone: "Europe/Paris", windows: [["09:00", "17:30"]] },
 };
+/** China A's hours, for what keeps by them outside the China source (the indices' Shanghai and Shenzhen indices, the flows read) */
+export const CN_HOURS: SessionHours = { zone: "Asia/Shanghai", windows: [["09:30", "11:30"], ["13:00", "15:00"]] };
 
 const formats = new Map<string, Intl.DateTimeFormat>();
 function parts(zone: string, ms: number): { date: string; weekday: number; minutes: number } {
