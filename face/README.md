@@ -2448,8 +2448,8 @@ that takes writes:
   `On Slack, type the phone's commands with ! — !status, !pause 30m, !mute 30m, !new, !stop.`
   Disconnect… Slack deletes both tokens from the account.
 
-  **Connect…** (iMessage, through Photon's hosted relay; the iMessage plan) is three sheets and no
-  signature over the account's iMessage route, for a user who has made their own free Photon
+  **Without gravit…** for iMessage (through Photon's hosted relay; the iMessage plan; the guided
+  **Connect…** runs the same steps as cards) is three sheets and no signature over the account's iMessage route, for a user who has made their own free Photon
   project (the shared number pool only: a project Photon reports as dedicated is refused). **1 ·
   Photon project** — three fields, the project ID, the project secret (a password field under the
   same rules as Telegram's) and your number as `+`, the country code and the number; Next
@@ -3031,7 +3031,14 @@ local). Connecting a phone network is a conversation with gravit and cards, not 
   sender's name, handle, masked id and message as data, **Not me** and **This is me**, which reads
   Identity fresh first (so the routing keeps every network already ticked) and then posts
   `connectNetwork` at the unsigned door. There is no fourth card: it settles to `This is me ·
-  connected`. A card's other settled lines are `Heard`, `Not me`, `Stopped`, `Expired` and `Lost`.
+  connected`. A card's other settled lines are `Heard`, `Key refused`, `Not me`, `Stopped`, `Expired`,
+  `Lost` and `Replaced by a newer card` (an older card of its network with no outcome). A key card the
+  Account refused stays live while it is the newest, the Account's words in place (in a window with no
+  flow, the `key refused` line's words), for another try; a newer card or the next try's line settles
+  it. A refusal the page makes itself (a field empty, a number of the wrong shape, no fingerprint on
+  this page) is shown on the card and sends no line. A card drawn outside the one conversation (the
+  conversation opened in History) is inert: its outcome line, or `Not finished here`, no fields and
+  no keys. **This is me** posts nothing when the fresh Identity read fails, and says so on the card.
 - **The connect lines** (`client/js/host/connect-lines.js`, sent by `client/js/host/connect.js`). The
   page sends one as the operator's message after the operator's act on a card or the Account's one
   answer to it: `[connect · <network> · <outcome>[ · <detail>]]`, with the outcomes `key taken`
@@ -3054,10 +3061,16 @@ local). Connecting a phone network is a conversation with gravit and cards, not 
   not containment.
 - **One at a time.** The Account holds one pending connection, so **Connect…** on a second network
   stops the first (its `stopped` line goes) before the second starts; **Cancel**, Escape and
-  **Without gravit…** drop the pending connection at once. In a second window a say-hi or
-  is-this-you card with no outcome reads `Under way in another window`; a reload loses the pending
-  id, and that window's newest such card reads `This connection was left. Start again`; the Account
-  forgets the pending connection within ten minutes. A connection costs three to five model turns.
+  **Without gravit…** drop the pending connection at once. A window holding a flow for another
+  network or step reads `Under way in another window` on a say-hi or is-this-you card with no
+  outcome. A window holding no flow cannot tell another window from its own reload (which loses the
+  pending id), so its newest such card reads `Under way in another window, or left here.` with
+  **Start again**. Start again (as Connect…) sends a new `Connect <Network>`, after a `stopped` line
+  when the thread still shows the flow open, and the ask begins a new flow in the thread: the next
+  card is a live key card. The Account forgets the abandoned pending connection within ten minutes.
+  A line that does not reach gravit is tried once more; if that fails too the newest card says
+  `Could not tell gravit; the card still works`, and the page draws its own card for the flow's
+  step at once. A connection costs three to five model turns.
 - **Without gravit…** is the way when the model cannot answer (no key, out of budget,
   `FACE_ROUTER=0`): a phone network is the watchdog's way to reach the operator, so connecting one
   does not depend on the model.
@@ -9543,7 +9556,13 @@ hard-reload the page. No `npm ci` is needed.
 
 **The drill**, on any page that reads the account:
 
-1. **Install app…, three sheets.** Sheet 1: **Copy** the manifest, then at api.slack.com/apps
+1. **Install app…, guided.** Account › Identity › Slack › **Install app…**. PASS: the box opens,
+   `Connect Slack` is sent, and gravit raises the key card with the manifest and its Copy; make the
+   app as in 1b, paste both tokens and press **Save to vault**. PASS: both fields are empty at once,
+   `Key taken · app <name> · <workspace>` stands in the thread, and the say-hi card follows (the
+   words to message the app in Slack); DM the app `hi`. PASS: the is-this-you card shows you;
+   **This is me**, and `Connected` in the thread.
+1b. **Without gravit…, three sheets** (after Disconnect… Slack below). Sheet 1: **Copy** the manifest, then at api.slack.com/apps
    choose Create New App › From a manifest, in a workspace where you are the only person, or one
    whose owners you trust with what you and gravit write there (a workspace's owners can export
    DMs on some plans). Make the app-level token (`xapp-…`) with `connections:write`, install the
@@ -9589,8 +9608,14 @@ live check of a real project from your own terminal, with `PHOTON_PROJECT_ID`,
 `PHOTON_PROJECT_SECRET` and `PHOTON_PHONE` in the environment; it prints neither the secret nor a
 line token.
 
-1. **Connect, three sheets.** Make a free Photon project (for gravit alone). Account › Identity ›
-   iMessage › **Connect…**, fill the three fields, Next. PASS: the secret field is empty at once
+1. **Connect, guided.** Make a free Photon project (for gravit alone). Account › Identity ›
+   iMessage › **Connect…**. PASS: the box opens, `Connect iMessage` is sent, and gravit raises the
+   key card; fill the project ID, the secret and your number, **Save to vault**. PASS: the secret
+   field is empty at once, the browser offers to save nothing, and `Key taken · line <number>`
+   stands in the thread. On the say-hi card, open the link on the iPhone, send `hi`. PASS: the
+   is-this-you card shows your number and `hi`. **This is me**, and `Connected` in the thread.
+1b. **Without gravit…, three sheets** (after Disconnect… iMessage below). Account › Identity ›
+   iMessage › **Without gravit…**, fill the three fields, Next. PASS: the secret field is empty at once
    and the browser offers to save nothing. Sheet 2: open the link on the iPhone, send `hi`. PASS:
    sheet 3 shows your number and `hi`. **This is me**.
 2. **The tab.** PASS: iMessage `Connected`, `Talks only with` your number; iMessage's column in the
@@ -9605,7 +9630,7 @@ line token.
    again. PASS: the part that was cut arrives once, never twice (iMessage sends are written to the
    outbox before they go, each part under its own id).
 7. **The compose box.** With the host's account stopped, `docker compose up` and connect iMessage
-   from the boxed face. PASS: the same three sheets work and the answers come.
+   from the boxed face. PASS: the same cards (and Without gravit…'s three sheets) work and the answers come.
 8. **The watchdog.** With only iMessage connected, stop the account for ten minutes or more. PASS:
    nothing arrives on iMessage, and nothing goes anywhere else either: the watchdog phones
    Telegram or Slack alone, so with neither connected it has no line to send.

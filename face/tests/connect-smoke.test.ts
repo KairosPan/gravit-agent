@@ -4,13 +4,14 @@
  * src/connect-tools.ts's `connect_card`), the face's Account proxy (src/account-proxy.ts) pointed at a stand-in Account
  * on 127.0.0.1, port 0, written in this file: `GET /api/account/identity` (nothing connected) and
  * `POST /api/account/identity/telegram/token`, which records the body as it came and answers a pending view. The stand-in
- * is the smallest the test needs; tests/fake-phone-account.ts has neither route. One boot:
- * 1. the conversation's request offers `connect_card` among its tools, and no registration was refused;
+ * is the smallest the test needs; tests/fake-phone-account.ts has neither route. One boot, in this order:
+ * 1. a bot token posted first, as the page posts it, through the face's `/data/account/identity/telegram/token`, reaches
+ *    the stand-in byte for byte, and the face answers the stand-in's view; the turns after it run with it already in the face;
  * 2. an operator prompt over the browser's Remote wire has the stub call `connect_card({ network: "telegram" })`: the
- *    result is the Telegram guide (its four stages) with `connected: false`, not an error;
- * 3. a bot token posted through the face's `/data/account/identity/telegram/token` reaches the stand-in byte for byte,
- *    and the face answers the stand-in's view;
- * 4. the conversation's log, every event of it, holds no trace of that token - nor does the face's own log.
+ *    conversation's request offered `connect_card` among its tools, no registration was refused, and the result is the
+ *    Telegram guide (its four stages) with `connected: false`, not an error; then a second operator turn;
+ * 3. no model request body (every turn, the tool result among them), no event of the conversation's log and no line of the
+ *    face's own log holds a trace of that token.
  *
  * The model is the shared stub on `stub/echo`, scripted per session by its preset. The model call never sees the token:
  * the test posts it as the page does, straight to the proxy. No memory, no market (the helpers), the Account seat off, and
