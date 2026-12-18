@@ -1473,6 +1473,13 @@ export function boot(win, host = {}) {
   // outside every checkout), cleared as it goes; a failure puts the whole draft, chips and files and all, back under the key it
   // came from. Each refusal before the call keeps the draft as it stands. restaged: this send follows the re-upload of a
   // receipt the host dropped (D18)
+  // the page's tag line ahead of `text` while the box stands open with its chip on (spec §6.7): the one rule of sendNow and of
+  // the connect ask
+  function pageTagged(s, text) {
+    if (!boxOpenHere(s) || !boxAttached(s)) return text;
+    const tag = pageTagOf(s);
+    return tag === null ? text : `${tag}\n${text}`;
+  }
   async function sendNow({ restaged = false } = {}) {
     const s = store.get();
     const key = draftKey(s);
@@ -1502,10 +1509,7 @@ export function boot(win, host = {}) {
     let quoted = null;
     if (boxOpenHere(s) && text !== '' && !text.startsWith('/')) {
       if (typeof s.boxQuote === 'string' && s.route.screen === 'desk') { text = `${s.boxQuote}\n${text}`; quoted = s.boxQuote; }
-      if (boxAttached(s)) {
-        const tag = pageTagOf(s);
-        if (tag !== null) text = `${tag}\n${text}`;
-      }
+      text = pageTagged(s, text);
     }
     // words and files added under the key while the send was on its way are kept, after the sent ones (A7)
     const back = () => {
@@ -2549,14 +2553,15 @@ export function boot(win, host = {}) {
   // that refuses: the drawer
   async function startConnect(net, { again = false } = {}) {
     const s = store.get();
-    if (!boxShown(s)) { openDrawer(net); return; }
+    // no conversation known to write to: the drawer. The box stands only on some screens; on Messages the ask goes to the
+    // conversation shown there
+    if (!conversationId()) { openDrawer(net); return; }
     // a flow already live here for the network: only the box is shown (a same-network restart is Start again's alone)
-    if (!again && s.connect?.network === net) { if (s.boxOpen !== true) openBox(); return; }
+    if (!again && s.connect?.network === net) { if (boxShown(s) && s.boxOpen !== true) openBox(); return; }
     connectFlow.begin(net);
     store.dispatch('connectSet', { sentAt: now(), queued: store.get().conversations.find(c => c.id === conversationId())?.running === true });
-    if (store.get().boxOpen !== true) openBox();
-    const tag = boxAttached(store.get()) ? pageTagOf(store.get()) : null;
-    const sent = await sendText(`${tag !== null ? `${tag}\n` : ''}Connect ${CONNECT_NAME[net]}`); // en-kept: the ask gravit reads (host/connect-lines.js connectAsk)
+    if (boxShown(store.get()) && store.get().boxOpen !== true) openBox();
+    const sent = await sendText(pageTagged(store.get(), `Connect ${CONNECT_NAME[net]}`)); // en-kept: the ask gravit reads (host/connect-lines.js connectAsk)
     if (!sent && store.get().connect?.network === net) { store.dispatch('connectClear'); openDrawer(net); }
   }
   function openBox() {

@@ -204,3 +204,15 @@ test('an ask that queued behind a running turn draws the page\'s card at once, w
   assert.match(r.f.html(), /From the page/);
   assert.equal(r.clock.t, START, 'no time passed');
 });
+
+test('Start again on Messages restarts the guided flow: the ask goes to the conversation, no drawer, no box', async () => {
+  const r = rig({ hash: '#/messages' });
+  await r.ready();
+  r.click('connectStartAgain');
+  await settle();
+  assert.equal(r.store.get().identity.connect, null, 'not the drawer');
+  assert.deepEqual([r.store.get().connect?.network, r.store.get().connect?.step], ['telegram', 'key']);
+  assert.equal(r.store.get().boxOpen === true, false);
+  const sent = r.prompts();
+  assert.deepEqual(sent.map(p => [p.sessionId, p.content[0].text]), [['conv', 'Connect Telegram']], 'no page tag on Messages');
+});
