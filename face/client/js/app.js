@@ -657,7 +657,7 @@ export function boot(win, host = {}) {
   let dropTimer = null;     // the drop overlay's watchdog
   // the line above the box by draft key: a refusal of the files added, cleared by the next add or remove under that key
   const notes = new Map();
-  // the composer guard's notice by draft key (spec §6.8): only the kind of token found, never the token itself
+  // the composer guard's notice by draft key (spec §6.8): only the kind of token found and the field that takes it, never the token itself
   const guards = new Map();
   // the uploads in flight by draft key and file key, each its handle: a landing whose handle is gone (removed, retried)
   // takes nothing
@@ -1486,8 +1486,8 @@ export function boot(win, host = {}) {
   }
   // the notice under the composer for a draft: its kind, and whether a live key card of that network can take the token
   const guardOf = (s, key) => {
-    const kind = guards.get(key);
-    return kind ? { kind, move: hasLiveKeyCard(s, kind) } : null;
+    const g = guards.get(key);
+    return g ? { kind: g.kind, move: g.field !== null && hasLiveKeyCard(s, g.kind) } : null;
   };
   async function sendNow({ restaged = false } = {}) {
     const s = store.get();
@@ -1508,7 +1508,7 @@ export function boot(win, host = {}) {
     let text = serialize(runs, serialContext({ channels: s.channels, workspaceId })).trim();
     // the composer guard (spec §6.8): a Telegram or Slack token in the draft is never sent; the notice says so, the draft stays
     const found = tokenOf(text);
-    if (found) { guards.set(key, found.kind); render(); return; }
+    if (found) { guards.set(key, { kind: found.kind, field: found.field }); render(); return; }
     guards.delete(key);
     // a / line with files: a command the kept rows know takes them only when its input says so (D12); a name the rows do
     // not know is the host's to judge

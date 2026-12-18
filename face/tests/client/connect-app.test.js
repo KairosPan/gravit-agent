@@ -314,3 +314,18 @@ test('a plain message still sends', async () => {
   await settle();
   assert.equal(r.prompts().length, 1);
 });
+
+test('a Slack token no key card field takes (xoxp-) shows Clear only, even with a live Slack key card; nothing is sent', async () => {
+  const r = rig();
+  const say = r.f.withId('say', { tagName: 'INPUT' });
+  await r.ready();
+  await liveKeyCard(r, 'slack');
+  const before = r.prompts().length;
+  typeInto(r, say, 'xox' + 'p-1234567890-0987654321-AbCdEfGhIj');
+  submit(r);
+  await settle();
+  assert.match(r.f.html(), /composer-guard/);
+  assert.match(r.f.html(), /data-action="guardClear"/);
+  assert.doesNotMatch(r.f.html(), /guardMove/);
+  assert.equal(r.prompts().length, before);
+});
