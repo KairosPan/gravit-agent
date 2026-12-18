@@ -65,6 +65,20 @@ export function connectStageInfo(m, messages, state) {
   return { ...info, newest: newest === m.id };
 }
 
+/** Whether a live key card of `network` stands in the one conversation's thread (or as the page's own card): the card renderer's own
+ *  rule, so the guard offers a move only where the fields are drawn. */
+export function hasLiveKeyCard(state, network) {
+  if (!Object.hasOwn(NAME(), network)) return false;
+  const messages = state?.conversations?.find(c => c.id === state.tasks?.conversation)?.messages ?? [];
+  for (const m of messages) {
+    if (m.kind !== 'connect' || m.data?.network !== network) continue;
+    const info = connectStageInfo(m, messages, state);
+    if (info.stage === 'key' && modeOf(network, info, state).mode === 'live') return true;
+  }
+  return renderPendingFallback(state) !== '' && state.connectFallbackCard?.network === network && state.connectFallbackCard.stage === 'key'
+    && modeOf(network, { stage: 'key', outcome: null, newest: true }, state).mode === 'live';
+}
+
 const TITLES = {
   telegram: { key: () => t('identity.sheet.one'), hi: () => t('identity.sheet.two'), who: () => t('identity.sheet.three') },
   slack: { key: () => t('identity.sheet.slackOne'), hi: () => t('identity.sheet.slackTwo'), who: () => t('identity.sheet.slackThree') },

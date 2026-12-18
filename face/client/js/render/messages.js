@@ -27,9 +27,13 @@ export function currentConversation(state) {
 // the menu's slot above the box, the note (a refusal of the draft's files), then the box: the files rail, then the input row
 // (never wrapping) of the paperclip and its hidden input, the editor and Send; the words are prompted to the session (host/actions.js). The editor is drawn empty:
 // app.js puts the conversation's draft in it
-export function renderComposer({ placeholder = t('composer.placeholder'), above = '', menu = null, files = [], note = '' } = {}) {
+export function renderComposer({ placeholder = t('composer.placeholder'), above = '', menu = null, files = [], note = '', guard = null } = {}) {
+  // the guard's notice (spec §6.8): a draft held a Telegram or Slack token, so nothing was sent; Move only where a live key card stands
+  const notice = guard ? `<div class="composer-note" id="composer-guard" role="alert"><span>${guard.kind === 'slack' ? th('composer.guard.slack') : th('composer.guard.telegram')}</span>` +
+    `<span class="btn-row">${guard.move ? `<button type="button" class="btn-sm" data-action="guardMove">${th('composer.guard.move')}</button>` : ''}` +
+    `<button type="button" class="btn-sm" data-action="guardClear">${th('composer.guard.clear')}</button></span></div>` : '';
   const editor = attrs({ id: 'say', class: 'composer-input', contenteditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-labelledby': 'say-label', 'aria-controls': 'composer-menu', ...menuAria(menu), 'data-placeholder': placeholder });
-  return `<form class="composer" data-action="send">${above}<div class="composer-menu" id="composer-menu">${renderMenu(menu)}</div>` +
+  return `<form class="composer" data-action="send">${above}<div class="composer-menu" id="composer-menu">${renderMenu(menu)}</div>${notice}` +
     `<div class="composer-note" id="composer-note" role="status">${esc(note)}</div><div class="composer-box">` +
     `<div class="composer-files" id="composer-files">${filesRail(files)}</div><div class="composer-row">` +
     `<button type="button" class="attach-key" data-action="attachFiles" aria-label="${th('composer.attach')}">${icon('paperclip', 18)}</button>` +
@@ -39,7 +43,7 @@ export function renderComposer({ placeholder = t('composer.placeholder'), above 
 }
 
 // the composer's own facts from app.js: the open menu, the draft's files, the note above the box
-const composerOf = (composer, extra = {}) => ({ menu: composer?.menu ?? null, files: composer?.files ?? [], note: composer?.note ?? '', ...extra });
+const composerOf = (composer, extra = {}) => ({ menu: composer?.menu ?? null, files: composer?.files ?? [], note: composer?.note ?? '', guard: composer?.guard ?? null, ...extra });
 
 // the one line of host status the page keeps: not signed in, reconnecting, a host error, a command's word (spec §3)
 export function renderStatus(status) {

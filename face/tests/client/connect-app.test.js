@@ -216,3 +216,101 @@ test('Start again on Messages restarts the guided flow: the ask goes to the conv
   const sent = r.prompts();
   assert.deepEqual(sent.map(p => [p.sessionId, p.content[0].text]), [['conv', 'Connect Telegram']], 'no page tag on Messages');
 });
+
+// ── the composer guard (spec §6.8) ──
+const TG = '123456789:AAEhBOweik6ad_secret_token_value_xyz';
+const XAPP = 'xapp-1-A0123456789-1234567890-abcdef0123456789';
+const XOXB = 'xox' + 'b-1234567890-0987654321-AbCdEfGhIjKlMnOpQrStUvWx';
+const typeInto = (r, say, text) => { say.value = text; r.f.fire('root', 'input', { target: say }); };
+const submit = r => r.f.fire('root', 'submit', { target: { closest: () => ({ dataset: { action: 'send' } }) } });
+const guardClick = (r, action) => r.f.click({ tagName: 'BUTTON', dataset: { action } });
+const liveKeyCard = async (r, network = 'telegram') => {
+  r.click('identityConnect', network);
+  await settle();
+  r.give([ask(`Connect ${network}`), gravitCard(network)]);
+};
+
+test('Messages: a Telegram token in the draft sends nothing and shows the notice with no token in the store', async () => {
+  const r = rig({ hash: '#/messages' });
+  const say = r.f.withId('say', { tagName: 'INPUT' });
+  await r.ready();
+  typeInto(r, say, `my key is ${TG}`);
+  submit(r);
+  await settle();
+  assert.deepEqual(r.prompts(), []);
+  assert.match(r.f.html(), /composer-guard/);
+  assert.match(r.f.html(), /Telegram bot token/);
+  assert.match(r.f.html(), /data-action="guardClear"/);
+  assert.doesNotMatch(r.f.html(), /guardMove/, 'no live key card: no Move');
+  assert.equal(JSON.stringify(r.store.get()).includes(TG), false, 'the store never holds the token');
+});
+
+test('the box: a Slack token sends nothing and shows the notice', async () => {
+  const r = rig();
+  const say = r.f.withId('say', { tagName: 'INPUT' });
+  await r.ready();
+  r.store.dispatch('boxOpen');
+  typeInto(r, say, XAPP);
+  submit(r);
+  await settle();
+  assert.deepEqual(r.prompts(), []);
+  assert.match(r.f.html(), /Slack token/);
+});
+
+test('Move puts the token into the live key card and empties the draft, sending nothing', async () => {
+  const r = rig();
+  const say = r.f.withId('say', { tagName: 'INPUT' });
+  await r.ready();
+  await liveKeyCard(r);
+  const before = r.prompts().length;
+  const first = r.f.withId('connect-telegram-first', { tagName: 'INPUT', presentIf: /id="connect-telegram-first"/ });
+  typeInto(r, say, TG);
+  submit(r);
+  await settle();
+  assert.match(r.f.html(), /data-action="guardMove"/);
+  guardClick(r, 'guardMove');
+  await settle();
+  assert.equal(first.value, TG);
+  assert.equal(say.value, '');
+  assert.doesNotMatch(r.f.html(), /composer-guard/);
+  assert.equal(r.prompts().length, before, 'nothing sent');
+});
+
+test('Move sends a Slack xoxb- token to the second field and an xapp- token to the first', async () => {
+  const r = rig();
+  const say = r.f.withId('say', { tagName: 'INPUT' });
+  await r.ready();
+  await liveKeyCard(r, 'slack');
+  const first = r.f.withId('connect-slack-first', { tagName: 'INPUT', presentIf: /id="connect-slack-first"/ });
+  const second = r.f.withId('connect-slack-second', { tagName: 'INPUT', presentIf: /id="connect-slack-second"/ });
+  typeInto(r, say, XOXB); submit(r); await settle();
+  guardClick(r, 'guardMove'); await settle();
+  assert.equal(second.value, XOXB);
+  typeInto(r, say, XAPP); submit(r); await settle();
+  guardClick(r, 'guardMove'); await settle();
+  assert.equal(first.value, XAPP);
+});
+
+test('Clear empties the draft and the notice', async () => {
+  const r = rig({ hash: '#/messages' });
+  const say = r.f.withId('say', { tagName: 'INPUT' });
+  await r.ready();
+  typeInto(r, say, TG);
+  submit(r);
+  await settle();
+  guardClick(r, 'guardClear');
+  await settle();
+  assert.equal(say.value, '');
+  assert.doesNotMatch(r.f.html(), /composer-guard/);
+  assert.deepEqual(r.prompts(), []);
+});
+
+test('a plain message still sends', async () => {
+  const r = rig({ hash: '#/messages' });
+  const say = r.f.withId('say', { tagName: 'INPUT' });
+  await r.ready();
+  typeInto(r, say, 'meet at 12:30');
+  submit(r);
+  await settle();
+  assert.equal(r.prompts().length, 1);
+});

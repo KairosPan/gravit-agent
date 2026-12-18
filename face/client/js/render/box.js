@@ -87,7 +87,7 @@ function panel(state, now, composer, page) {
   const head = `<header class="gbox-head"><span class="gbox-mark" aria-hidden="true">G</span><h2>${esc(HOST_NAME)}</h2>${working}` +
     `<a class="gbox-key" href="#/messages" aria-label="${open}" title="${open}">${icon('openIn', 18)}</a>` +
     `<button type="button" class="gbox-key" data-action="boxClose" aria-label="${minimize}" title="${minimize}">${icon('chevDown', 18, 2.2)}</button></header>`;
-  const say = renderComposer({ menu: composer?.menu ?? null, files: composer?.files ?? [], note: composer?.note ?? '' });
+  const say = renderComposer({ menu: composer?.menu ?? null, files: composer?.files ?? [], note: composer?.note ?? '', guard: composer?.guard ?? null });
   return `<section${attrs({ class: 'gbox-panel', role: 'dialog', 'aria-modal': 'false', 'aria-label': HOST_NAME, ...growAttrs(page.grow) })}>${head}<div class="gbox-waiting">${waiting(state, now)}</div>` +
     `<div class="gbox-body">${body(state, now, page)}</div>${chips(state)}${say}${renderStatus(state.status)}</section>`;
 }

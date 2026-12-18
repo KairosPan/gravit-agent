@@ -73,6 +73,8 @@ import { startOwner, postVia } from './host/owner.js';
 import { startSheet, PREPARE_QUIET_MS } from './host/sheet.js';
 import { startIdentity, copyManifest } from './host/identity.js';
 import { startConnectFlow } from './host/connect.js';
+import { tokenOf } from './host/secret-guard.js';
+import { hasLiveKeyCard } from './render/connect-card.js';
 import { connectMechanics } from './host/identity-flow.js';
 import { fallbackNeeded, FALLBACK_MS } from './host/connect-lines.js';
 import { identityOf, routingOf, SPOKEN } from './host/identity-view.js';
@@ -655,6 +657,8 @@ export function boot(win, host = {}) {
   let dropTimer = null;     // the drop overlay's watchdog
   // the line above the box by draft key: a refusal of the files added, cleared by the next add or remove under that key
   const notes = new Map();
+  // the composer guard's notice by draft key (spec §6.8): only the kind of token found, never the token itself
+  const guards = new Map();
   // the uploads in flight by draft key and file key, each its handle: a landing whose handle is gone (removed, retried)
   // takes nothing
   const uploads = new Map();
@@ -804,7 +808,7 @@ export function boot(win, host = {}) {
       : s.route.screen === 'trade' ? renderTradeScreen(s, now()) : s.route.screen === 'discover' ? renderDiscover(s)
       : s.route.screen === 'history' ? renderHistoryScreen(s, now(), { revealed, anchor: anchorSeq, rail })
       : s.route.screen === 'task' ? renderTaskScreen(s, now(), { revealed, anchor: anchorSeq, rail })
-      : s.route.screen === 'plugin' ? renderPlugin(s) : renderMessagesScreen(s, now(), { menu, files: filesOf(key), note: noteText }, { revealed, anchor: anchorSeq, rail });
+      : s.route.screen === 'plugin' ? renderPlugin(s) : renderMessagesScreen(s, now(), { menu, files: filesOf(key), note: noteText, guard: guardOf(s, key) }, { revealed, anchor: anchorSeq, rail });
     // the drawers of any screen, inside its <main>: Settings, the owner sheet over whatever is open
     const drawers = (s.settingsOpen ? renderSettings(s, { mac }) : '') + (s.sellMany ? renderSellMany(s) : '') + (sheetUp(s) ? renderSheet(s, now()) : '') + (!sheetUp(s) && s.identity?.connect ? renderConnectDrawer(s) : '')
       + (memoryActUp(s) ? renderMemoryAct(s, now()) : '');
@@ -819,7 +823,7 @@ export function boot(win, host = {}) {
     // inside BOX_GROW_MS of its opening (this write replaces the panel, and a grow on every redraw would move its keys away from
     // the operator's click on a page that redraws on each quote)
     if (boxGrowAt !== null && now() - boxGrowAt >= BOX_GROW_MS) boxGrowAt = null;
-    const boxHtml = renderBox(s, now(), { menu, files: filesOf(key), note: noteText }, { revealed, anchor: anchorSeq, rail, mac, grow: boxGrowAt === null ? null : now() - boxGrowAt });
+    const boxHtml = renderBox(s, now(), { menu, files: filesOf(key), note: noteText, guard: guardOf(s, key) }, { revealed, anchor: anchorSeq, rail, mac, grow: boxGrowAt === null ? null : now() - boxGrowAt });
     // the nav, the screen with its drawers inside its <main>, the right column beside Messages, a task and History (render/column.js)
     root.innerHTML = renderNav(s) + (drawers ? screen.replace(/<\/main>$/, drawers + '</main>') : screen) + renderColumn(s, now(), { mac, open: tasksOpen }) + boxHtml + scHtml + overlayHtml + lightHtml;
     const note1 = doc.getElementById('composer-note');
@@ -1480,6 +1484,11 @@ export function boot(win, host = {}) {
     const tag = pageTagOf(s);
     return tag === null ? text : `${tag}\n${text}`;
   }
+  // the notice under the composer for a draft: its kind, and whether a live key card of that network can take the token
+  const guardOf = (s, key) => {
+    const kind = guards.get(key);
+    return kind ? { kind, move: hasLiveKeyCard(s, kind) } : null;
+  };
   async function sendNow({ restaged = false } = {}) {
     const s = store.get();
     const key = draftKey(s);
@@ -1497,6 +1506,10 @@ export function boot(win, host = {}) {
     if (isConvKey(key) && refusesImages.has(key) && hasImage(files)) { notes.set(key, modelLineFor(key)); render(); return; }
     const workspaceId = currentConversation(s)?.channel?.workspaceId ?? null;
     let text = serialize(runs, serialContext({ channels: s.channels, workspaceId })).trim();
+    // the composer guard (spec §6.8): a Telegram or Slack token in the draft is never sent; the notice says so, the draft stays
+    const found = tokenOf(text);
+    if (found) { guards.set(key, found.kind); render(); return; }
+    guards.delete(key);
     // a / line with files: a command the kept rows know takes them only when its input says so (D12); a name the rows do
     // not know is the host's to judge
     if (files.length && text.startsWith('/')) {
@@ -2016,6 +2029,26 @@ export function boot(win, host = {}) {
     connectPaste: el => {
       const net = connectNet(el);
       void connectFlow.paste(net, { first: doc.getElementById(`connect-${net}-first`) });
+    },
+    // the composer guard's notice (spec §6.8): Move puts the token (read from the draft now) into the live key card's field and empties
+    // the draft, sending nothing; Clear only empties the draft
+    guardMove: () => {
+      const s = store.get();
+      const key = draftKey(s);
+      const found = tokenOf(serialize(runsOf(key), serialContext({ channels: s.channels, workspaceId: currentConversation(s)?.channel?.workspaceId ?? null })));
+      if (!found?.field || !hasLiveKeyCard(s, found.kind) || !doc.getElementById(`connect-${found.kind}-${found.field}`)) return;
+      putDraft(key, [], []);
+      guards.delete(key);
+      render();
+      // the render redrew the card's fields: the token goes into the one on screen now
+      const el = doc.getElementById(`connect-${found.kind}-${found.field}`);
+      if (el) { el.value = found.token; el.focus?.(); }
+    },
+    guardClear: () => {
+      const key = draftKey(store.get());
+      putDraft(key, [], []);
+      guards.delete(key);
+      render();
     },
     connectCancel: () => connectFlow.cancel(),
     connectNotMe: () => { void connectFlow.notMe(); },
