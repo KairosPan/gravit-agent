@@ -334,7 +334,7 @@ test("GET /data/tasks lists the conversation's workers — waiting for you first
   assert.deepEqual((listed as { tasks: { task: string }[] }).tasks.map((x) => x.task), ["w-waiting", "w-running", "w-done-b", "w-done-a"], "task_list is the same window");
 });
 
-test("given home, the conversation carries the task tools, the routine tools, the follow tools, then news_stories", async (t) => {
+test("given home, the conversation carries the task tools, the routine tools, connect_card, the follow tools, then news_stories", async (t) => {
   const TASK_TOOLS = ["task_start", "task_steer", "task_stop", "task_read", "task_list"];
   const bare = await harness();
   const without = await install(bare);
@@ -346,7 +346,7 @@ test("given home, the conversation carries the task tools, the routine tools, th
   t.after(() => tasks.dispose());
   await tasks.ready;
   await h.tree.clock.flush();
-  assert.deepEqual(h.conv.tools.map((x) => x.name), [...TASK_TOOLS, "routine_propose", "routine_list", "follow_propose", "follow_list", "news_stories"]);
+  assert.deepEqual(h.conv.tools.map((x) => x.name), [...TASK_TOOLS, "routine_propose", "routine_list", "connect_card", "follow_propose", "follow_list", "news_stories"]);
 
   /* the follow tools read the install's clock: a card proposed at its now is waiting, though the wall clock is weeks on */
   const card = await followOps({ home: join(TMP, "tools-home"), now: () => AT }).propose({ name: "OpenAI", kind: "company", listing: "unlisted", names: ["OpenAI"], origin: { kind: "web" } });
