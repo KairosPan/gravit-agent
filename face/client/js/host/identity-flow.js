@@ -100,7 +100,8 @@ export function connectMechanics({ getJson, post, subtle, random = randomOf }) {
   /** The key step: `inputs` `{ first, second, third }` are the fields (Telegram: `first` the token; Slack: the app-level and bot
    *  tokens; iMessage: project ID, project secret and the operator's number, `region` naming the number's country). The token and
    *  secret fields are cleared synchronously, before the first await (a caller that re-renders must call it first), the fingerprint made here and everything posted once. `{ pending, fp }` when the account
-   *  took it, else `{ refused }`, words that never carry the token or the secret. */
+   *  took it, else `{ refused }`, words that never carry the token or the secret; a refusal made here, before anything was posted
+   *  (a field empty, a number of the wrong shape, no fingerprint), is `{ refused, local: true }`. */
   async function sendKey(network, inputs, region) {
     const slack = network === 'slack';
     const imessage = network === 'imessage';
@@ -111,13 +112,14 @@ export function connectMechanics({ getJson, post, subtle, random = randomOf }) {
     if (missing) {
       const empty = imessage ? CONNECT_WORDS.imessageShape : !slack ? CONNECT_WORDS.empty : !token && !bot ? CONNECT_WORDS.slackNone : !token ? CONNECT_WORDS.slackNoApp : CONNECT_WORDS.slackNoBot;
       token = ''; bot = '';
-      return { refused: empty() };
+      return { refused: empty(), local: true };
     }
-    if (!subtle || typeof subtle.digest !== 'function') { token = ''; bot = ''; return { refused: CONNECT_WORDS.noSubtle() }; }
+    if (!subtle || typeof subtle.digest !== 'function') { token = ''; bot = ''; return { refused: CONNECT_WORDS.noSubtle(), local: true }; }
     const refused = slack ? CONNECT_WORDS.slackRefused() : imessage ? CONNECT_WORDS.imessageRefused() : CONNECT_WORDS.refused();
     let fp = null;
     let r = null;
     let words = '';
+    let local = false; // the fingerprint failed here: no post was made
     try {
       // Slack's fingerprint is over app ‖ 0x00 ‖ bot, iMessage's over project ID ‖ 0x00 ‖ secret (none holds a NUL, so the join is
       // unambiguous): the account's keyMatches
@@ -132,12 +134,13 @@ export function connectMechanics({ getJson, post, subtle, random = randomOf }) {
       if (typeof words === 'string' && ((!imessage && words.includes(token)) || (bot && words.includes(bot)))) words = refused;
     } catch {
       words = fp ? refused : CONNECT_WORDS.noSubtle();
+      local = !fp;
     } finally {
       token = '';
       bot = '';
     }
     const p = r && !refusedAt(r) ? pendingOf(r.body) : null;
-    if (!p) return { refused: words || refused };
+    if (!p) return local ? { refused: words, local: true } : { refused: words || refused };
     return { pending: p, fp };
   }
 

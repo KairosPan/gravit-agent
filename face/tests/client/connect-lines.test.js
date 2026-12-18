@@ -1,7 +1,7 @@
 // The connect lines and the card stages read from the thread (spec 2026-12-18 guided connect §6.3, §6.5, §6.7).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CONNECT_OUTCOMES, ENDS_FLOW, connectLine, parseConnectLine, stageAfter, cardStages, fallbackNeeded } from '../../client/js/host/connect-lines.js';
+import { CONNECT_OUTCOMES, ENDS_FLOW, connectLine, parseConnectLine, stageAfter, cardStages, fallbackNeeded, threadFlowOpen } from '../../client/js/host/connect-lines.js';
 
 const you = (id, text) => ({ id, from: 'you', kind: 'text', text });
 const line = (id, outcome, detail, network = 'telegram') => you(id, connectLine(network, outcome, detail));
@@ -102,4 +102,41 @@ test('fallbackNeeded: after Connect <Network>, with or without the page tag, a k
   assert.deepEqual(fallbackNeeded(tagged, 'imessage', { queued: true }, 0), { stage: 'key', afterLineId: 'b' });
   assert.equal(fallbackNeeded([you('a', 'Connect Telegram'), card('c1')], 'telegram', { queued: true }, 0), null);
   assert.equal(fallbackNeeded([you('a', 'tell me about Connect Telegram')], 'telegram', { queued: true }, 0), null);
+});
+
+test('cardStages: a repeated Connect ask while the flow is open starts a new flow, its card a key card', () => {
+  // Start again after a reload: ask, K1, key taken, H1, ask2, K3 (no stopped line in between)
+  const msgs = [you('a', 'Connect Telegram'), card('k1'), line('l1', 'key taken'), card('h1'), you('a2', 'Connect Telegram'), card('k3')];
+  const s = cardStages(msgs, 'telegram');
+  assert.deepEqual(s.get('uk3'), { stage: 'key', outcome: null });
+  assert.deepEqual(s.get('uh1'), { stage: 'hi', outcome: null });
+  // and the page owes no card for the second ask once K3 is there, nor before eight seconds
+  assert.equal(fallbackNeeded(msgs, 'telegram', { queued: true }, 0), null);
+  assert.deepEqual(fallbackNeeded(msgs.slice(0, 5), 'telegram', { queued: true }, 0), { stage: 'key', afterLineId: 'a2' });
+});
+
+test('cardStages: a refused key card keeps the Account\'s words and waits for the next line, unless a newer card came', () => {
+  const msgs = [you('a', 'Connect Telegram'), card('k1'), line('l1', 'key refused', 'Telegram rejected that token.')];
+  assert.deepEqual(cardStages(msgs, 'telegram').get('uk1'), { stage: 'key', outcome: 'key refused', refused: 'Telegram rejected that token.' });
+  assert.deepEqual(cardStages([...msgs, line('l2', 'key taken')], 'telegram').get('uk1'), { stage: 'key', outcome: 'key taken' });
+  const newer = cardStages([...msgs, card('k2'), line('l2', 'key taken')], 'telegram');
+  assert.equal(newer.get('uk1').outcome, 'key refused');
+  assert.deepEqual(newer.get('uk2'), { stage: 'key', outcome: 'key taken' });
+});
+
+test('fallbackNeeded: none after key refused while the key card it answered stands (gravit\'s or the page\'s)', () => {
+  const msgs = [you('a', 'Connect Telegram'), card('k1'), line('l1', 'key refused', 'no')];
+  assert.equal(fallbackNeeded(msgs, 'telegram', { queued: true }, 0), null);
+  const page = [you('a', 'Connect Telegram'), line('l1', 'key refused', 'no')];
+  assert.equal(fallbackNeeded(page, 'telegram', { queued: true, fallbacks: new Set(['a']) }, 0), null);
+  // no card at all answered it: the page draws one
+  assert.deepEqual(fallbackNeeded(page, 'telegram', { queued: true }, 0), { stage: 'key', afterLineId: 'l1' });
+});
+
+test('threadFlowOpen: open after an ask or a line that does not end the flow, closed after one that does', () => {
+  assert.equal(threadFlowOpen([], 'telegram'), false);
+  assert.equal(threadFlowOpen([you('a', 'Connect Telegram')], 'telegram'), true);
+  assert.equal(threadFlowOpen([you('a', 'Connect Telegram'), line('l1', 'key taken')], 'telegram'), true);
+  assert.equal(threadFlowOpen([you('a', 'Connect Telegram'), line('l1', 'stopped')], 'telegram'), false);
+  assert.equal(threadFlowOpen([you('a', 'Connect Telegram')], 'slack'), false);
 });

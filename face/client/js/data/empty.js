@@ -125,6 +125,7 @@ export function emptyState() {
     // the lines the page drew its own connect card for, and the card now drawn at the thread's end (reducers/connect.js)
     connectFallbacks: [],
     connectFallbackCard: null,
+    connectUnsent: null,
     // the Account seat's standing (host/seat.js): /data/seat.json as read
     seat: { status: 'idle', data: null, at: null },
     // the desk's status (host/desk.js): /data/desk/status as last read, read while Markets shows; the sentence of the last failure

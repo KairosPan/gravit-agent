@@ -44,4 +44,10 @@ export const reducers = {
   },
   // the flow ended: the card the page drew is let go (the folded lines stay)
   connectFallbackClear: s => (s.connectFallbackCard ? { ...s, connectFallbackCard: null } : s),
+  // a connect line that did not reach gravit after a second try (host/connect.js deliver): the network whose newest card says so, or
+  // null once a line lands or a flow begins
+  connectUnsent: (s, p) => {
+    const network = isRecord(p) && NETWORKS.has(p.network) ? p.network : null;
+    return (s.connectUnsent ?? null) === network ? s : { ...s, connectUnsent: network };
+  },
 };

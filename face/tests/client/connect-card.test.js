@@ -20,7 +20,9 @@ const PENDING = {
   expiresAt: '2026-12-18T20:30:00.000Z', state: 'waiting',
   sender: { name: 'Eve Stranger', handle: '@eve', masked: '…789', text: 'hello there' },
 };
-const stateWith = (flow, extra = {}) => ({ ...(flow ? R.connectSet(emptyState(), flow) : emptyState()), ...extra });
+// the thread drawn is the one conversation ('c1'): a card anywhere else is inert
+const inConv = s => ({ ...s, tasks: { ...s.tasks, conversation: 'c1' } });
+const stateWith = (flow, extra = {}) => ({ ...inConv(flow ? R.connectSet(emptyState(), flow) : emptyState()), ...extra });
 const draw = (messages, id, state) => renderMessage(messages.find(m => m.id === id), conv(messages), state);
 const live = (network, step, over = {}) => ({ network, step, pending: step === 'key' ? null : PENDING, ...over });
 
@@ -112,14 +114,60 @@ test('another window: say-hi and is-this-you without an outcome, a flow held for
   assert.doesNotMatch(draw(who, 'kc', stateWith(live('telegram', 'hi'))), /connectThisIsMe/);
 });
 
-test('after a reload the newest say-hi or is-this-you reads left, with Start again; a key card is never left', () => {
+test('a window with no flow: the newest say-hi or is-this-you reads under way elsewhere or left here, with Start again; a key card never does', () => {
   const ms = [card('a'), line('l1', 'key taken', 'bot @x'), card('b')];
   const h = draw(ms, 'kb', stateWith(null));
-  assert.match(text(h), /This connection was left\. Start again/);
+  assert.match(text(h), /Under way in another window, or left here\. Start again$/);
   assert.match(h, /data-action="connectStartAgain"[^>]*data-network="telegram"|data-network="telegram"[^>]*data-action="connectStartAgain"/);
   const who = [...ms, line('l2', 'heard someone', 'id …1'), card('c')];
-  assert.match(text(draw(who, 'kc', stateWith(null))), /This connection was left\. Start again/);
-  assert.doesNotMatch(text(draw([card('a')], 'ka', stateWith(null))), /left/);
+  assert.match(text(draw(who, 'kc', stateWith(null))), /Under way in another window, or left here\. Start again$/);
+  assert.doesNotMatch(text(draw([card('a')], 'ka', stateWith(null))), /left|another window/);
+  // a window holding a flow for another network or step says only the one thing, with no key
+  const other = draw(ms, 'kb', stateWith(live('slack', 'key')));
+  assert.match(text(other), /Under way in another window$/);
+  assert.doesNotMatch(other, /connectStartAgain|left here/);
+});
+
+test('a card in a conversation other than the one conversation (History) is inert: no fields, no keys', () => {
+  const ms = [card('a'), line('l1', 'key taken', 'bot @x'), card('b')];
+  const other = { id: 'old', kind: 'conversation', messages: ms };
+  const flowHere = stateWith(live('telegram', 'hi'));
+  const hi = renderMessage(ms.find(m => m.id === 'kb'), other, flowHere);
+  assert.match(text(hi), /Not finished here$/);
+  assert.doesNotMatch(hi, /data-action=|<input/);
+  const key = renderMessage(card('z'), { id: 'old', kind: 'conversation', messages: [card('z')] }, stateWith(live('telegram', 'key')));
+  assert.match(text(key), /Not finished here$/);
+  assert.doesNotMatch(key, /data-action=|<input/);
+  // a card with an outcome reads it, as anywhere
+  assert.match(text(renderMessage(ms[0], other, flowHere)), /Held by your Account/);
+  const refused = [card('r'), line('lr', 'key refused', 'Telegram rejected that token.')];
+  const r = renderMessage(refused[0], { id: 'old', kind: 'conversation', messages: refused }, stateWith(null));
+  assert.match(text(r), /Key refused$/);
+  assert.doesNotMatch(r, /data-action=|<input/);
+});
+
+test('a refused key card stays live for another try, with the Account\'s words, until a newer card or line', () => {
+  const ms = [card('a'), line('l1', 'key refused', 'Telegram rejected that token.')];
+  const here = draw(ms, 'ka', stateWith(live('telegram', 'key', { error: 'Telegram rejected that token.' })));
+  assert.match(here, /data-action="connectSave"/);
+  assert.match(text(here), /Telegram rejected that token\./);
+  // in a window with no flow, the words come from the line
+  const elsewhere = draw(ms, 'ka', stateWith(null));
+  assert.match(elsewhere, /data-action="connectSave"/);
+  assert.match(text(elsewhere), /Telegram rejected that token\./);
+  // a newer card takes over; the refused one settles where it stands
+  assert.match(text(draw([...ms, card('b')], 'ka', stateWith(null))), /Key refused$/);
+  // the next try's line settles it as that line says
+  assert.match(text(draw([...ms, line('l2', 'key taken', 'bot @x')], 'ka', stateWith(null))), /Held by your Account/);
+});
+
+test('a line that did not reach gravit: the newest card says so and still works', () => {
+  const ms = [card('a'), line('l1', 'key taken', 'bot @x'), card('b')];
+  const html = draw(ms, 'kb', stateWith(live('telegram', 'hi'), { connectUnsent: 'telegram' }));
+  assert.match(text(html), /Could not tell gravit; the card still works/);
+  assert.match(html, /data-action="connectCancel"/);
+  assert.doesNotMatch(text(draw(ms, 'ka', stateWith(live('telegram', 'hi'), { connectUnsent: 'telegram' }))), /Could not tell/);
+  assert.doesNotMatch(text(draw(ms, 'kb', stateWith(live('telegram', 'hi'), { connectUnsent: 'slack' }))), /Could not tell/);
 });
 
 test('a folded card reads The card is above', () => {

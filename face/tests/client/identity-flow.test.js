@@ -50,6 +50,36 @@ test('sendKey with an empty field posts nothing', async () => {
   assert.equal(posts.length, 0);
 });
 
+test('sendKey marks its own refusals local (empty, number shape, no subtle) and the Account\'s not', async () => {
+  const { posts, m } = rig();
+  assert.equal((await m.sendKey('telegram', { first: { value: '' } })).local, true);
+  assert.equal((await m.sendKey('slack', { first: { value: 'xapp-1' }, second: { value: '' } })).local, true);
+  assert.equal((await m.sendKey('imessage', { first: { value: 'proj' }, second: { value: 'secret' }, third: { value: '12' } }, 'US')).local, true);
+  const none = connectMechanics({ getJson: async () => ({}), post: async () => ({ status: 200, body: {} }), subtle: null });
+  assert.equal((await none.sendKey('telegram', { first: { value: TOKEN } })).local, true);
+  assert.equal(posts.length, 0);
+  const refusedHere = rig({ answer: { status: 409, body: { ok: false, error: 'Telegram rejected that token.' } } });
+  const r = await refusedHere.m.sendKey('telegram', { first: { value: TOKEN } });
+  assert.equal(r.refused, 'Telegram rejected that token.');
+  assert.equal(r.local, undefined);
+});
+
+test('Slack sendKey replaces the Account\'s words when they carry either token', async () => {
+  const APP = 'xapp-1-A0123456789-1234567890-abcdef0123456789';
+  const BOT = 'xox' + 'b-1234567890-0987654321-AbCdEfGhIjKlMnOpQrStUvWx';
+  for (const leaked of [APP, BOT]) {
+    const { posts, m } = rig({ answer: { status: 409, body: { ok: false, error: `token ${leaked} is no good` } } });
+    const r = await m.sendKey('slack', { first: { value: APP }, second: { value: BOT } });
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].path, TOKEN_PATHS.slack);
+    assert.ok(r.refused);
+    assert.equal(r.local, undefined);
+    const words = JSON.stringify(r.refused);
+    assert.ok(!words.includes(APP) && !words.includes(BOT), 'no token in the words');
+    assert.match(words, /identity\.connect\.slackRefused/, 'the drawer\'s own Slack words stand in');
+  }
+});
+
 test('readPending maps 404 to gone, a body to pending, anything else to silent', async () => {
   let a = rig({ getAnswer: () => { throw { status: 404, body: { error: 'It is gone.' } }; } });
   assert.deepEqual(await a.m.readPending('x'), { gone: 'It is gone.' });

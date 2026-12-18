@@ -598,7 +598,7 @@ function connectCardStates() {
   const only = (network, text, id) => [m('q' + id, { seq: 1, from: 'you', text }), card(id, 2, network)];
   return [
     ['messages-connect-key', at(toKey, { network: 'telegram', step: 'key' })],
-    ['messages-connect-key-refused', at(toKey, { network: 'telegram', step: 'key', error: { words: 'Telegram rejected that token.' } })],
+    ['messages-connect-key-refused', at([...toKey, line('l1', 3, 'key refused', 'Telegram rejected that token.')], { network: 'telegram', step: 'key', error: 'Telegram rejected that token.' })],
     ['messages-connect-key-slack', at(only('slack', 'Connect Slack', 'sk1'), { network: 'slack', step: 'key' })],
     ['messages-connect-key-imessage', at(only('imessage', 'Connect iMessage', 'ik1'), { network: 'imessage', step: 'key' })],
     ['messages-connect-hi', at(toHi, { network: 'telegram', step: 'hi', pending })],
@@ -611,6 +611,16 @@ function connectCardStates() {
     ['messages-connect-folded', at([...toKey, card('c9', 3)])],
     ['messages-connect-stopped', at([...toHi, line('l2', 6, 'stopped')])],
     ['messages-connect-lines', at([ask(2), line('l1', 3, 'key refused', 'Telegram rejected that token.'), line('l2', 4, 'key taken', 'bot @me_gravit_bot'), line('l3', 5, 'heard someone', 'id …8421'), line('l4', 6, 'conflict'), line('l5', 7, 'not me'), line('l6', 8, 'expired')])],
+    // the final fix wave: a refused key card live in a window with no flow (the line's words), a line gravit was not told of, a
+    // This is me over an Identity read that failed, and the conversation opened in History with this window's flow at its step
+    ['messages-connect-key-refused-elsewhere', at([...toKey, line('l1', 3, 'key refused', 'Telegram rejected that token.')])],
+    ['messages-connect-unsent', at(toHi, { network: 'telegram', step: 'hi', pending }, { connectUnsent: 'telegram' })],
+    ['messages-connect-who-identity-unread', at(toWho, { network: 'telegram', step: 'who', pending, error: t('thread.connect.identityUnread') })],
+    ['history-connect-inert', (() => {
+      const listed = R.tasksLoaded(R.hostList(emptyState(), { conversations: [conv('now', { messages: [], loaded: true }), conv('cc', { title: 'Connect', messages: toWho, loaded: true })], channels: [], bots: [] }), { conversation: 'now', tasks: [], at: NOW });
+      const s = R.connectSet(R.nav(listed, { screen: 'history', id: 'cc' }), { network: 'telegram', step: 'who', pending });
+      return { ...s, identity: { ...s.identity, data: read } };
+    })()],
   ];
 }
 

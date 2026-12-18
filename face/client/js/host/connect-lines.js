@@ -6,6 +6,7 @@ export const CONNECT_OUTCOMES = Object.freeze(['key taken', 'key refused', 'hear
 export const ENDS_FLOW = new Set(['connected', 'stopped', 'expired', 'lost']);
 export const REFUSED_DETAIL_MAX = 160;
 export const FALLBACK_MS = 8000;
+const KEY_REFUSED = CONNECT_OUTCOMES[1];
 
 const PREFIX = '[connect · ';
 const SEP = ' · ';
@@ -66,25 +67,36 @@ function anchorOf(m, network) {
 
 // each lifted connect card's stage and outcome (the next line for the network after it); `fallbacks` is the set of
 // line ids the page has drawn a fallback card for: a card for such a line's stage, or a duplicate call for one
-// line and stage, is folded
+// line and stage, is folded. A "Connect …" ask always starts a new flow (Connect… or Start again, in any window), so a card
+// after it is a key card of that flow. A key card answered `key refused` keeps the Account's words (`refused`) and waits on:
+// it stays live for another try (§6.9) until a later card or line settles it
 export function cardStages(messages, network, { fallbacks } = {}) {
   const out = new Map();
   const seen = new Set();
   let anchor = null; // the newest line or ask since the flow last ended
   let ended = true;
-  let flow = 0; // counts the flow-ending lines: a card of a new flow never folds into an earlier flow's
-  const open = []; // cards waiting for their outcome
+  let flow = 0; // counts the flows: a card of a new flow never folds into an earlier flow's
+  let open = []; // cards waiting for their outcome
   for (const m of messages) {
     const line = lineOf(m, network);
     if (line) {
-      for (const id of open.splice(0)) out.get(id).outcome = line.outcome;
+      for (const id of open) {
+        const o = out.get(id);
+        o.outcome = line.outcome;
+        if (line.outcome === KEY_REFUSED && o.stage === 'key') o.refused = line.detail ?? '';
+        else delete o.refused;
+      }
+      // a refused key card waits on for the next try's line
+      open = open.filter(id => out.get(id).outcome === KEY_REFUSED && out.get(id).stage === 'key');
       anchor = { id: m.id, outcome: line.outcome };
       ended = ENDS_FLOW.has(line.outcome);
       if (ended) flow += 1;
       continue;
     }
-    if (connectAsk(m) === network) { if (ended) { anchor = { id: m.id, outcome: null }; ended = false; } continue; }
+    if (connectAsk(m) === network) { if (!ended) flow += 1; anchor = { id: m.id, outcome: null }; ended = false; continue; }
     if (!isCard(m, network)) continue;
+    // a newer card settles a refused key card where it stands
+    open = open.filter(id => !out.get(id).outcome);
     const stage = anchor && !ended ? (stageAfter(anchor.outcome) ?? 'key') : 'key';
     const key = `${flow}|${anchor && !ended ? anchor.id : ''}|${stage}`;
     const folded = (anchor && !ended && fallbacks && fallbacks.has(anchor.id)) || seen.has(key);
@@ -95,14 +107,26 @@ export function cardStages(messages, network, { fallbacks } = {}) {
   return out;
 }
 
+/** Whether the thread's flow for `network` is open: its newest connect line or "Connect …" ask does not end the flow. */
+export function threadFlowOpen(messages, network) {
+  let anchor = null;
+  for (const m of messages ?? []) { const a = anchorOf(m, network); if (a) anchor = a; }
+  return anchor !== null && !(anchor.line && ENDS_FLOW.has(anchor.outcome));
+}
+
 // the stage the page must draw itself (§6.7): after the newest line that does not end the flow, or after "Connect …",
-// when no connect card has followed it and eight seconds passed since it was sent, or at once when it was queued
+// when no connect card has followed it (a `key refused` is followed by the key card it answered, still live) and eight seconds passed since it was sent, or at once when it was queued
 export function fallbackNeeded(messages, network, { sentAt, queued, fallbacks } = {}, now) {
   let anchor = null;
   let cardAfter = false;
   for (const m of messages) {
     const a = anchorOf(m, network);
-    if (a) { anchor = a; cardAfter = false; } else if (isCard(m, network)) cardAfter = true;
+    if (a) {
+      // a refused key leaves the card it answered live for another try (§6.9): that card, gravit's or the page's, still serves
+      const served = cardAfter || (anchor !== null && fallbacks?.has(anchor.id) === true);
+      cardAfter = a.line && a.outcome === KEY_REFUSED && served;
+      anchor = a;
+    } else if (isCard(m, network)) cardAfter = true;
   }
   if (!anchor || cardAfter) return null;
   if (anchor.line && ENDS_FLOW.has(anchor.outcome)) return null;

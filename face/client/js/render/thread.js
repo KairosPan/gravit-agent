@@ -247,7 +247,8 @@ function body(m, conv, state, { rail = false } = {}) {
     case 'follow':
       return followCard(m, state);
     case 'connect':
-      return renderConnectCard(m, state, connectStageInfo(m, conv.messages ?? [], state));
+      // a card is acted on only in the one conversation: anywhere else (History) it is drawn inert
+      return renderConnectCard(m, state, connectStageInfo(m, conv.messages ?? [], state), { inert: conv.id !== state?.tasks?.conversation });
     case 'refusal':
       return `<div class="card red">${d.code ? chip(`✗ ${d.code}`, 'down') : ''}<div>${esc(m.text)}</div></div>`;
     default:

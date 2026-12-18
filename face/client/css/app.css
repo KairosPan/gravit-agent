@@ -1520,5 +1520,6 @@ button.tk-at:hover { border-color: var(--dim); }
 .connect-card .identity-manifest { max-height: 140px; }
 .connect-card .cc-keys { flex-wrap: wrap; margin-top: 10px; }
 .connect-card .cc-done { font-size: calc(13px * var(--fs)); overflow-wrap: anywhere; }
+.connect-card .cc-unsent { font-size: calc(13px * var(--fs)); margin-top: 8px; }
 .connect-card .identity-qr { margin: 8px auto; }
 .sysline.connect-line { overflow-wrap: anywhere; }

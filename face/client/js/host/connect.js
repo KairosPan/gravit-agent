@@ -4,7 +4,7 @@
 // composer. `state.connect` exists only in the window that began the flow (begin or saveKey): a window without it never polls or sends.
 // A key lives in `sendKey`'s one call (identity-flow.js) and nowhere else; no line carries a key, a sender's name, handle or message.
 import { connectLine } from './connect-lines.js';
-import { sayOf } from '../i18n/words.js';
+import { sayOf, said } from '../i18n/words.js';
 
 const str = v => (typeof v === 'string' ? v : '');
 
@@ -24,6 +24,7 @@ const speaksAs = (network, p) => (network === 'imessage' ? p.bot.username : p.bo
 
 export function startConnectFlow({
   store, mechanics, send, schedule, cancelTimer, now = Date.now, loadIdentity = null, isRunning = () => false, readClipboard = null,
+  threadOpen = () => false,
 }) {
   let gen = 0;            // the flow's generation: an answer for a flow since ended, or moved on, lands nowhere
   let pollTimer = null;
@@ -43,17 +44,28 @@ export function startConnectFlow({
     return Number.isFinite(ms) ? ms <= now() : now() - waitFrom >= PENDING_WAIT_MS;
   };
 
-  // a line that leaves the flow running: its time and whether a turn was running are kept for the card's fallback (§6.7)
-  function say(network, outcome, detail) {
-    set({ sentAt: now(), queued: isRunning() === true });
-    send(connectLine(network, outcome, detail));
+  // a line goes to gravit; a send that fails is tried once more, and a second failure is marked (`connectUnsent`) so the card says
+  // gravit was not told and the page's own card keys on the flow's step (§6.7); a send that lands clears the mark
+  async function deliver(network, text) {
+    const tried = async () => { try { return Boolean(await send(text)); } catch { return false; } };
+    const ok = (await tried()) || (await tried());
+    const marked = store.get().connectUnsent ?? null;
+    if (!ok) store.dispatch('connectUnsent', { network });
+    else if (marked === network) store.dispatch('connectUnsent', null);
+    return ok;
+  }
+  // a line that leaves the flow running: its time and whether a turn was running are kept for the card's fallback (§6.7); a
+  // `key refused` keeps the time of the line before it, as the key card it answered stays live and no new card is owed
+  function say(network, outcome, detail, { keepTime = false } = {}) {
+    if (!keepTime) set({ sentAt: now(), queued: isRunning() === true });
+    return deliver(network, connectLine(network, outcome, detail));
   }
   // a line that ends the flow: nothing of the flow is left in this window
   function end(network, outcome, detail) {
     gen += 1;
     stopPoll();
     store.dispatch('connectClear');
-    send(connectLine(network, outcome, detail));
+    return deliver(network, connectLine(network, outcome, detail));
   }
 
   async function poll() {
@@ -65,22 +77,22 @@ export function startConnectFlow({
     const r = await mechanics.readPending(id);
     const d = flow();
     if (mine !== gen || !d || d.step !== 'hi' || d.pending?.id !== id) return;
-    if (r.gone) { end(d.network, 'lost'); return; }
+    if (r.gone) { void end(d.network, 'lost'); return; }
     const p = r.pending;
     if (!p) {
       // no answer: read again, unless the connection's time is up
-      if (expired(d.pending)) { void mechanics.drop(id); end(d.network, 'expired'); return; }
+      if (expired(d.pending)) { void mechanics.drop(id); void end(d.network, 'expired'); return; }
       armPoll();
       return;
     }
     if (p.state === 'heard' && p.sender) {
       set({ step: 'who', pending: p });
-      if (!heardSent) { heardSent = true; say(d.network, 'heard someone', `id ${p.sender.masked}`); } // en-kept: protocol tokens of the connect line, never on screen
+      if (!heardSent) { heardSent = true; void say(d.network, 'heard someone', `id ${p.sender.masked}`); } // en-kept: protocol tokens of the connect line, never on screen
       return;
     }
-    if (expired(p)) { void mechanics.drop(id); end(d.network, 'expired'); return; }
+    if (expired(p)) { void mechanics.drop(id); void end(d.network, 'expired'); return; }
     set({ pending: p });
-    if (p.state === 'conflict' && !conflictSent) { conflictSent = true; say(d.network, 'conflict'); }
+    if (p.state === 'conflict' && !conflictSent) { conflictSent = true; void say(d.network, 'conflict'); }
     armPoll();
   }
 
@@ -90,19 +102,22 @@ export function startConnectFlow({
     if (!c) return;
     const id = c.pending?.id;
     void mechanics.drop(id);
-    end(c.network, 'stopped');
+    void end(c.network, 'stopped');
   }
 
-  /** Connect… for `network` in this window: a flow running for another network is stopped first (its `stopped` line sent); one for
-   *  the same network is dropped silently. The flow then waits at the key step. */
-  function begin(network) {
+  /** Connect… for `network` in this window: a flow running here is stopped first, its pending connection dropped and its `stopped`
+   *  line sent, whichever network it was for. With `restart` (Connect… and Start again, which send a new ask), a flow the thread
+   *  still shows open for `network` that this window does not hold (a reload, another window) is told `stopped` too. The flow then
+   *  waits at the key step. */
+  function begin(network, { restart = false } = {}) {
     const c = flow();
     if (c) {
       if (c.step === 'who' && c.busy) return; // This is me is in the air
-      if (c.network !== network) stop();
-      else { gen += 1; stopPoll(); void mechanics.drop(c.pending?.id); store.dispatch('connectClear'); }
+      stop();
     }
+    if (restart && !(c && c.network === network) && threadOpen(network) === true) void deliver(network, connectLine(network, 'stopped'));
     gen += 1;
+    if ((store.get().connectUnsent ?? null) !== null) store.dispatch('connectUnsent', null);
     store.dispatch('connectSet', { network, step: 'key', pending: null, fp: null, busy: false, error: null, holder: true, sentAt: null, queued: false });
   }
 
@@ -129,13 +144,15 @@ export function startConnectFlow({
     if (mine !== gen || !flow()) { if (p) void mechanics.drop(p.id); return; }
     if (!p) {
       set({ busy: false, error: r.refused });
-      say(network, 'key refused', sayOf(r.refused)); // en-kept: protocol tokens of the connect line, never on screen
+      // the page's own refusals (an empty field, a number of the wrong shape, no fingerprint here) stay on the card: only the
+      // Account's are gravit's to explain
+      if (r.local !== true) await say(network, 'key refused', sayOf(r.refused), { keepTime: true }); // en-kept: protocol tokens of the connect line, never on screen
       return;
     }
     newPeriod();
     set({ step: 'hi', pending: p, fp: r.fp, busy: false, error: null });
-    say(network, 'key taken', tookDetail(network, p)); // en-kept: protocol tokens of the connect line, never on screen
     armPoll();
+    await say(network, 'key taken', tookDetail(network, p)); // en-kept: protocol tokens of the connect line, never on screen
   }
 
   /** Not me: that sender is a stranger and the say-hi card waits again; `not me` is sent. The Account's refusal is shown in place and
@@ -151,8 +168,8 @@ export function startConnectFlow({
     if (!p) { set({ busy: false, error: r.refused }); return; }
     newPeriod();
     set({ step: 'hi', pending: p, busy: false, error: null });
-    say(c.network, 'not me'); // en-kept: protocol tokens of the connect line, never on screen
     armPoll();
+    await say(c.network, 'not me'); // en-kept: protocol tokens of the connect line, never on screen
   }
 
   /** This is me: Identity is read fresh first, so the routing keeps every network already ticked, then connectNetwork is posted.
@@ -165,10 +182,17 @@ export function startConnectFlow({
     stopPoll();
     set({ busy: true, error: null });
     if (loadIdentity) await loadIdentity({ fresh: true });
-    const r = await mechanics.connect(p, c.fp, c.network, store.get().identity?.data);
+    if (mine !== gen || !flow()) return;
+    // the routing is signed over the fresh read: with no read, the other networks' ticks would be dropped, so nothing is posted
+    const read = store.get().identity;
+    if (read?.status !== 'ready' || !read.data) {
+      set({ busy: false, error: said('thread.connect.identityUnread') });
+      return;
+    }
+    const r = await mechanics.connect(p, c.fp, c.network, read.data);
     if (mine !== gen || !flow()) { if (r.ok && loadIdentity) await loadIdentity({ fresh: true }); return; }
     if (!r.ok) { set({ busy: false, error: r.refused }); return; }
-    end(c.network, 'connected', speaksAs(c.network, p));
+    void end(c.network, 'connected', speaksAs(c.network, p));
     if (loadIdentity) await loadIdentity({ fresh: true });
   }
 
@@ -179,8 +203,8 @@ export function startConnectFlow({
     stop();
   }
 
-  /** Start again: the flow at the key step for `network`. */
-  function startAgain(network) { begin(network); }
+  /** Start again: the flow at the key step for `network`, any flow open before it told `stopped`. */
+  function startAgain(network) { begin(network, { restart: true }); }
 
   /** Paste: the clipboard's text into the first key field; no clipboard, a refusal or an empty one does nothing. */
   async function paste(network, inputs) { // eslint-disable-line no-unused-vars

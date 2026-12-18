@@ -86,13 +86,17 @@ const TITLES = {
 };
 const titleOf = (network, stage) => (TITLES[network]?.[stage] ?? TITLES.telegram.key)();
 
-// how a card stands in this window: live (its fields and keys), settled by an outcome line, folded away, left, under way in another
-// window, or replaced by a newer card. The ruling (spec §6.5): a key card is live in any window while it is the newest and no line
-// follows; a say-hi or is-this-you card only in the window whose flow is at its step
-function modeOf(network, info, state) {
+// how a card stands in this window: live (its fields and keys), settled by an outcome line, folded away, left or under way in another
+// window, under way in another window, replaced by a newer card, or inert (drawn outside the one conversation). The ruling (spec
+// §6.5): a key card is live in any window while it is the newest and no line follows but `key refused` (§6.9: it stays live for
+// another try); a say-hi or is-this-you card only in the window whose flow is at its step. A window with no flow cannot tell another
+// window's flow from its own reload, so its newest say-hi or is-this-you card says both, with Start again
+function modeOf(network, info, state, { inert = false } = {}) {
   if (info.folded) return { mode: 'folded' };
-  if (info.outcome) return { mode: 'settled', outcome: info.outcome };
+  const refused = info.stage === 'key' && info.outcome === KEY_REFUSED;
+  if (info.outcome && !(refused && info.newest && !inert)) return { mode: 'settled', outcome: info.outcome };
   if (!info.newest) return { mode: 'replaced' };
+  if (inert) return { mode: 'inert' };
   const c = state?.connect ?? null;
   if (info.stage === 'key') {
     // the key is saved and its line is on its way: the card already reads held
@@ -122,7 +126,7 @@ function phone(network, c) {
     `<input${attrs({ id: `connect-${network}-third`, class: 'input', type: 'tel', inputmode: 'tel', autocomplete: 'off', spellcheck: 'false', 'aria-label': label, 'data-field': 'third', 'data-network': network, ...mark(), disabled: busy })}></span></div>`;
 }
 
-function keyBody(network, state) {
+function keyBody(network, state, info) {
   const c = state?.connect?.network === network ? state.connect : null;
   const busy = c?.busy === true;
   const named = { 'data-network': network };
@@ -139,7 +143,9 @@ function keyBody(network, state) {
   } else {
     fields = field(network, 'first', t('identity.token.label'), busy);
   }
-  const error = c && sayOf(c.error) ? `<div class="rt-said">${esc(sayOf(c.error))}</div>` : '';
+  // the Account's words of a refusal: this window's own, else the `key refused` line's (another window's try, or a reload)
+  const words = (c && sayOf(c.error)) || (info?.outcome === KEY_REFUSED ? lineDetail(KEY_REFUSED, info.refused) : '');
+  const error = words ? `<div class="rt-said">${esc(words)}</div>` : '';
   const keep = lineBox([t('identity.token.keptIn'), t('identity.token.neverIn', { name: HOST_NAME })]);
   const keys = `<div class="keys right cc-keys">${button(t('identity.token.paste'), { 'data-action': 'connectPaste', disabled: busy, ...named })}` +
     `${button(t('common.cancel'), { 'data-action': 'connectCancel', disabled: busy, ...named })}` +
@@ -202,25 +208,29 @@ function shell(network, head, inner, fromPage) {
   return `<div class="card orange connect-card" data-network="${esc(network)}"><div class="card-head"><div class="card-title">${esc(head)}</div>${chip}</div>${inner}</div>`;
 }
 
-function draw(network, info, state, fromPage) {
-  const m = modeOf(network, info, state);
+function draw(network, info, state, fromPage, { inert = false } = {}) {
+  const m = modeOf(network, info, state, { inert });
   const head = titleOf(network, info.stage);
   const named = { 'data-network': network };
+  // a line that did not reach gravit: the newest card says so (the card still works; the page's own card keys on the flow's step)
+  const unsent = !inert && info.newest && m.mode !== 'folded' && state?.connectUnsent === network ? `<div class="dim cc-unsent">${th('thread.connect.unsent')}</div>` : '';
   switch (m.mode) {
     case 'folded': return `<div class="sysline connect-line">${th('thread.connect.above')}</div>`;
-    case 'settled': return shell(network, head, settledLine(network, m.outcome, state), fromPage);
+    case 'settled': return shell(network, head, settledLine(network, m.outcome, state) + unsent, fromPage);
     case 'replaced': return shell(network, head, `<div class="dim cc-done">${th('thread.connect.replaced')}</div>`, fromPage);
-    case 'other': return shell(network, head, `<div class="dim cc-done">${th('thread.connect.another')}</div>`, fromPage);
-    case 'left': return shell(network, head, `<div class="rt-done"><span class="dim">${th('thread.connect.left')}</span>${button(t('identity.sheet.again'), { 'data-action': 'connectStartAgain', ...named })}</div>`, fromPage);
-    default: return shell(network, head, info.stage === 'key' ? keyBody(network, state) : info.stage === 'hi' ? hiBody(network, state) : whoBody(network, state), fromPage);
+    case 'inert': return shell(network, head, `<div class="dim cc-done">${th('thread.connect.inert')}</div>`, fromPage);
+    case 'other': return shell(network, head, `<div class="dim cc-done">${th('thread.connect.another')}</div>` + unsent, fromPage);
+    case 'left': return shell(network, head, `<div class="rt-done"><span class="dim">${th('thread.connect.left')}</span>${button(t('identity.sheet.again'), { 'data-action': 'connectStartAgain', ...named })}</div>` + unsent, fromPage);
+    default: return shell(network, head, (info.stage === 'key' ? keyBody(network, state, info) : info.stage === 'hi' ? hiBody(network, state) : whoBody(network, state)) + unsent, fromPage);
   }
 }
 
-/** A lifted connect card at its stage in the thread: live, or its settled line. `stageInfo` is connectStageInfo's answer. */
-export function renderConnectCard(m, state, stageInfo) {
+/** A lifted connect card at its stage in the thread: live, or its settled line. `stageInfo` is connectStageInfo's answer; `inert`
+ *  (a conversation other than the one conversation, as History draws it) draws no fields and no keys, only its line. */
+export function renderConnectCard(m, state, stageInfo, { inert = false } = {}) {
   const network = m.data?.network;
   if (!Object.hasOwn(NAME(), network)) return '';
-  return draw(network, stageInfo ?? { stage: 'key', outcome: null, newest: true }, state, false);
+  return draw(network, stageInfo ?? { stage: 'key', outcome: null, newest: true }, state, false, { inert });
 }
 
 /** The card the page draws itself (spec §6.7) for `network` at `stage`: the same card under a From the page mark, live by the same

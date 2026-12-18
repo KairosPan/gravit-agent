@@ -76,7 +76,7 @@ import { startConnectFlow } from './host/connect.js';
 import { tokenOf } from './host/secret-guard.js';
 import { hasLiveKeyCard } from './render/connect-card.js';
 import { connectMechanics } from './host/identity-flow.js';
-import { fallbackNeeded, FALLBACK_MS } from './host/connect-lines.js';
+import { fallbackNeeded, threadFlowOpen, FALLBACK_MS } from './host/connect-lines.js';
 import { identityOf, routingOf, SPOKEN } from './host/identity-view.js';
 import { renderConnectDrawer, linkOf } from './render/identity.js';
 import { moveSeedOf, earnSeedOf, earnSaidOf, subWalletSeedOf } from './host/sheet-money.js';
@@ -519,6 +519,7 @@ export function boot(win, host = {}) {
     schedule, cancelTimer, now, loadIdentity: o => account.loadIdentity(o),
     isRunning: () => store.get().conversations.find(c => c.id === conversationId())?.running === true,
     readClipboard: () => win.navigator.clipboard.readText(),
+    threadOpen: net => threadFlowOpen(store.get().conversations.find(c => c.id === conversationId())?.messages ?? [], net),
   });
   // the page's own card when gravit's does not come (spec §6.7): after the newest line (or the Connect … ask) that no card followed,
   // eight seconds after it went or at once when it queued behind a running turn; one timeout per line sent, let go with the flow
@@ -528,6 +529,13 @@ export function boot(win, host = {}) {
     const s = store.get();
     const c = s.connect;
     if (!c || c.holder !== true || c.sentAt === null) return;
+    // a line that did not reach gravit: the thread cannot say the stage, so the page's card keys on the flow's own step, at once
+    if (s.connectUnsent === c.network) {
+      if (['key', 'hi', 'who'].includes(c.step) && s.connectFallbackCard?.sentAt !== c.sentAt || s.connectFallbackCard?.stage !== c.step) {
+        store.dispatch('connectFallback', { lineId: `unsent:${c.sentAt}`, network: c.network, stage: c.step, sentAt: c.sentAt });
+      }
+      return;
+    }
     const conv = s.conversations.find(x => x.id === s.tasks?.conversation);
     const need = fallbackNeeded(conv?.messages ?? [], c.network, { sentAt: c.sentAt, queued: c.queued, fallbacks: new Set(s.connectFallbacks) }, now());
     if (need && need.stage) store.dispatch('connectFallback', { lineId: need.afterLineId, network: c.network, stage: need.stage, sentAt: c.sentAt });
@@ -2591,7 +2599,7 @@ export function boot(win, host = {}) {
     if (!conversationId()) { openDrawer(net); return; }
     // a flow already live here for the network: only the box is shown (a same-network restart is Start again's alone)
     if (!again && s.connect?.network === net) { if (boxShown(s) && s.boxOpen !== true) openBox(); return; }
-    connectFlow.begin(net);
+    connectFlow.begin(net, { restart: true });
     store.dispatch('connectSet', { sentAt: now(), queued: store.get().conversations.find(c => c.id === conversationId())?.running === true });
     if (boxShown(store.get()) && store.get().boxOpen !== true) openBox();
     const sent = await sendText(pageTagged(store.get(), `Connect ${CONNECT_NAME[net]}`)); // en-kept: the ask gravit reads (host/connect-lines.js connectAsk)

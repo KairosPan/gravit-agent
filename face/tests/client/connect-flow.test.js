@@ -17,7 +17,7 @@ const PENDING = {
 const HEARD = { ...PENDING, state: 'heard', sender: { id: '555000123', name: 'Pan Secret', handle: '@pan_secret', masked: '…123', text: 'hello secret' } };
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0)); };
 
-function rig({ keyAnswers = [{ pending: PENDING, fp: FP }], reads = [], running = false, withIdentity = true } = {}) {
+function rig({ keyAnswers = [{ pending: PENDING, fp: FP }], reads = [], running = false, withIdentity = true, sendAnswers = [], identityFails = false, threadOpen = () => false } = {}) {
   const clock = { t: START };
   const timers = new Map();
   let nextTimer = 1;
@@ -47,9 +47,9 @@ function rig({ keyAnswers = [{ pending: PENDING, fp: FP }], reads = [], running 
   const lines = [];
   const sendArgs = [];
   const loads = [];
-  const loadIdentity = withIdentity ? async o => { loads.push(o); store.dispatch('identityLoaded', { ok: true, networks: [{ network: 'imessage' }], routing: { chat: ['imessage'] } }); } : null;
+  const loadIdentity = withIdentity ? async o => { loads.push(o); if (identityFails) store.dispatch('identityFailed', 'down'); else store.dispatch('identityLoaded', { ok: true, networks: [{ network: 'imessage' }], routing: { chat: ['imessage'] } }); } : null;
   const flow = startConnectFlow({
-    store, mechanics, send: (...a) => { sendArgs.push(a); lines.push(a[0]); }, schedule, cancelTimer, now: () => clock.t, loadIdentity, isRunning: () => running,
+    store, mechanics, send: (...a) => { sendArgs.push(a); lines.push(a[0]); if (!sendAnswers.length) return { sent: 'prompt' }; const answer = sendAnswers.shift(); if (answer === 'throw') throw new Error('down'); return answer; }, schedule, cancelTimer, now: () => clock.t, loadIdentity, isRunning: () => running, threadOpen,
   });
   return { clock, timers, advance, store, calls, lines, sendArgs, loads, flow, state: () => store.get().connect };
 }
@@ -230,4 +230,81 @@ test('paste puts the clipboard text in the first key field; a refusal does nothi
   const keep = { value: 'kept' };
   await mk(async () => { throw new Error('denied'); }).paste('telegram', { first: keep });
   assert.equal(keep.value, 'kept');
+});
+
+test('Start again while this window holds the flow sends its stopped line first, then waits at the key step', async () => {
+  const r = rig();
+  await r.flow.saveKey('telegram', { first: {} });
+  r.flow.startAgain('telegram');
+  await settle();
+  assert.equal(r.lines.at(-1), '[connect · telegram · stopped]');
+  assert.deepEqual(r.calls.drop, [PENDING.id]);
+  assert.deepEqual([r.state().network, r.state().step, r.state().pending], ['telegram', 'key', null]);
+  assert.equal(r.timers.size, 0);
+});
+
+test('Start again in a window with no flow tells stopped only when the thread shows the flow open; a key card Save never does', async () => {
+  const open = rig({ threadOpen: n => n === 'telegram' });
+  open.flow.startAgain('telegram');
+  await settle();
+  assert.deepEqual(open.lines, ['[connect · telegram · stopped]']);
+  assert.equal(open.state().step, 'key');
+  const closed = rig();
+  closed.flow.startAgain('telegram');
+  await settle();
+  assert.deepEqual(closed.lines, []);
+  const saved = rig({ threadOpen: () => true });
+  await saved.flow.saveKey('telegram', { first: {} });
+  assert.deepEqual(saved.lines, ['[connect · telegram · key taken · bot @gravit_desk_bot]']);
+});
+
+test('This is me with a failed Identity read posts nothing and shows the words in place', async () => {
+  const r = rig({ reads: [{ pending: HEARD }], identityFails: true });
+  await r.flow.saveKey('telegram', { first: {} });
+  await r.advance(PENDING_POLL_MS);
+  const before = r.lines.length;
+  await r.flow.thisIsMe();
+  assert.equal(r.calls.connect.length, 0, 'no connect posted over a missing read');
+  assert.equal(r.lines.length, before, 'no line');
+  assert.equal(r.state().step, 'who');
+  assert.equal(r.state().busy, false);
+  assert.match(JSON.stringify(r.state().error), /thread\.connect\.identityUnread/);
+});
+
+test('a refusal made by the page (empty field) is shown in place and sends no line; the Account\'s sends key refused', async () => {
+  const r = rig({ keyAnswers: [{ refused: said('identity.connect.empty'), local: true }, { refused: 'Telegram rejected that token.' }] });
+  await r.flow.saveKey('telegram', { first: { value: '' } });
+  assert.deepEqual(r.lines, []);
+  assert.equal(r.state().step, 'key');
+  assert.ok(r.state().error);
+  await r.flow.saveKey('telegram', { first: { value: 'x' } });
+  assert.deepEqual(r.lines, ['[connect · telegram · key refused · Telegram rejected that token.]']);
+});
+
+test('a refused key keeps the time of the line before it: no new card is owed', async () => {
+  const r = rig({ keyAnswers: [{ refused: 'no' }] });
+  r.flow.begin('telegram');
+  r.store.dispatch('connectSet', { sentAt: START - 5 });
+  await r.flow.saveKey('telegram', { first: { value: 'x' } });
+  assert.equal(r.state().sentAt, START - 5);
+});
+
+test('a line that fails to send is tried once more; a second failure marks it unsent, a later line that lands clears it', async () => {
+  const once = rig({ sendAnswers: [null] });
+  await once.flow.saveKey('telegram', { first: {} });
+  assert.deepEqual(once.lines, ['[connect · telegram · key taken · bot @gravit_desk_bot]', '[connect · telegram · key taken · bot @gravit_desk_bot]']);
+  assert.equal(once.store.get().connectUnsent, null);
+  const twice = rig({ sendAnswers: [null, null], reads: [{ pending: HEARD }] });
+  await twice.flow.saveKey('telegram', { first: {} });
+  assert.equal(twice.lines.length, 2);
+  assert.equal(twice.store.get().connectUnsent, 'telegram');
+  assert.equal(twice.state().step, 'hi', 'the flow goes on');
+  await twice.advance(PENDING_POLL_MS);
+  assert.equal(twice.lines.at(-1), '[connect · telegram · heard someone · id …123]');
+  assert.equal(twice.store.get().connectUnsent, null);
+  const thrown = rig({ sendAnswers: ['throw', 'throw'] });
+  thrown.flow.begin('telegram');
+  thrown.flow.cancel();
+  await settle();
+  assert.equal(thrown.store.get().connectUnsent, 'telegram');
 });
