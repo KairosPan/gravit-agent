@@ -72,6 +72,7 @@ export function cardStages(messages, network, { fallbacks } = {}) {
   const seen = new Set();
   let anchor = null; // the newest line or ask since the flow last ended
   let ended = true;
+  let flow = 0; // counts the flow-ending lines: a card of a new flow never folds into an earlier flow's
   const open = []; // cards waiting for their outcome
   for (const m of messages) {
     const line = lineOf(m, network);
@@ -79,12 +80,13 @@ export function cardStages(messages, network, { fallbacks } = {}) {
       for (const id of open.splice(0)) out.get(id).outcome = line.outcome;
       anchor = { id: m.id, outcome: line.outcome };
       ended = ENDS_FLOW.has(line.outcome);
+      if (ended) flow += 1;
       continue;
     }
     if (connectAsk(m) === network) { if (ended) { anchor = { id: m.id, outcome: null }; ended = false; } continue; }
     if (!isCard(m, network)) continue;
     const stage = anchor && !ended ? (stageAfter(anchor.outcome) ?? 'key') : 'key';
-    const key = `${anchor && !ended ? anchor.id : ''}|${stage}`;
+    const key = `${flow}|${anchor && !ended ? anchor.id : ''}|${stage}`;
     const folded = (anchor && !ended && fallbacks && fallbacks.has(anchor.id)) || seen.has(key);
     seen.add(key);
     out.set(m.id, folded ? { stage, outcome: null, folded: true } : { stage, outcome: null });

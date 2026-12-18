@@ -66,6 +66,8 @@ test('cardStages: a card before any line or after an ending is a key card; other
   assert.equal(t.get('uc0').stage, 'key');
   assert.equal(t.get('uc1').stage, 'key');
   assert.equal(t.get('uc1').outcome, null);
+  assert.equal(t.get('uc1').folded, undefined);
+  assert.equal(t.get('uc0').folded, undefined);
   assert.equal(t.has('us1'), false);
   assert.equal(cardStages(msgs, 'slack').get('us1').stage, 'key');
 });
