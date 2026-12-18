@@ -655,6 +655,7 @@ export const ZH = Object.freeze({
   'identity.confirm.blockYes': '是的，屏蔽',
   'identity.details': '详情',
   'identity.install': '安装应用…',
+  'identity.without': '不经 gravit…',
   'identity.viaPhoton': '经由 Photon',
   'identity.imessage.secret': '密钥 {fingerprint}',
   'identity.retry': '重试',

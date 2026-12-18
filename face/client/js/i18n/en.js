@@ -661,6 +661,7 @@ export const EN = Object.freeze({
   'identity.confirm.blockYes': 'Yes, block',
   'identity.details': 'Details',
   'identity.install': 'Install app…',
+  'identity.without': 'Without gravit…',
   'identity.viaPhoton': 'via Photon',
   'identity.imessage.secret': 'secret {fingerprint}',
   'identity.retry': 'Retry',

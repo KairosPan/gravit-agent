@@ -71,9 +71,12 @@ import { startAttachments } from './host/attachments.js';
 import { startComposerReads } from './host/composer.js';
 import { startOwner, postVia } from './host/owner.js';
 import { startSheet, PREPARE_QUIET_MS } from './host/sheet.js';
-import { startIdentity } from './host/identity.js';
+import { startIdentity, copyManifest } from './host/identity.js';
+import { startConnectFlow } from './host/connect.js';
+import { connectMechanics } from './host/identity-flow.js';
+import { fallbackNeeded, FALLBACK_MS } from './host/connect-lines.js';
 import { identityOf, routingOf, SPOKEN } from './host/identity-view.js';
-import { renderConnectDrawer } from './render/identity.js';
+import { renderConnectDrawer, linkOf } from './render/identity.js';
 import { moveSeedOf, earnSeedOf, earnSaidOf, subWalletSeedOf } from './host/sheet-money.js';
 import { startSellMany } from './host/sell-many.js';
 import { limitSeedOf, grantOf, keyfileAskOf, reachAskOf, letDeviceSeedOf, removeDeviceSeedOf, paperSeedOf, UNSIGNED_KINDS, signOutSeedOf, connectOptionOf, isWalletOption } from './host/sheet-view.js';
@@ -498,6 +501,50 @@ export function boot(win, host = {}) {
   let outEpoch = -1; // the words' epoch the open job's pre was last written under
   const jobs = host.jobs ?? startJobs({ store, mux: live.mux, call, timers, onOutput: () => writeOutput() });
   const actions = makeActions({ store, call, answerGate: (eventId, value) => live.answer(eventId, value), activate: id => live.activate(id) });
+  // the guided connect (spec 2026-12-18 §6): Connect… asks gravit in the box; the card's acts and the Account's answers go back as
+  // connect lines, the operator's own messages through actions.send (never the composer, no page tag); a key is read from the card's
+  // field once, in sendKey's one call. The conversation's id and its running flag are read when a line goes
+  const conversationId = () => store.get().tasks?.conversation ?? null;
+  const connectFlow = startConnectFlow({
+    store, mechanics: connectMechanics({ getJson, post: ownerPost, subtle: win.crypto?.subtle ?? null, random: n => win.crypto.getRandomValues(new Uint8Array(n)) }),
+    send: async text => {
+      const id = conversationId();
+      if (!id) return null;
+      const sent = await actions.send(text, { sessionId: id });
+      if (sent && sent.sent === 'prompt') live.promote(id);
+      return sent;
+    },
+    schedule, cancelTimer, now, loadIdentity: o => account.loadIdentity(o),
+    isRunning: () => store.get().conversations.find(c => c.id === conversationId())?.running === true,
+    readClipboard: () => win.navigator.clipboard.readText(),
+  });
+  // the page's own card when gravit's does not come (spec §6.7): after the newest line (or the Connect … ask) that no card followed,
+  // eight seconds after it went or at once when it queued behind a running turn; one timeout per line sent, let go with the flow
+  let fallbackTimer = null;
+  let fallbackFor = null; // the sentAt the timer waits for
+  function checkFallback() {
+    const s = store.get();
+    const c = s.connect;
+    if (!c || c.holder !== true || c.sentAt === null) return;
+    const conv = s.conversations.find(x => x.id === s.tasks?.conversation);
+    const need = fallbackNeeded(conv?.messages ?? [], c.network, { sentAt: c.sentAt, queued: c.queued, fallbacks: new Set(s.connectFallbacks) }, now());
+    if (need && need.stage) store.dispatch('connectFallback', { lineId: need.afterLineId, network: c.network, stage: need.stage, sentAt: c.sentAt });
+  }
+  function watchFallback(s) {
+    const c = s.connect;
+    if (!c) {
+      if (fallbackTimer !== null) { cancelTimer(fallbackTimer); fallbackTimer = null; fallbackFor = null; }
+      if (s.connectFallbackCard) store.dispatch('connectFallbackClear');
+      return;
+    }
+    if (c.holder !== true || c.sentAt === null) return;
+    if (fallbackFor !== c.sentAt) {
+      if (fallbackTimer !== null) cancelTimer(fallbackTimer);
+      fallbackFor = c.sentAt;
+      fallbackTimer = schedule(() => { fallbackTimer = null; checkFallback(); }, FALLBACK_MS);
+    }
+    checkFallback();
+  }
   // the lessons a seat card draws, asked once per call id after a render; a red line's override, posted before its approval
   const memoryGate = startMemoryGate({ store, getJson, postJson, now });
   const overriding = new Set();
@@ -1949,9 +1996,42 @@ export function boot(win, host = {}) {
     // drawer's keys; Next hands the host the fields themselves, never their values
     identityConnect: el => {
       const net = ['slack', 'imessage'].includes(el?.dataset?.network) ? el.dataset.network : 'telegram';
-      identity.openConnect(net);
-      // iMessage's region list starts on the browser's own region
-      if (net === 'imessage') store.dispatch('identityConnectSet', { region: regionOfLocale(globalThis.navigator?.language) });
+      void startConnect(net);
+    },
+    // Without gravit…: today's drawer, unchanged (spec §6.10); a guided flow of this window is stopped first, one connection at a time
+    identityConnectDrawer: el => {
+      const net = ['slack', 'imessage'].includes(el?.dataset?.network) ? el.dataset.network : 'telegram';
+      openDrawer(net);
+    },
+    // the card's acts (spec §6.4): each reads its network from the key
+    connectSave: el => {
+      const net = connectNet(el);
+      const at = f => doc.getElementById(`connect-${net}-${f}`);
+      void connectFlow.saveKey(net, { first: at('first'), second: at('second'), third: at('third') }, at('region')?.value || regionOfLocale(globalThis.navigator?.language));
+    },
+    connectPaste: el => {
+      const net = connectNet(el);
+      void connectFlow.paste(net, { first: doc.getElementById(`connect-${net}-first`) });
+    },
+    connectCancel: () => connectFlow.cancel(),
+    connectNotMe: () => { void connectFlow.notMe(); },
+    connectThisIsMe: () => { void connectFlow.thisIsMe(); },
+    connectStartAgain: el => { void startConnect(connectNet(el), { again: true }); },
+    // Copy on a card: Slack's manifest, or the say-hi link
+    connectCopy: el => {
+      const net = connectNet(el);
+      const c = store.get().connect;
+      if (el?.dataset?.what === 'link') {
+        const l = c?.network === net && c.pending ? linkOf(c.pending, net) : null;
+        if (l) void copyManifest(l.href, win.navigator?.clipboard, null);
+        return;
+      }
+      const text = identityOf(store.get().identity?.data).slackManifest;
+      void copyManifest(typeof text === 'string' ? text : '', win.navigator?.clipboard, () => {
+        const pre = root.querySelector('.connect-card .identity-manifest');
+        const sel = win.getSelection?.();
+        if (pre && sel) { sel.removeAllRanges?.(); sel.selectAllChildren(pre); }
+      });
     },
     identityNext: () => {
       const net = store.get().identity?.connect?.network;
@@ -2454,6 +2534,31 @@ export function boot(win, host = {}) {
   }
   // the gravit box opened: its panel grows (once: render() draws the grow while it runs), the conversation read in it (the
   // store's subscription), marked seen, its composer focused with the caret after the draft
+  // the three networks' names as the operator's "Connect …" ask reads them (host/connect-lines.js connectAsk)
+  const CONNECT_NAME = { telegram: 'Telegram', slack: 'Slack', imessage: 'iMessage' }; // en-kept: the words of the ask gravit reads, never on screen as the page's own
+  const connectNet = el => (Object.hasOwn(CONNECT_NAME, el?.dataset?.network) ? el.dataset.network : 'telegram');
+  // today's drawer at sheet 1 for `net`; a guided flow in this window is stopped first
+  function openDrawer(net) {
+    connectFlow.cancel();
+    identity.openConnect(net);
+    // iMessage's region list starts on the browser's own region
+    if (net === 'imessage') store.dispatch('identityConnectSet', { region: regionOfLocale(globalThis.navigator?.language) });
+  }
+  // Connect… (and Start again): the flow at its key step here, the box opened, and "Connect <Network>" sent through the box's own
+  // path (the page tag applies). A flow already live for the network only shows the box. No conversation to write to, or a send
+  // that refuses: the drawer
+  async function startConnect(net, { again = false } = {}) {
+    const s = store.get();
+    if (!boxShown(s)) { openDrawer(net); return; }
+    // a flow already live here for the network: only the box is shown (a same-network restart is Start again's alone)
+    if (!again && s.connect?.network === net) { if (s.boxOpen !== true) openBox(); return; }
+    connectFlow.begin(net);
+    store.dispatch('connectSet', { sentAt: now(), queued: store.get().conversations.find(c => c.id === conversationId())?.running === true });
+    if (store.get().boxOpen !== true) openBox();
+    const tag = boxAttached(store.get()) ? pageTagOf(store.get()) : null;
+    const sent = await sendText(`${tag !== null ? `${tag}\n` : ''}Connect ${CONNECT_NAME[net]}`); // en-kept: the ask gravit reads (host/connect-lines.js connectAsk)
+    if (!sent && store.get().connect?.network === net) { store.dispatch('connectClear'); openDrawer(net); }
+  }
   function openBox() {
     boxGrowAt = now();
     store.dispatch('boxOpen');
@@ -2630,6 +2735,7 @@ export function boot(win, host = {}) {
   });
   store.subscribe((s, type) => {
     adoptEmptyDraft(s);
+    watchFallback(s);
     // the live layer back (connected again after a drop, or for the first time): thumb reads a fence stopped go again
     const linked = s.status?.connected === true;
     if (linked && !connected) attachments.reconnected?.();

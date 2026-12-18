@@ -21,7 +21,7 @@ import { routineClosings } from '../host/kinds.js';
 import { tagWords } from '../host/page-tag.js';
 import { gateOf } from '../host/memory-gate.js';
 import { visible } from '../visible.js';
-import { renderConnectCard, connectStageInfo, connectStatusLine } from './connect-card.js';
+import { renderConnectCard, connectStageInfo, connectStatusLine, renderPendingFallback } from './connect-card.js';
 import { lessonHtml, lessonCount, isRedLine } from './lesson-line.js';
 
 export const chip = (text, tone = 'grey') => `<span class="${cls('chip', tone)}">${esc(text)}</span>`;
@@ -481,6 +481,8 @@ export function renderThread(conv, state, now, page = {}) {
     prev = m.at;
   }
   for (; next < ticks.length; next++) if (ticks[next].loaded) out.push(turnMark(conv, ticks[next]));
+  // the page's own connect card when gravit's did not come (spec §6.7), at the end of the one conversation's thread
+  if (conv.id === state.tasks?.conversation) out.push(renderPendingFallback(state));
   if (conv.thinking) out.push(thinkingRow(conv));
   return out.join('');
 }

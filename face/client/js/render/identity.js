@@ -48,7 +48,7 @@ function networkRow(net, row, state) {
   const named = { 'data-network': net };
   if (row.state !== 'connected') {
     return `<div class="venue" data-network="${esc(net)}"><span>${lines(GLYPH[net], name, [t('identity.notConnected')])}</span>` +
-      `${keys(button(connectKey(net), { 'data-action': 'identityConnect', ...named }))}</div>`;
+      `${keys(button(connectKey(net), { 'data-action': 'identityConnect', ...named }), button(t('identity.without'), { 'data-action': 'identityConnectDrawer', ...named }))}</div>`;
   }
   const open = detailsOpen(state.identity.details, net);
   const status = row.problem ?? (row.polling ? t('identity.telegram.polling') : t('identity.telegram.notPolling'));

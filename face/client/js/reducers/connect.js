@@ -35,4 +35,13 @@ export const reducers = {
     return { ...s, connect: { network: patch.network, ...OPEN, ...connectPatch(patch) } };
   },
   connectClear: s => (s.connect ? { ...s, connect: null } : s),
+  // the page drew its own card for a line (spec §6.7): the line's id joins `connectFallbacks` (a late card of gravit's for that line
+  // folds, host/connect-lines.js cardStages) and `connectFallbackCard` is the card the thread draws at its end, for the line sent at `sentAt`
+  connectFallback: (s, p) => {
+    if (!isRecord(p) || typeof p.lineId !== 'string' || !NETWORKS.has(p.network) || !['key', 'hi', 'who'].includes(p.stage) || !Number.isFinite(p.sentAt)) return s;
+    const had = Array.isArray(s.connectFallbacks) ? s.connectFallbacks : [];
+    return { ...s, connectFallbacks: had.includes(p.lineId) ? had : [...had, p.lineId], connectFallbackCard: { network: p.network, stage: p.stage, sentAt: p.sentAt } };
+  },
+  // the flow ended: the card the page drew is let go (the folded lines stay)
+  connectFallbackClear: s => (s.connectFallbackCard ? { ...s, connectFallbackCard: null } : s),
 };

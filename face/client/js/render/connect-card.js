@@ -215,3 +215,12 @@ export function renderConnectFallback(network, stage, state) {
   if (!Object.hasOwn(NAME(), network)) return '';
   return draw(network, { stage, outcome: null, newest: true }, state, true);
 }
+
+/** The page's own card at the end of the thread (spec §6.7), or '': only in the window holding the flow, and only while the line it
+ *  followed is the flow's newest (a later line, or the flow's end, lets it go). */
+export function renderPendingFallback(state) {
+  const f = state?.connectFallbackCard;
+  const c = state?.connect;
+  if (!f || !c || c.holder !== true || c.network !== f.network || c.sentAt !== f.sentAt) return '';
+  return renderConnectFallback(f.network, f.stage, state);
+}
