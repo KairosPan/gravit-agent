@@ -18,92 +18,22 @@
 //
 // Closing the drawer, Back from sheet 2 and Start again drop the pending connection at once; a page that reloads holds none (the
 // store keeps no connection) and the account's ten minutes cover a tab that died.
-import { routeRows, routingOf, formatRouting, identityOf } from './identity-view.js';
+import { routingOf, formatRouting, identityOf } from './identity-view.js';
 import { identityActionOf } from './sheet-identity.js';
 import { postAct } from './act.js';
-import { refusedAt, whyOf } from './owner-view.js';
-import { said } from '../i18n/words.js';
+import { connectMechanics, CONNECT_WORDS, TOKEN_PATHS, E164, fingerprintOf, connectRoutingOf } from './identity-flow.js';
+import { DEFAULT_REGION } from './regions.js';
+
+// the connect mechanics live in host/identity-flow.js (shared with the conversation's connect cards); re-exported here
+export { CONNECT_WORDS, TOKEN_PATHS, E164, fingerprintOf, connectRoutingOf };
+
+const str = v => (typeof v === 'string' ? v : '');
+const randomOf = n => globalThis.crypto.getRandomValues(new Uint8Array(n));
 
 /** Sheet 2 reads the pending connection this often (the plan's ruling 5). */
 export const PENDING_POLL_MS = 1_500;
 /** The account's own wait for a pending connection (ten minutes): the end of sheet 2 when its expiresAt cannot be read. */
 export const PENDING_WAIT_MS = 10 * 60_000;
-/** Each network's token route (the face's proxy to the account's). */
-export const TOKEN_PATHS = {
-  telegram: '/data/account/identity/telegram/token', slack: '/data/account/identity/slack/token', imessage: '/data/account/identity/imessage/token',
-};
-/** A number as the account takes it on iMessage's sheet 1: E.164, a + then the country code and the number (photon-link.ts E164). */
-export const E164 = /^\+[1-9]\d{6,14}$/;
-import { phoneFrom, DEFAULT_REGION } from './regions.js';
-const PENDING_PATH = '/data/account/identity/pending';
-const NOT_ME_PATH = '/data/account/identity/pending/not-me';
-const DROP_PATH = '/data/account/identity/pending/drop';
-
-// the drawer's own words, each a said read when drawn
-export const CONNECT_WORDS = {
-  empty: () => said('identity.connect.empty'),
-  noSubtle: () => said('identity.connect.noSubtle'),
-  refused: () => said('identity.connect.refused'),
-  slackRefused: () => said('identity.connect.slackRefused'),
-  slackNoApp: () => said('identity.connect.slackNoApp'),
-  slackNoBot: () => said('identity.connect.slackNoBot'),
-  slackNone: () => said('identity.connect.slackNone'),
-  imessageRefused: () => said('identity.connect.imessageRefused'),
-  imessageShape: () => said('identity.connect.imessageShape'),
-  expired: () => said('identity.connect.expired'),
-  noSender: () => said('identity.connect.noSender'),
-};
-
-const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
-const str = v => (typeof v === 'string' ? v : '');
-const hex = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
-const randomOf = n => globalThis.crypto.getRandomValues(new Uint8Array(n));
-
-/** The token's fingerprint, as the account checks it (brain-keys.ts keyHashOf): `salt` 16 random bytes as 32 lower-case hex,
- *  `keyHash` the hex SHA-256 of the salt's bytes then the token's UTF-8 bytes. */
-export async function fingerprintOf(subtle, token, random = randomOf) {
-  const salt = random(16);
-  const bytes = new TextEncoder().encode(token);
-  const both = new Uint8Array(salt.length + bytes.length);
-  both.set(salt);
-  both.set(bytes, salt.length);
-  try {
-    const digest = await subtle.digest('SHA-256', both);
-    return { salt: hex(salt), keyHash: hex(new Uint8Array(digest)) };
-  } finally {
-    both.fill(0);
-    bytes.fill(0);
-  }
-}
-
-// the pending connection as the account answered it, its fields of their shapes; anything else is no answer
-function pendingOf(body) {
-  const p = body?.pending;
-  if (!isRecord(p) || typeof p.id !== 'string' || p.id === '' || !isRecord(p.bot)) return null;
-  const sender = isRecord(p.sender)
-    ? {
-      id: str(p.sender.id), name: str(p.sender.name), handle: str(p.sender.handle), masked: str(p.sender.masked), text: str(p.sender.text),
-      ...(typeof p.sender.userId === 'string' ? { userId: p.sender.userId } : {}),
-    }
-    : null;
-  const workspace = str(p.workspace) || str(p.bot.workspace);
-  const heard = isRecord(p.strangerHeard) && str(p.strangerHeard.masked) ? { masked: str(p.strangerHeard.masked), at: str(p.strangerHeard.at) } : null;
-  return {
-    id: p.id, network: str(p.network) || 'telegram',
-    bot: { id: str(p.bot.id), username: str(p.bot.username), name: str(p.bot.name) },
-    ...(workspace ? { workspace } : {}),
-    link: str(p.link), qr: str(p.qr), expiresAt: str(p.expiresAt), state: str(p.state),
-    ...(sender ? { sender } : {}),
-    ...(heard ? { strangerHeard: heard } : {}),
-  };
-}
-
-/** The routing a fresh connection signs (the plan's ruling 4): the routing now, `network` ticked in every row. */
-export function connectRoutingOf(read, network = 'telegram') {
-  const now = routingOf(read);
-  return formatRouting(Object.fromEntries(routeRows().map(([row]) => [row, [...(now[row] ?? []), network]])));
-}
-
 /** The manifest's Copy: the text to the clipboard; a clipboard missing or refused, `select()` (the <pre> selected, for the operator
  *  to copy by hand). True when the clipboard took it. */
 export async function copyManifest(text, clipboard, select) {
@@ -129,7 +59,8 @@ export function startIdentity({ store, getJson, post, subtle, schedule, cancelTi
   const set = patch => store.dispatch('identityConnectSet', patch);
   const stopPoll = () => { if (pollTimer !== null) { cancelTimer(pollTimer); pollTimer = null; } };
   const armPoll = () => { stopPoll(); pollTimer = schedule(poll, PENDING_POLL_MS); };
-  const drop = id => (typeof id === 'string' && id !== '' ? post(DROP_PATH, { id }).catch(() => null) : Promise.resolve(null));
+  const mech = connectMechanics({ getJson, post, subtle, random });
+  const drop = id => mech.drop(id);
   // the connection's time is up: the account says so, its expiresAt has passed, or — one that cannot be read — ten minutes went by
   const expired = p => {
     if (p?.state === 'expired') return true;
@@ -153,17 +84,11 @@ export function startIdentity({ store, getJson, post, subtle, schedule, cancelTi
     if (!c || c.step !== 2 || !c.pending) return;
     const mine = gen;
     const id = c.pending.id;
-    let body = null;
-    let gone = null;
-    try {
-      body = await getJson(`${PENDING_PATH}?id=${encodeURIComponent(id)}&fresh=1`);
-    } catch (err) {
-      if (err?.status === 404) gone = str(err?.body?.error) || CONNECT_WORDS.expired();
-    }
+    const r = await mech.readPending(id);
     const d = connect();
     if (mine !== gen || !d || d.step !== 2 || d.pending?.id !== id) return;
-    if (gone) { set({ error: gone }); return; }
-    const p = pendingOf(body);
+    if (r.gone) { set({ error: r.gone }); return; }
+    const p = r.pending;
     if (!p) {
       // the account did not answer: said, and read again, unless the connection's time is up
       if (expired(d.pending)) { set({ error: CONNECT_WORDS.expired(), silent: false }); return; }
@@ -185,13 +110,6 @@ export function startIdentity({ store, getJson, post, subtle, schedule, cancelTi
     store.dispatch('identityConnectOpen', network);
   }
 
-  // a field's value, trimmed, and the field cleared at once
-  const take = input => {
-    const v = typeof input?.value === 'string' ? input.value.trim() : '';
-    if (input) input.value = '';
-    return v;
-  };
-
   /** Sheet 1's Next: the token (Telegram: `first`), the two tokens (Slack: `first` the app-level token, `second` the bot token) or the
    *  Photon project (iMessage: `first` the project ID, `second` the project secret, `third` the operator's number) read from their
    *  fields, the token and secret fields cleared at once, fingerprinted here, posted once. A Slack field left empty posts nothing and
@@ -199,52 +117,22 @@ export function startIdentity({ store, getJson, post, subtle, schedule, cancelTi
   async function next(first, second, third, region) {
     const c = connect();
     if (!c || c.step !== 1 || c.busy || sending) return;
-    const slack = c.network === 'slack';
-    const imessage = c.network === 'imessage';
-    // iMessage's project ID and number are no secret: their fields keep what was typed
-    const keep = input => (typeof input?.value === 'string' ? input.value.trim() : '');
-    let token = imessage ? keep(first) : take(first);
-    let bot = slack || imessage ? take(second) : '';
-    const phone = imessage ? phoneFrom(region ?? c.region ?? DEFAULT_REGION, keep(third)) : '';
-    const missing = slack ? !token || !bot : imessage ? !token || !bot || !E164.test(phone) : !token;
-    if (missing) {
-      const empty = imessage ? CONNECT_WORDS.imessageShape : !slack ? CONNECT_WORDS.empty : !token && !bot ? CONNECT_WORDS.slackNone : !token ? CONNECT_WORDS.slackNoApp : CONNECT_WORDS.slackNoBot;
-      token = ''; bot = '';
-      set({ error: empty() });
-      return;
-    }
-    if (!subtle || typeof subtle.digest !== 'function') { token = ''; bot = ''; set({ error: CONNECT_WORDS.noSubtle() }); return; }
-    const refused = slack ? CONNECT_WORDS.slackRefused() : imessage ? CONNECT_WORDS.imessageRefused() : CONNECT_WORDS.refused();
     const mine = gen;
     sending = true;
-    set({ busy: true, error: null });
-    let fp = null;
-    let r = null;
-    let words = '';
+    let r;
     try {
-      // Slack's fingerprint is over app ‖ 0x00 ‖ bot, iMessage's over project ID ‖ 0x00 ‖ secret (none holds a NUL, so the join is
-      // unambiguous): the account's keyMatches
-      fp = await fingerprintOf(subtle, slack || imessage ? `${token}\u0000${bot}` : token, random);
-      r = slack
-        ? await post(TOKEN_PATHS.slack, { appToken: token, botToken: bot, keyHash: fp.keyHash, salt: fp.salt })
-        : imessage
-          ? await post(TOKEN_PATHS.imessage, { projectId: token, projectSecret: bot, phone, keyHash: fp.keyHash, salt: fp.salt })
-          : await post(TOKEN_PATHS.telegram, { token, keyHash: fp.keyHash, salt: fp.salt });
-      // the account's words, never a token's or a secret's: a sentence that carried one would be replaced
-      words = whyOf(r);
-      if (typeof words === 'string' && ((!imessage && words.includes(token)) || (bot && words.includes(bot)))) words = refused;
-    } catch {
-      words = fp ? refused : CONNECT_WORDS.noSubtle();
+      // sendKey's synchronous start reads and clears the fields; busy is set after, as the drawer's render would reset them first
+      const sent = mech.sendKey(c.network, { first, second, third }, region ?? c.region ?? DEFAULT_REGION);
+      set({ busy: true, error: null });
+      r = await sent;
     } finally {
-      token = '';
-      bot = '';
       sending = false;
     }
-    const p = r && !refusedAt(r) ? pendingOf(r.body) : null;
+    const p = r.pending ?? null;
     if (mine !== gen || !connect()) { if (p) void drop(p.id); return; }
-    if (!p) { set({ busy: false, error: words || refused }); return; }
+    if (!p) { set({ busy: false, error: r.refused }); return; }
     waitFrom = now();
-    set({ step: 2, pending: p, fp, busy: false, error: null, silent: false });
+    set({ step: 2, pending: p, fp: r.fp, busy: false, error: null, silent: false });
     armPoll();
   }
 
@@ -254,10 +142,10 @@ export function startIdentity({ store, getJson, post, subtle, schedule, cancelTi
     if (!c || c.step !== 3 || !c.pending || c.busy) return;
     const mine = gen;
     set({ busy: true });
-    const r = await post(NOT_ME_PATH, { id: c.pending.id });
+    const r = await mech.notMe(c.pending.id);
     if (mine !== gen || !connect()) return;
-    const p = !refusedAt(r) ? pendingOf(r.body) : null;
-    if (!p) { set({ busy: false, error: whyOf(r) || CONNECT_WORDS.expired() }); return; }
+    const p = r.pending;
+    if (!p) { set({ busy: false, error: r.refused }); return; }
     set({ step: 2, pending: p, busy: false, error: null, silent: false });
     armPoll();
   }
@@ -269,24 +157,13 @@ export function startIdentity({ store, getJson, post, subtle, schedule, cancelTi
     const c = connect();
     if (!c || c.step !== 3 || !c.pending?.sender || !c.fp || c.busy) return;
     const p = c.pending;
-    if (!p.sender.id || !p.bot.id || !p.bot.username) { set({ error: CONNECT_WORDS.noSender() }); return; }
-    const network = c.network === 'slack' || c.network === 'imessage' ? c.network : 'telegram';
-    // iMessage's handles are numbers, with no @: the line gravit speaks from, and the operator's number
-    const imessage = network === 'imessage';
-    const seed = {
-      network, pending: p.id, botId: p.bot.id, speaksAs: imessage ? p.bot.username : `@${p.bot.username}`, operatorId: p.sender.id,
-      talksOnlyWith: imessage ? p.sender.handle : p.sender.handle || p.sender.masked, routing: connectRoutingOf(store.get().identity?.data, network),
-      keyHash: c.fp.keyHash, salt: c.fp.salt,
-    };
-    const action = identityActionOf('connectNetwork', seed);
-    if (typeof action === 'string') { set({ error: action }); return; }
     const mine = gen;
     stopPoll();
     set({ busy: true, error: null });
-    const r = await postAct(post, action);
+    const r = await mech.connect(p, c.fp, c.network, store.get().identity?.data);
     // the drawer gone meanwhile: a connect the account took still bound the phone, so Identity is read again to show it
     if (mine !== gen || !connect()) return r.ok ? load(true) : undefined;
-    if (!r.ok) { set({ busy: false, error: r.said }); return; }
+    if (!r.ok) { set({ busy: false, error: r.refused }); return; }
     gen += 1;
     store.dispatch('identityConnectClose');
     return load(true);
