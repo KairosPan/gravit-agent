@@ -21,6 +21,7 @@ import { routineClosings } from '../host/kinds.js';
 import { tagWords } from '../host/page-tag.js';
 import { gateOf } from '../host/memory-gate.js';
 import { visible } from '../visible.js';
+import { renderConnectCard, connectStageInfo, connectStatusLine } from './connect-card.js';
 import { lessonHtml, lessonCount, isRedLine } from './lesson-line.js';
 
 export const chip = (text, tone = 'grey') => `<span class="${cls('chip', tone)}">${esc(text)}</span>`;
@@ -245,6 +246,8 @@ function body(m, conv, state, { rail = false } = {}) {
       return routineCard(m, state);
     case 'follow':
       return followCard(m, state);
+    case 'connect':
+      return renderConnectCard(m, state, connectStageInfo(m, conv.messages ?? [], state));
     case 'refusal':
       return `<div class="card red">${d.code ? chip(`✗ ${d.code}`, 'down') : ''}<div>${esc(m.text)}</div></div>`;
     default:
@@ -418,6 +421,9 @@ export function renderMessage(m, conv, state, page = {}) {
       ? `<details class="sysline ctx"><summary>${th('thread.context', { source })}</summary><pre>${esc(m.text)}</pre></details>`
       : `<div class="sysline">${esc(m.text)}</div>`;
   }
+  // a connect line the page sent as the operator (host/connect-lines.js) is a short centred status line, not a bubble
+  const status = m.from === 'you' ? connectStatusLine(m.text) : null;
+  if (status) return status;
   if (m.from === 'you') return youMessage(m, conv, state, page);
   const name = conv.kind === 'group' && m.from !== 'gravit' ? `<div class="sender-name">${esc(m.data?.name ?? senderName(m.from, state))}</div>` : '';
   // plain talk keeps a bubble's width; every card and green bubble runs wider (spec §16)

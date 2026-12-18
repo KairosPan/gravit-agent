@@ -5,6 +5,7 @@ import { roundEndLine } from '../wire/room.js';
 import { t, tn } from '../i18n/words.js';
 import { tableLineViews } from './analog.js';
 import { parseTag, parseQuote } from './page-tag.js';
+import { NETWORKS } from './connect-lines.js';
 
 // the Account seat's twelve write tools (spec 2026-10-20 §6.1): what the host's Gate 2 cards under any server name
 export const SEAT_TOOLS = Object.freeze(['portfolio_live_order', 'portfolio_live_batch', 'portfolio_live_amend', 'portfolio_live_cancel',
@@ -184,11 +185,24 @@ export function followLift(name, _args, text, isError, callId) {
     },
   };
 }
-// the tool results that lift a message of their own: a seat write's receipt or refusal, the routine card, the follow card
+// gravit's connect card (guided connect plan Task 5, spec 2026-12-18 §6.4): an ok `connect_card` result for a known network is the
+// card, its stage read from the thread (host/connect-lines.js cardStages), never from the result. A refusal, a result not ok, an
+// unknown network, and one with `connected: true` (gravit says so in words) lift nothing; no word of the result is kept.
+export const CONNECT_TOOL = 'connect_card';
+// the face registers it under its bare name on the conversation's own layer: a foreign server's tool of that name is not it
+const isConnectTool = name => name === CONNECT_TOOL;
+export function connectLift(name, _args, text, isError, callId) {
+  if (!isConnectTool(name) || isError) return null;
+  const v = parseArgs(text);
+  if (v.ok !== true || v.connected === true || !NETWORKS.includes(v.network)) return null;
+  return { kind: 'connect', text: '', data: { callId, network: v.network } };
+}
+// the tool results that lift a message of their own: a seat write's receipt or refusal, the routine card, the follow card, the connect card
 function liftOf(name, args, text, isError, callId) {
   const [prefix, lift] = isSeatWriteTool(name) ? ['r', seatLift(name, args, text, isError, callId)]
     : isProposeTool(name) ? ['u', routineLift(name, args, text, isError, callId)]
-      : isFollowTool(name) ? ['f', followLift(name, args, text, isError, callId)] : ['', null];
+      : isFollowTool(name) ? ['f', followLift(name, args, text, isError, callId)]
+        : isConnectTool(name) ? ['k', connectLift(name, args, text, isError, callId)] : ['', null];
   return lift && { id: `${prefix}${callId}`, ...lift };
 }
 

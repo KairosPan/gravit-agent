@@ -57,6 +57,7 @@ import { earnPage, earnBody } from './earn-fixture.js';
 import { createStore } from '../../../client/js/store.js';
 import { startDiscover } from '../../../client/js/host/discover.js';
 import { boot } from '../../../client/js/app.js';
+import { connectLine } from '../../../client/js/host/connect-lines.js';
 import { fakeWindow } from './fake-dom.js';
 import { valueEditor } from './value-editor.js';
 
@@ -513,6 +514,10 @@ export function namedStates() {
     // the follow card in Messages (followed-news plan 3 Task 9): OpenAI pending, the turn's closing words left out; 腾讯控股
     // pending, listed in Hong Kong; OpenAI's stop pending; OpenAI followed, with View on Desk; a confirm refused for the limit
     ...followCardStates(),
+    // the connect card in Messages (guided connect plan Task 5): each stage live (Telegram's key, Slack's with its manifest, iMessage's
+    // with the region, say hi, is this you), settled by each outcome, under way in another window, left after a reload, folded, the
+    // page's own fallback, and the connect lines as status lines
+    ...connectCardStates(),
     // the Following list (followed-news plan 3 Task 10), the approved mockups' boards: the four follows, the rule's, a holding,
     // a level and market-wide; the sources opened; Stop asked; the store and the Account's holdings unreadable; then the
     // refusal under a row, the follows held through an unreadable store, the Market's names failed, the news ledger unreadable,
@@ -568,6 +573,47 @@ function followingStates() {
 // the follow card's states (followed-news plan 3 Task 9): gravit's one conversation with the operator's ask, the words before
 // the call, the card lifted from the result and the closing words the thread leaves out, under a follows read at the desk
 // status' own clock
+// the connect card's states (guided connect plan Task 5, spec 2026-12-18 §6.4–§6.7): a thread of the operator's lines and gravit's cards
+function connectCardStates() {
+  const line = (id, seq, outcome, detail, network = 'telegram') => m(id, { seq, from: 'you', text: connectLine(network, outcome, detail) });
+  const card = (id, seq, network = 'telegram') => m(id, { seq, kind: 'connect', text: '', data: { callId: id, network } });
+  const pending = {
+    id: 'pc1', bot: { username: 'me_gravit_bot', name: 'gravit' }, link: 'https://t.me/me_gravit_bot', state: 'waiting', expiresAt: '2026-10-19T18:17:00.000Z',
+    qr: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQ9IjEiLz4=',
+    sender: { name: 'Pan', handle: '@pan', masked: '…8421', text: 'hi' },
+  };
+  const manifest = '{\n  "a": 1\n}';
+  const read = { ok: true, networks: [{ network: 'telegram', state: 'connected', speaksAs: '@me_gravit_bot', talksOnlyWith: 'Pan (@pan)', since: '2026-10-19T18:10:00.000Z', polling: true }], routing: {}, quiet: null, strangers: [], slackManifest: manifest };
+  const at = (messages, flow = null, extra = {}) => {
+    const s = onConv(R.hostList(emptyState(), { conversations: [conv('cc', { messages, loaded: true })], channels: [], bots: [] }), 'cc');
+    const withFlow = flow ? R.connectSet(s, flow) : s;
+    return { ...withFlow, identity: { ...withFlow.identity, data: read }, ...extra };
+  };
+  const ask = n => m('cq' + n, { seq: 1, from: 'you', text: 'Connect Telegram' });
+  const say = (id, seq) => m(id, { seq, text: 'Open the link and tap Start.', data: { markdown: true } });
+  const toKey = [ask(1), card('c1', 2)];
+  const toHi = [...toKey, line('l1', 3, 'key taken', 'bot @me_gravit_bot'), say('s1', 4), card('c2', 5)];
+  const toWho = [...toHi, line('l2', 6, 'heard someone', 'id …8421'), card('c3', 7)];
+  const done = [...toWho, line('l3', 8, 'connected', '@me_gravit_bot')];
+  const only = (network, text, id) => [m('q' + id, { seq: 1, from: 'you', text }), card(id, 2, network)];
+  return [
+    ['messages-connect-key', at(toKey, { network: 'telegram', step: 'key' })],
+    ['messages-connect-key-refused', at(toKey, { network: 'telegram', step: 'key', error: { words: 'Telegram rejected that token.' } })],
+    ['messages-connect-key-slack', at(only('slack', 'Connect Slack', 'sk1'), { network: 'slack', step: 'key' })],
+    ['messages-connect-key-imessage', at(only('imessage', 'Connect iMessage', 'ik1'), { network: 'imessage', step: 'key' })],
+    ['messages-connect-hi', at(toHi, { network: 'telegram', step: 'hi', pending })],
+    ['messages-connect-hi-conflict', at(toHi, { network: 'telegram', step: 'hi', pending: { ...pending, state: 'conflict' } })],
+    ['messages-connect-who', at(toWho, { network: 'telegram', step: 'who', pending })],
+    ['messages-connect-held', at(toHi)],
+    ['messages-connect-connected', at(done)],
+    ['messages-connect-other-window', at(toHi, { network: 'slack', step: 'key' })],
+    ['messages-connect-left', at(toWho)],
+    ['messages-connect-folded', at([...toKey, card('c9', 3)])],
+    ['messages-connect-stopped', at([...toHi, line('l2', 6, 'stopped')])],
+    ['messages-connect-lines', at([ask(2), line('l1', 3, 'key refused', 'Telegram rejected that token.'), line('l2', 4, 'key taken', 'bot @me_gravit_bot'), line('l3', 5, 'heard someone', 'id …8421'), line('l4', 6, 'conflict'), line('l5', 7, 'not me'), line('l6', 8, 'expired')])],
+  ];
+}
+
 function followCardStates() {
   const OPENAI = { callId: 'f1', proposal: 'fp_0a1b2c3d', sha256: 'c'.repeat(64), name: 'OpenAI', kind: 'company', listing: 'unlisted', names: ['OpenAI', '奥特曼', 'Sam Altman', 'ChatGPT'] };
   const TENCENT = { callId: 'f1', proposal: 'fp_1b2c3d4e', sha256: 'd'.repeat(64), name: '腾讯控股', kind: 'company', listing: 'HK', symbol: '00700', names: ['腾讯控股', '腾讯', 'TENCENT'] };

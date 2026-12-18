@@ -174,7 +174,7 @@ const connectTitle = (step, net) => (net === 'slack'
   : net === 'imessage'
     ? (step === 1 ? t('identity.sheet.imessageOne') : step === 2 ? t('identity.sheet.imessageTwo') : step === 3 ? t('identity.sheet.imessageThree') : '')
     : (step === 1 ? t('identity.sheet.one') : step === 2 ? t('identity.sheet.two') : step === 3 ? t('identity.sheet.three') : ''));
-const QR_PREFIX = 'data:image/svg+xml;base64,';
+export const QR_PREFIX = 'data:image/svg+xml;base64,';
 const T_ME = /^https:\/\/t\.me\/([A-Za-z0-9_]{1,64})$/;
 // Slack's app_redirect to the app's DM (account slack-api.ts slackAppLink): the app's id and the team's, nothing else
 const APP_REDIRECT = /^https:\/\/slack\.com\/app_redirect\?app=[A-Z0-9]{1,32}&team=[A-Z0-9]{1,32}$/;
@@ -244,7 +244,7 @@ function imessageSheetOne(c) {
 }
 
 // the bot's page at its network, drawn only when it is the shape that network's link has: the href, the anchor's words and the QR's alt
-function linkOf(p, net) {
+export function linkOf(p, net) {
   const link = str(p.link);
   if (net === 'imessage') {
     const m = SMS.exec(link);
