@@ -13,6 +13,7 @@ import { reducers as deskPage } from './desk-page.js';
 import { reducers as search } from './search.js';
 import { reducers as jobs } from './jobs.js';
 import { reducers as identity } from './identity.js';
+import { reducers as connect } from './connect.js';
 import { reducers as tasks } from './tasks.js';
 import { reducers as analog } from './analog.js';
 import { reducers as memoryGate } from './memory-gate.js';
@@ -20,4 +21,4 @@ import { reducers as box } from './box.js';
 import { reducers as memoryPage } from './memory-page.js';
 import { reducers as strategies } from './strategies.js';
 
-export const reducers = { ...messages, ...discover, ...account, ...controls, ...markets, ...host, ...traces, ...owner, ...trade, ...desk, ...deskPage, ...search, ...jobs, ...identity, ...tasks, ...analog, ...memoryGate, ...box, ...memoryPage, ...strategies };
+export const reducers = { ...messages, ...discover, ...account, ...controls, ...markets, ...host, ...traces, ...owner, ...trade, ...desk, ...deskPage, ...search, ...jobs, ...identity, ...connect, ...tasks, ...analog, ...memoryGate, ...box, ...memoryPage, ...strategies };
