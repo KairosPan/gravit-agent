@@ -27,8 +27,8 @@ const withFirst = over => {
 
 test('Abilities: one item per ability, in the order served, its text the top level', () => {
   const items = itemsOf(discover()).abilities;
-  assert.deepEqual(items.map(i => i.id), ['ability:event-analogs', 'ability:read-through']);
-  const [first, second] = items;
+  assert.deepEqual(items.map(i => i.id), ['ability:event-analogs', 'ability:sector-flows', 'ability:read-through']);
+  const [first, flows, third] = items;
   assert.equal(first.shelf, 'abilities'); assert.equal(first.kindCode, 'ability'); assert.equal(first.kind, 'Ability');
   assert.equal(first.name, 'Event analogs');
   assert.equal(first.line, 'What stocks did after past events and listings like this one, against the market');
@@ -38,7 +38,8 @@ test('Abilities: one item per ability, in the order served, its text the top lev
   assert.match(first.text.about, /^Give gravit a stock/);
   assert.equal(first.text.asks.length, 4); assert.equal(first.text.limits.length, 4);
   assert.equal(first.source.id, 'event-analogs'); assert.equal(first.source.state, 'on');
-  assert.equal(second.name, 'Read-through'); assert.deepEqual(second.mark, { type: 'glyph', icon: 'arrows' });
+  assert.equal(flows.name, 'Sector flows'); assert.deepEqual(flows.mark, { type: 'glyph', icon: 'wave' });
+  assert.equal(third.name, 'Read-through'); assert.deepEqual(third.mark, { type: 'glyph', icon: 'arrows' });
 });
 
 test('Abilities in Chinese: each text field from the overlay when it has it, from the top level when not', () => {
@@ -80,10 +81,10 @@ test('an ability with no icon, or one the client has none of, is marked with bol
 test('an abilities listing holding garbage skips it; the other shelves are unchanged', () => {
   const l = abilitiesListing();
   const items = itemsOf(discover({ abilities: shelf({ abilities: [null, 7, {}, ...l.abilities] }) }));
-  assert.deepEqual(items.abilities.map(i => i.id), ['ability:event-analogs', 'ability:read-through']);
+  assert.deepEqual(items.abilities.map(i => i.id), ['ability:event-analogs', 'ability:sector-flows', 'ability:read-through']);
   const { abilities: none, ...without } = itemsOf(discover({ abilities: undefined }));
   const { abilities: kept, ...others } = items;
-  assert.deepEqual(none, []); assert.equal(kept.length, 2);
+  assert.deepEqual(none, []); assert.equal(kept.length, 3);
   assert.deepEqual(others, without, 'the other shelves read as they did beside the garbage');
   assert.deepEqual(itemsOf(discover({ abilities: shelf({ abilities: 'x' }) })).abilities, []);
 });

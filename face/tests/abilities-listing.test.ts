@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { WebRoute } from "@deepseek-ai/dsh-host-webserver";
 import {
-  abilityListing, abilityState, registerAbilityRoutes,
+  abilityListing, abilityState, PLUGINS_ROOT, readAbilities, registerAbilityRoutes,
   type AbilityDeps, type AbilityFile, type AbilityRow,
 } from "../src/abilities.ts";
+import { MARKET_ROW_ID, MARKET_TOOL_PREFIX } from "../src/market-row.ts";
 import { registerPanelRoutes, type PanelDeps } from "../src/panels.ts";
 
 /** One declaration as the reader keeps it; `fields` replaces any of it. */
@@ -223,6 +224,39 @@ test("abilityListing: nothing of a row's options and no tool's description reach
     assert.equal(wire.includes(word), false, `the answer holds ${word}`);
   }
   assert.equal(answer.abilities[0]!.state, "on");
+});
+
+/* The flows ability names an MCP row and an MCP tool (flows spec §5.8): the face's `mcp-market` row is inserted into
+ * the include's tree, so its loader entry is `include:mcp-market` as an in-process row's is `include:<id>`, and its
+ * tools register as `mcp__market__<raw>` (src/market-row.ts). The shipped declaration, read from the real plugins root. */
+test("abilityListing: the shipped sector-flows follows the market row and its flows tool - on, failed without the tool, off when disabled", async () => {
+  const flows = readAbilities(PLUGINS_ROOT).abilities.find((candidate) => candidate.id === "sector-flows");
+  assert.ok(flows !== undefined, "sector-flows is shipped and kept");
+  const marketRow = (extra: Partial<Entry> = {}): Entry =>
+    active(MARKET_ROW_ID, { options: { name: "@deepseek-ai/dsh-mcp-client" }, ...extra });
+  const deps = (entry: Entry, tools: string[]): AbilityDeps => fakeDeps({
+    abilities: [flows],
+    roleIds: new Set(),
+    loaderEntries: () => [{ id: "include", options: { name: "cordis:include" } }, entry],
+    toolSchemas: () => tools.map((name) => ({ name, description: "a market read" })),
+    skills: { list: async () => [{ name: "flows-guide", description: "how to answer where money moved" }], get: async () => undefined },
+  });
+  const market = ["explore", "quotes", "candles", "book", "option_chain", "akshare", "wencai"].map((raw) => `${MARKET_TOOL_PREFIX}market_${raw}`);
+
+  const on = await only(deps(marketRow(), [...market, `${MARKET_TOOL_PREFIX}market_flows`]));
+  assert.equal(marketRow().id, "include:mcp-market");
+  assert.equal(on.state, "on");
+  assert.deepEqual(on.rows, [{ id: "mcp-market", enabled: true, phase: "active" }]);
+  assert.deepEqual(on.tools, [{ name: "mcp__market__market_flows", registered: true }]);
+  assert.deepEqual(on.roles, []);
+  assert.deepEqual(on.skills, [{ name: "flows-guide", present: true }]);
+
+  const older = await only(deps(marketRow(), market));
+  assert.equal(older.state, "failed", "a market whose server does not register market_flows: the row active, the tool missing");
+  assert.deepEqual(older.tools, [{ name: "mcp__market__market_flows", registered: false }]);
+
+  const disabled = await only(deps(marketRow({ disabled: true }), [...market, `${MARKET_TOOL_PREFIX}market_flows`]));
+  assert.equal(disabled.state, "off", "an operator patch disabling mcp-market turns the ability off");
 });
 
 test("abilityListing: the abilities keep the order given; none answers an empty list", async () => {

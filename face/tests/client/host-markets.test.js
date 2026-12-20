@@ -133,7 +133,7 @@ test('show reads explore now and every 20 s; quotes for the pairs in view every 
     watchlist: [], quotes: {}, providers: [], connection: 'idle', hitQuotes: {},
     rank: { status: 'idle', data: null, at: null, sort: 'volume', message: null }, depth: {}, event: {},
     chain: { status: 'idle', query: null, data: null, at: null, message: null }, chainPick: null, optionHits: { q: '', crypto: null, stocks: null },
-    computeQuotes: {},
+    computeQuotes: {}, flows: { region: 'us', unit: 'sector', window: '1d', sort: 'in', read: {} },
   }, 'the slice the host starts from');
   // two quiet stocks past the fixture's twelve rows: Most traded puts them last, so the first twelve rows leave them out
   const quiet = (symbol, usd) => ({
@@ -2594,4 +2594,222 @@ test("an answer for an index or a range left behind, landing late, is dropped", 
   assert.equal(r2.m().candles['cmp:h100'].range, '1M');
   assert.equal(r2.m().candles['cmp:h100'].data.range, '1M');
   for (const x of [r, r2]) x.markets.close();
+});
+
+
+// ---- Flows (spec 2026-12-05-market-flows §5.6): one region's table in its own measure, read on entering the tab and on each choice
+
+const { flowsAnswer, flowsRefusal, EASTMONEY_DOWN, usSector, cnSector, cnStock } = await import('./helpers/flows.js');
+const { FLOWS_KEEP_MS, FLOWS_TIMEOUT_MS } = await import('../../client/js/host/markets.js');
+const { flowsViewOf, flowsQueryOf } = await import('../../client/js/host/flows-view.js');
+const { flowsOf } = await import('../../client/js/wire/flows.js');
+const US_FLOWS = '/data/market/flows?region=us&unit=sector&window=1d&sort=in';
+const CN_FLOWS = '/data/market/flows?region=cn&unit=sector&window=1d&sort=in';
+const isFlows = path => path.startsWith('/data/market/flows?');
+// the market's table for an ask: the US funds, China A's sectors or shares
+const flowsFor = path => {
+  const q = query(path);
+  if (q.region === 'cn') return flowsAnswer(q.unit === 'stock' ? cnStock({ window: q.window, sort: q.sort }) : cnSector({ window: q.window }));
+  return flowsAnswer(usSector({ window: q.window }));
+};
+const keptFlows = r => r.m().flows.read[flowsQueryOf(r.m().flows)];
+
+test("Flows asks its table once on entering, and nothing the other tabs read: no explore, no ranking, no source list, no quotes", async () => {
+  const r = rig({ tab: 'flows', answer: path => (isFlows(path) ? flowsFor(path) : undefined) });
+  r.markets.show(true);
+  assert.deepEqual(r.reads, [US_FLOWS], 'US, its sectors, its first window, the inflow first');
+  assert.deepEqual(r.allReads, ['/data/account/venues', US_FLOWS], "beside it the venues read Markets asks once a visit, never a connected half");
+  assert.equal(keptFlows(r).status, 'loading');
+  await settle();
+  assert.deepEqual([keptFlows(r).status, keptFlows(r).at], ['ready', NOW]);
+  assert.deepEqual(flowsViewOf(r.m().flows).rows.map(x => x.id).slice(0, 3), ['XLF', 'XLY', 'XLK']);
+  // the rows a table draws are no quotes' to ask, whatever the page reports in view
+  r.markets.rowsInView(['stock:XLF', 'stock:XLK']);
+  r.fire(QUOTES_MS);
+  await settle();
+  assert.deepEqual(r.allReads, ['/data/account/venues', US_FLOWS]);
+  r.markets.close();
+});
+
+test("each choice asks its table at once; an answer for a region left behind, landing late, changes nothing", async () => {
+  const held = new Map();
+  const r = rig({ tab: 'flows', answer: path => {
+    if (!isFlows(path)) return undefined;
+    const d = deferred();
+    held.set(path, d);
+    return d.promise;
+  } });
+  r.markets.show(true);
+  held.get(US_FLOWS).resolve(flowsFor(US_FLOWS));
+  await settle();
+  r.store.dispatch('setFlowsRegion', 'cn');
+  assert.equal(r.reads.at(-1), CN_FLOWS, 'China A asked at once');
+  r.store.dispatch('setFlowsRegion', 'us');
+  assert.equal(r.reads.filter(isFlows).length, 2, "US's table is kept: not asked again");
+  const before = r.m().flows;
+  held.get(CN_FLOWS).resolve(flowsFor(CN_FLOWS));
+  await settle();
+  assert.equal(r.m().flows, before, "China A's answer, landing under US, changes nothing");
+  const view = flowsViewOf(r.m().flows);
+  assert.deepEqual([view.region, view.measure, view.rows[0].id], ['us', 'creations', 'XLF']);
+  // the store itself drops an answer or a failure for a query that is no longer the tab's
+  const cnQuery = CN_FLOWS.slice(CN_FLOWS.indexOf('?') + 1);
+  r.store.dispatch('flowsLoaded', { query: cnQuery, data: flowsFor(CN_FLOWS).value, at: NOW });
+  r.store.dispatch('flowsFailed', { query: cnQuery, at: NOW, message: EASTMONEY_DOWN });
+  r.store.dispatch('flowsLoading', { query: cnQuery });
+  assert.equal(r.m().flows, before);
+  // a unit, a window and a sort each ask theirs
+  r.store.dispatch('setFlowsRegion', 'cn');
+  r.store.dispatch('setFlowsUnit', 'stock');
+  r.store.dispatch('setFlowsWindow', '5d');
+  r.store.dispatch('setFlowsSort', 'out');
+  assert.deepEqual(r.reads.filter(isFlows).slice(2), [
+    CN_FLOWS, '/data/market/flows?region=cn&unit=stock&window=1d&sort=in', '/data/market/flows?region=cn&unit=stock&window=5d&sort=in',
+    '/data/market/flows?region=cn&unit=stock&window=5d&sort=out',
+  ]);
+  for (const [path, d] of held) d.resolve(flowsFor(path));
+  await settle();
+  assert.equal(r.m().flows.read['region=cn&unit=stock&window=1d&sort=in']?.data ?? null, null, 'a stock table left behind is not kept either');
+  assert.deepEqual([keptFlows(r).status, keptFlows(r).data.sort, keptFlows(r).data.window], ['ready', 'out', '5d']);
+  r.markets.close();
+});
+
+test("a table is kept 20 s a query: within it a return asks nothing; past it the kept table is drawn while the new one flies", async () => {
+  let t = NOW;
+  const held = [];
+  const r = rig({ tab: 'flows', clock: () => t, answer: path => {
+    if (!isFlows(path)) return undefined;
+    const d = deferred();
+    held.push([path, d]);
+    return d.promise;
+  } });
+  const land = async () => { const [path, d] = held.at(-1); d.resolve(flowsFor(path)); await settle(); };
+  assert.equal(FLOWS_KEEP_MS, 20_000);
+  r.markets.show(true);
+  await land();
+  t += 5_000;
+  r.store.dispatch('setFlowsRegion', 'cn');
+  await land();
+  t += 5_000;
+  r.store.dispatch('setFlowsRegion', 'us');
+  assert.equal(held.length, 2, 'US read 10 s ago: drawn from the keep');
+  assert.equal(flowsViewOf(r.m().flows).rows[0].id, 'XLF');
+  t += 15_000;
+  r.store.dispatch('setFlowsRegion', 'cn');
+  assert.deepEqual(held.map(([path]) => path), [US_FLOWS, CN_FLOWS, CN_FLOWS], "China A's, 20 s old, asked again");
+  const flying = flowsViewOf(r.m().flows);
+  assert.deepEqual([keptFlows(r).status, flying.empty, flying.rows.at(-1).name], ['loading', null, '电子'], 'the kept table drawn meanwhile');
+  await land();
+  assert.deepEqual([keptFlows(r).status, keptFlows(r).at], ['ready', t]);
+  // on screen, the tab's beat asks again once its table is 20 s old
+  r.fire(EXPLORE_MS);
+  assert.equal(held.length, 3, 'not yet: read just now');
+  t += FLOWS_KEEP_MS;
+  r.fire(EXPLORE_MS);
+  assert.deepEqual(held.at(-1)[0], CN_FLOWS);
+  assert.equal(held.length, 4);
+  assert.equal(r.allReads.some(p => p.startsWith('/data/market/explore') || p.startsWith('/data/account/connected/') || p === '/data/market/sources'), false);
+  r.markets.close();
+});
+
+test("a refusal lands with the market's sentence, over the table kept when there is one; a read that hangs is given up", async () => {
+  let refuse = true;
+  let t = NOW;
+  const r = rig({ tab: 'flows', clock: () => t, answer: path => (isFlows(path) ? (refuse ? refused(409, flowsRefusal(EASTMONEY_DOWN)) : flowsFor(path)) : undefined) });
+  r.markets.show(true);
+  await settle();
+  assert.deepEqual([keptFlows(r).status, keptFlows(r).message, keptFlows(r).data], ['error', EASTMONEY_DOWN, null]);
+  assert.deepEqual([flowsViewOf(r.m().flows).empty, flowsViewOf(r.m().flows).message], ['failed', EASTMONEY_DOWN]);
+  // answered, then refused when it is read again: the table stays, with the market's words beside it
+  refuse = false;
+  r.store.dispatch('setFlowsWindow', '5d');
+  await settle();
+  assert.equal(keptFlows(r).status, 'ready');
+  refuse = true;
+  t += FLOWS_KEEP_MS;
+  r.fire(EXPLORE_MS);
+  await settle();
+  const view = flowsViewOf(r.m().flows);
+  assert.deepEqual([keptFlows(r).status, view.empty, view.rows.length, view.message], ['error', null, 11, EASTMONEY_DOWN]);
+  // a read the proxy never answers is given up past the proxy's own 15 s bound, in the page's words
+  const hung = rig({ tab: 'flows', answer: path => (isFlows(path) ? new Promise(() => {}) : undefined) });
+  hung.markets.show(true);
+  assert.ok(FLOWS_TIMEOUT_MS > 15_000 && FLOWS_TIMEOUT_MS < FLOWS_KEEP_MS);
+  hung.fire(FLOWS_TIMEOUT_MS);
+  await settle();
+  assert.equal(keptFlows(hung).status, 'error');
+  assert.equal(flowsViewOf(hung.m().flows).message, EN['markets.loadTimedOut']);
+  r.markets.close();
+  hung.markets.close();
+});
+
+test("a read asked again after a failure says Loading, not the last failure's sentence; over a table kept the table stays", () => {
+  let s = reducers.setMarketsTab(emptyState(), 'flows');
+  const q = flowsQueryOf(s.markets.flows);
+  s = reducers.flowsFailed(s, { query: q, at: NOW, message: EASTMONEY_DOWN });
+  assert.deepEqual([flowsViewOf(s.markets.flows).empty, flowsViewOf(s.markets.flows).message], ['failed', EASTMONEY_DOWN]);
+  s = reducers.flowsLoading(s, { query: q });
+  assert.deepEqual([flowsViewOf(s.markets.flows).empty, flowsViewOf(s.markets.flows).message], ['loading', null], 'the retry flying: no old sentence beside it');
+  // answered, refused, then asked again: the table kept, the sentence gone with the new read
+  s = reducers.flowsLoaded(s, { query: q, data: flowsOf(flowsAnswer(usSector())).table, at: NOW });
+  s = reducers.flowsFailed(s, { query: q, at: NOW, message: EASTMONEY_DOWN });
+  assert.equal(flowsViewOf(s.markets.flows).message, EASTMONEY_DOWN);
+  s = reducers.flowsLoading(s, { query: q });
+  const view = flowsViewOf(s.markets.flows);
+  assert.deepEqual([view.empty, view.rows.length, view.message], [null, 11, null]);
+});
+
+test("a refusal's sentence is the one the flows wire reads from it, the market's; a body with none keeps the face's own (the timeout's)", async () => {
+  const bodies = [flowsRefusal(EASTMONEY_DOWN), { ok: false, error: 'the market did not answer' }];
+  for (const body of bodies) {
+    const r = rig({ tab: 'flows', answer: path => (isFlows(path) ? refused(409, body) : undefined) });
+    r.markets.show(true);
+    await settle();
+    assert.equal(keptFlows(r).status, 'error');
+    assert.equal(keptFlows(r).message, flowsOf(body).message, JSON.stringify(body));
+    r.markets.close();
+  }
+  // the timeout's body carries the face's said and no sentence of the wire's: the said is kept, worded when drawn
+  const hung = rig({ tab: 'flows', answer: path => (isFlows(path) ? new Promise(() => {}) : undefined) });
+  hung.markets.show(true);
+  hung.fire(FLOWS_TIMEOUT_MS);
+  await settle();
+  assert.equal(flowsOf({ unreachable: 'timeout', error: keptFlows(hung).message }).message, null, 'the wire reads no sentence from it');
+  assert.equal(keptFlows(hung).message?.key, 'markets.loadTimedOut');
+  hung.markets.close();
+});
+
+test("the tab's choices: Region returns to US on each switch to the tab; a region resets the unit, the window and the sort, a unit the window and the sort", () => {
+  const store = createStore({ initial: reducers.setMarketsTab(emptyState(), 'flows'), reducers });
+  const f = () => store.get().markets.flows;
+  const choice = () => { const { region, unit, window, sort } = f(); return { region, unit, window, sort }; };
+  store.dispatch('setFlowsRegion', 'cn');
+  store.dispatch('setFlowsUnit', 'stock');
+  store.dispatch('setFlowsWindow', '10d');
+  store.dispatch('setFlowsSort', 'out');
+  assert.deepEqual(choice(), { region: 'cn', unit: 'stock', window: '10d', sort: 'out' });
+  // what a table does not carry changes nothing
+  const before = f();
+  for (const [name, value] of [['setFlowsRegion', 'jp'], ['setFlowsUnit', 'market'], ['setFlowsWindow', '20d'], ['setFlowsSort', 'sideways'], ['setFlowsRegion', 'cn'], ['setFlowsSort', 'out']]) {
+    store.dispatch(name, value);
+    assert.equal(f(), before, `${name} ${value}`);
+  }
+  store.dispatch('setFlowsUnit', 'sector');
+  assert.deepEqual(choice(), { region: 'cn', unit: 'sector', window: '1d', sort: 'in' }, 'a unit: its first window, the inflow first');
+  store.dispatch('setFlowsWindow', '5d');
+  store.dispatch('setFlowsSort', 'out');
+  assert.equal(f().sort, 'in', 'a sector table has no sort');
+  store.dispatch('setFlowsRegion', 'hk');
+  assert.deepEqual(choice(), { region: 'hk', unit: 'stock', window: '1d', sort: 'in' }, "a region: its first unit, that table's first window");
+  store.dispatch('setFlowsRegion', 'crypto');
+  store.dispatch('setFlowsWindow', '30d');
+  assert.deepEqual(choice(), { region: 'crypto', unit: 'chain', window: '30d', sort: 'in' });
+  // another tab and back: US again, the tables kept stay
+  store.dispatch('flowsLoaded', { query: flowsQueryOf(f()), data: { rows: [] }, at: 1 });
+  store.dispatch('setMarketsTab', 'crypto');
+  store.dispatch('setMarketsTab', 'flows');
+  assert.deepEqual(choice(), { region: 'us', unit: 'sector', window: '1d', sort: 'in' });
+  assert.deepEqual(Object.keys(f().read), ['region=crypto&unit=chain&window=30d&sort=in']);
+  // and the tab's other filters are none: no Region pill of Stocks', no Form, no Source
+  assert.equal(tableOf(store.get().markets, NOW).filters, null);
 });
