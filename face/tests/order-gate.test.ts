@@ -271,7 +271,7 @@ const recallOf = (over: Partial<OrderRecallParts> = {}): OrderRecallParts => ({
 
 /** A Gate 2 armed on a bare tree with `policy`, every carded name visible; `console.error` captured. */
 async function armed(
-  over: { policy?: "ask" | "never"; visible?: readonly string[]; recall?: () => OrderRecallParts | undefined; timers?: Parameters<typeof armOrderGate>[3] } = {},
+  over: { policy?: "ask" | "never"; visible?: readonly string[]; recall?: () => OrderRecallParts | undefined; timers?: Parameters<typeof armOrderGate>[3]; stageOrder?: Parameters<typeof armOrderGate>[4] } = {},
 ) {
   const root = new Context();
   const asked: unknown[][] = [];
@@ -279,7 +279,7 @@ async function armed(
   const lines: string[] = [];
   const origError = console.error;
   console.error = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
-  const gate = armOrderGate(root, (...a: unknown[]) => { asked.push(a); seq.push("card"); }, over.recall, over.timers);
+  const gate = armOrderGate(root, (...a: unknown[]) => { asked.push(a); seq.push("card"); }, over.recall, over.timers, over.stageOrder);
   await root.plugin(FakeApproval, { policy: over.policy ?? "ask" });
   await gate.listener.await();
   const tools = root.plugin(ListedTools, { visible: over.visible ?? [SEAT_ORDER, "mcp__account__portfolio_live_cancel"] });
@@ -321,6 +321,31 @@ test("the memory's check: awaited before the card with the call's id, name, argu
     assert.deepEqual(g.lines, []);
   } finally {
     await g.done();
+  }
+});
+
+test("only a live order clear of the memory's red line can carry a signable card", async () => {
+  for (const hold of ["clear", "red line", "another session"] as const) {
+    const staged: unknown[] = [];
+    const note = { lessons: 1, redLine: hold === "red line" };
+    const g = await armed({
+      recall: () => recallOf({ check: async () => note, redLineReason: () => hold === "another session" ? hold : undefined }),
+      stageOrder: async (name, args) => {
+        staged.push([name, args]);
+        return { wouldBe: "card", id: "card-1", hash: "0xabc" };
+      },
+    });
+    try {
+      const decision = await firePreExecute(g.root, carded());
+      assert.equal(decision.kind, "ask");
+      assert.equal(decision.reason?.includes("<<<staged "), hold === "clear");
+      assert.equal(decision.displayReason?.en.includes("<<<staged "), false);
+      assert.deepEqual(g.asked, [[SEAT_ORDER, SEAT_ARGS, note]]);
+      await firePreExecute(g.root, carded("mcp__account__portfolio_live_cancel", { order: "ord-1" }));
+      assert.deepEqual(staged, hold === "clear" ? [[SEAT_ORDER, SEAT_ARGS]] : []);
+    } finally {
+      await g.done();
+    }
   }
 });
 
@@ -393,6 +418,7 @@ test("a check that never settles: the listener asks once the gate's own 4,000 ms
   const timers: Array<{ run: () => void; ms: number; cleared: boolean }> = [];
   const g = await armed({
     recall: () => recallOf({ check: () => new Promise(() => {}) }),
+    stageOrder: async () => ({ wouldBe: "card", id: "late", hash: "0xabc" }),
     timers: {
       setTimer: (run, ms) => { const t = { run, ms, cleared: false }; timers.push(t); return t; },
       clearTimer: (t) => { (t as { cleared: boolean }).cleared = true; },

@@ -47,10 +47,18 @@ const ENDED = {
 const stateChip = m => (m.answer ? chip(...(Object.hasOwn(ENDED, m.answer) ? ENDED[m.answer]() : [m.answer, 'grey'])) : '');
 
 // ✗ then ✓, answering rejected / allowed-once — the approval vocabulary api.js sends (nothing else reaches the host)
-function gateKeys(m, conv) {
+function gateKeys(m, conv, state) {
   if (!needsAnswer(m)) return '';
   const d = { 'data-action': 'answer', 'data-conv': conv.id, 'data-msg': m.id };
-  return `<div class="keys right">${key('no', t('thread.gate.decline'), { ...d, 'data-value': 'rejected' })}${key('yes', t('thread.gate.approve'), { ...d, 'data-value': 'allowed-once' })}</div>`;
+  const card = typeof m.data?.id === 'string' ? m.data.id : '';
+  const hash = typeof m.data?.hash === 'string' ? m.data.hash : '';
+  // no staged card: the old ✗ / ✓, answering rejected / allowed-once and nothing else
+  if (!card) return `<div class="keys right">${key('no', t('thread.gate.decline'), { ...d, 'data-value': 'rejected' })}${key('yes', t('thread.gate.approve'), { ...d, 'data-value': 'allowed-once' })}</div>`;
+  const decline = key('no', t('thread.gate.decline'), { ...d, 'data-value': 'rejected', 'data-card': card });
+  const expired = typeof m.data?.expiresAt === 'string' && Date.parse(m.data.expiresAt) <= Date.now();
+  if (expired) return `<div class="keys right">${decline}<button type="button" class="btn-primary small" data-action="restageCard" data-card="${esc(card)}" data-msg="${esc(m.id)}">${th('sheet.signAgain')}</button></div>`;
+  const sign = hash && state?.owner?.role === 'signs' ? { 'data-card': card, 'data-hash': hash, 'data-sign': '1' } : {};
+  return `<div class="keys right">${decline}${key('yes', t('thread.gate.approve'), { ...d, 'data-value': 'allowed-once', ...sign })}</div>`;
 }
 
 // ---- the memory's lessons on a seat card (memory order card, Task 6), drawn only once the face kept a gate for its call id
@@ -93,14 +101,14 @@ function memoryHtml(g) {
 
 // a waiting card's keys under a kept gate: on the rail, a lesson that applies sends the owner to the task's page (no one-click
 // approve there); a red line takes the owner's reason in a form whose key overrides, then approves; else ✗ and ✓ as today
-function memoryKeys(m, conv, g, rail) {
+function memoryKeys(m, conv, g, rail, state) {
   if (!needsAnswer(m)) return '';
   const d = { 'data-action': 'answer', 'data-conv': conv.id, 'data-msg': m.id };
-  const decline = key('no', t('thread.gate.decline'), { ...d, 'data-value': 'rejected' });
+  const decline = key('no', t('thread.gate.decline'), { ...d, 'data-value': 'rejected', 'data-card': m.data?.id });
   if (rail && (applies(g) || redLined(g))) {
     return `<div class="keys right mg-open"><a href="#/task/${esc(encodeURIComponent(conv.id))}">${th('thread.memory.openTask')}</a>${decline}</div>`;
   }
-  if (!redLined(g)) return gateKeys(m, conv);
+  if (!redLined(g)) return gateKeys(m, conv, state);
   const field = (name, label, required) => `<label class="mg-field"><span class="dim">${esc(label)}</span>` +
     `<input class="input small" type="text"${attrs({ id: `mg-${m.id}-${name}`, 'data-field': name, 'aria-label': label, maxlength: '500', required })}></label>`;
   return `<div class="mg-override" data-gate="${esc(m.id)}"><div class="mg-ask">${th('thread.memory.overrideAsk')}</div>` +
@@ -230,12 +238,12 @@ function body(m, conv, state, { rail = false } = {}) {
       // no gate kept for its call: the card as it has always been drawn
       const g = gateOf(state, m);
       return `<div class="card orange"><div class="card-head"><div class="card-title">${esc(d.title ?? m.text)}</div>${stateChip(m)}</div>` +
-        `<div class="dim">${esc([d.venue, d.line].filter(Boolean).join(' · '))}</div>${g ? memoryHtml(g) + memoryKeys(m, conv, g, rail) : gateKeys(m, conv)}</div>`;
+        `<div class="dim">${esc([d.venue, d.line].filter(Boolean).join(' · '))}</div>${g ? memoryHtml(g) + memoryKeys(m, conv, g, rail, state) : gateKeys(m, conv, state)}</div>`;
     }
     case 'approval': {
       const shown = d.displayReason ?? d.reason ?? m.text ?? '';
       const audit = d.reason && d.displayReason && d.reason !== d.displayReason ? `<div class="dim">${esc(d.reason)}</div>` : '';
-      return `<div class="card orange"><div class="card-head"><div class="card-title">${esc(d.toolName ?? t('thread.gate.approval'))}</div>${stateChip(m)}</div><div>${esc(shown)}</div>${audit}${gateKeys(m, conv)}</div>`;
+      return `<div class="card orange"><div class="card-head"><div class="card-title">${esc(d.toolName ?? t('thread.gate.approval'))}</div>${stateChip(m)}</div><div>${esc(shown)}</div>${audit}${gateKeys(m, conv, state)}</div>`;
     }
     case 'question':
       return question(m, conv);

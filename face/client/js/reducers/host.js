@@ -174,6 +174,22 @@ export const reducers = {
     return upd({ ...s, orphanGates: orphans }, convId, x => ({ ...x, messages: msgs }));
   },
 
+  // A new signature window cannot reopen a gate that expired or was answered while the Account replied.
+  hostStaged(s, { eventId, previous, id, hash, expiresAt, createdAt, order } = {}) {
+    if (typeof eventId !== 'string' || typeof id !== 'string') return s;
+    const patch = { id, ...(typeof hash === 'string' ? { hash } : {}), ...(typeof expiresAt === 'string' ? { expiresAt } : {}), ...(typeof createdAt === 'string' ? { createdAt } : {}), ...(order && typeof order === 'object' ? { order } : {}) };
+    const waiting = m => m.id === eventId && m.data?.id === previous && !m.answer;
+    return { ...s, conversations: s.conversations.map(c => (c.messages.some(waiting)
+      ? { ...c, messages: c.messages.map(m => (waiting(m) ? { ...m, data: { ...m.data, ...patch } } : m)) }
+      : c)) };
+  },
+  // the Account card this gate staged was answered on another surface
+  hostCardSettled(s, { id, outcome } = {}) {
+    if (typeof id !== 'string' || (outcome !== 'approved' && outcome !== 'rejected')) return s;
+    return { ...s, conversations: s.conversations.map(c => (c.messages.some(m => m.data?.id === id && !m.answer)
+      ? { ...c, messages: c.messages.map(m => (m.data?.id === id && !m.answer ? { ...m, answer: outcome } : m)) }
+      : c)) };
+  },
   // the gate is over: this tab's own answer stands against a plain withdrawal ('closed'); a lost race ('elsewhere')
   // overrides it, because then this tab's answer is not the one the host took
   hostGateGone(s, { eventId, outcome }) {

@@ -30,8 +30,9 @@
  * feeds it): its trigger is the session's own `approval/decided` for the call, the seat's result and the Account's card
  * status, and its content the validated line, the override form and those answers' shapes - never a tool argument or a
  * model's text. Every decided card is marked answered, and only from the session it was checked for. Declined at
- * Gate 2, each checked line is written at once, `pass` or `hold`. Approved, each line's position is read again as the
- * approval lands, under {@link GATE_POSITION_MS}; that read counts only when it answered before the seat's result
+ * Gate 2, each checked line is written at once, `pass` or `hold`. A staged order can fill before Gate 2's answer,
+ * so only the check's recent position counts for it. Otherwise the position is read again as the approval lands,
+ * under {@link GATE_POSITION_MS}; that read counts only when it answered before the seat's result
  * came - one still running then is dropped, so a read that settled after the seat's result is never used - and
  * otherwise the position the check read stands in, when it read one at most {@link GATE_POSITION_FRESH_MS} before the
  * approval arrived. The line is written once the seat's result says it was
@@ -55,6 +56,7 @@ import {
   type Action, type OrderLine, type Position,
 } from "./memory-order.ts";
 import { AGENT_MEMORY_NAME, FACE_MEMORY_NAME, memoryFaultWords, type MemoryStanding } from "./memory.ts";
+import { hasStagedCard } from "./order-stage.ts";
 import { STRATEGY_NAME } from "./strategy-memory.ts";
 import type { UpstreamAnswer, UpstreamRouteRead } from "./upstream-proxy.ts";
 
@@ -142,7 +144,7 @@ export interface MemoryGate {
   redLineReason(callId: string | undefined, sessionId: string | undefined): string | undefined;
   /** Gate 2's answer for a kept call, from the session it was checked for: `rejected` is written at once,
    * `allowed-once` waits for {@link MemoryGate.settled}; every answer marks the card answered. Never throws. */
-  answered(callId: string, outcome: string, sessionId: string | undefined): void;
+  answered(callId: string, outcome: string, sessionId: string | undefined, staged?: boolean): void;
   /** The seat call's final result for a kept call answered `allowed-once`, from the session it was checked for.
    * Never throws. */
   settled(callId: string, result: { isError: boolean; text: string }, sessionId: string | undefined): void;
@@ -798,7 +800,7 @@ export function createMemoryGate(deps: MemoryGateDeps): MemoryGate {
         return undefined;
       }
     },
-    answered(callId, outcome, sessionId) {
+    answered(callId, outcome, sessionId, staged = false) {
       try {
         const entry = ownEntry(callId, sessionId);
         if (entry === undefined || entry.answered === true) return;
@@ -816,7 +818,8 @@ export function createMemoryGate(deps: MemoryGateDeps): MemoryGate {
             const fresh = line.positionAt !== undefined && at - line.positionAt <= GATE_POSITION_FRESH_MS;
             const reread: Reread = { read: false, closed: false, fallback: fresh ? line.position : undefined };
             const { venue } = line;
-            if (venue !== undefined) {
+            // Signing a staged card may already have filled it. Only the check saw the position before that signature.
+            if (!staged && venue !== undefined) {
               void within(() => deps.account.position(venue, line.order.symbol), GATE_POSITION_MS, (end) => { reread.end = end; })
                 .then((answer) => {
                   if (reread.closed || answer.kind !== "ok" || answer.value === undefined) return;
@@ -974,8 +977,8 @@ const ASKED_KEPT = GATE_KEPT;
  * `settled` takes its error flag, its first text block and the agent's id. A listener's fault is contained.
  */
 export function followAnswers(ctx: AnswersCtx, gate: Pick<MemoryGate, "answered" | "settled" | "view">): () => void {
-  /** `<session id>\0<approval id>` to the callId it was asked for. */
-  const asked = new Map<string, string>();
+  /** `<session id>\0<approval id>` to the call it was asked for and whether its Account card was staged. */
+  const asked = new Map<string, { callId: string; staged: boolean }>();
   const kept = (callId: unknown): callId is string => typeof callId === "string" && CALL_ID.test(callId) && gate.view(callId) !== undefined;
   const onEvent = (session: unknown, event: unknown): void => {
     try {
@@ -988,13 +991,15 @@ export function followAnswers(ctx: AnswersCtx, gate: Pick<MemoryGate, "answered"
         const callId = data?.callId;
         if (!kept(callId)) return;
         asked.delete(key);
-        asked.set(key, callId);
+        asked.set(key, { callId, staged: hasStagedCard(data?.reason) });
         if (asked.size > ASKED_KEPT) asked.delete(asked.keys().next().value as string);
       } else if (type === "approval/decided") {
-        const callId = asked.get(key);
-        if (callId === undefined) return;
+        const request = asked.get(key);
+        if (request === undefined) return;
         asked.delete(key);
-        if (typeof data?.outcome === "string") gate.answered(callId, data.outcome, sessionId);
+        if (typeof data?.outcome !== "string") return;
+        if (request.staged) gate.answered(request.callId, data.outcome, sessionId, true);
+        else gate.answered(request.callId, data.outcome, sessionId);
       }
     } catch {
       /* the gate's own methods say their faults; a malformed event costs the session nothing */
