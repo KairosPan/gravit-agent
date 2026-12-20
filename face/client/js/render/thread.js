@@ -17,7 +17,7 @@ import { reportViews, reportTaskFailure } from '../host/analog.js';
 import { eventTablesHtml } from './event-table.js';
 import { routineCardOf } from '../host/desk-page-view.js';
 import { followCardOf } from '../host/follow-view.js';
-import { routineClosings } from '../host/kinds.js';
+import { routineClosings, isStagedGate } from '../host/kinds.js';
 import { tagWords } from '../host/page-tag.js';
 import { gateOf } from '../host/memory-gate.js';
 import { visible } from '../visible.js';
@@ -46,11 +46,15 @@ const ENDED = {
 };
 const stateChip = m => (m.answer ? chip(...(Object.hasOwn(ENDED, m.answer) ? ENDED[m.answer]() : [m.answer, 'grey'])) : '');
 
+// a staged card's id, only on a seat live-order card (kinds.js already parses the fence for no other gate): no other card's
+// keys sign approveCard or drop a card, whatever id and hash its data carries
+const stagedCard = m => (m.kind === 'card' && isStagedGate(m.data?.toolName) && typeof m.data?.id === 'string' ? m.data.id : '');
+
 // ✗ then ✓, answering rejected / allowed-once — the approval vocabulary api.js sends (nothing else reaches the host)
 function gateKeys(m, conv, state) {
   if (!needsAnswer(m)) return '';
   const d = { 'data-action': 'answer', 'data-conv': conv.id, 'data-msg': m.id };
-  const card = typeof m.data?.id === 'string' ? m.data.id : '';
+  const card = stagedCard(m);
   const hash = typeof m.data?.hash === 'string' ? m.data.hash : '';
   // no staged card: the old ✗ / ✓, answering rejected / allowed-once and nothing else
   if (!card) return `<div class="keys right">${key('no', t('thread.gate.decline'), { ...d, 'data-value': 'rejected' })}${key('yes', t('thread.gate.approve'), { ...d, 'data-value': 'allowed-once' })}</div>`;
@@ -104,7 +108,7 @@ function memoryHtml(g) {
 function memoryKeys(m, conv, g, rail, state) {
   if (!needsAnswer(m)) return '';
   const d = { 'data-action': 'answer', 'data-conv': conv.id, 'data-msg': m.id };
-  const decline = key('no', t('thread.gate.decline'), { ...d, 'data-value': 'rejected', 'data-card': m.data?.id });
+  const decline = key('no', t('thread.gate.decline'), { ...d, 'data-value': 'rejected', 'data-card': stagedCard(m) || undefined });
   if (rail && (applies(g) || redLined(g))) {
     return `<div class="keys right mg-open"><a href="#/task/${esc(encodeURIComponent(conv.id))}">${th('thread.memory.openTask')}</a>${decline}</div>`;
   }

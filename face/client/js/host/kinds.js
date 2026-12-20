@@ -18,6 +18,9 @@ const bySuffix = (list, name) => typeof name === 'string' && list.some(raw => na
 // the raw name or the minted `mcp__<server>__<raw>`
 export const isSeatWriteTool = name => bySuffix(SEAT_TOOLS, name);
 const isSeatGate = name => isSeatWriteTool(name) || (typeof name === 'string' && name.startsWith(SEAT_PREFIX));
+// the one seat write the face stages into a signable card before Gate 2 asks (src/order-stage.ts isLiveOrderTool): only its
+// gate's reason can carry a staged fence. Any other gate's reason may hold model text with real newlines, so a fence there is text
+export const isStagedGate = name => bySuffix(['portfolio_live_order'], name);
 const rawOf = name => { if (typeof name !== 'string') return ''; const i = name.lastIndexOf('__'); return i < 0 ? name : name.slice(i + 2); };
 
 // a tool's arguments as the model sent them: JSON, or nothing
@@ -393,7 +396,7 @@ function stagedOf(reason) {
 }
 
 function gate(view, now) {
-  const split = stagedOf(view.reason);
+  const split = isStagedGate(view.toolName) ? stagedOf(view.reason) : { line: typeof view.reason === 'string' ? view.reason : '', staged: null };
   const staged = split.staged;
   const order = staged && staged.order && typeof staged.order === 'object' ? staged.order : undefined;
   const data = {

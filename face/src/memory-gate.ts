@@ -991,7 +991,7 @@ export function followAnswers(ctx: AnswersCtx, gate: Pick<MemoryGate, "answered"
         const callId = data?.callId;
         if (!kept(callId)) return;
         asked.delete(key);
-        asked.set(key, { callId, staged: hasStagedCard(data?.reason) });
+        asked.set(key, { callId, staged: hasStagedCard(data?.reason, data?.toolName) });
         if (asked.size > ASKED_KEPT) asked.delete(asked.keys().next().value as string);
       } else if (type === "approval/decided") {
         const request = asked.get(key);
