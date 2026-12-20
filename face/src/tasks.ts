@@ -37,6 +37,7 @@ import { followToolDefinitions } from "./follow-tools.ts";
 import { followOps } from "./follows.ts";
 import { newsToolDefinitions } from "./news-tools.ts";
 import { routineToolDefinitions } from "./routine-tools.ts";
+import { accountConnected, connectToolDefinitions } from "./connect-tools.ts";
 import { routineOps } from "./routines.ts";
 import { recoverWorkers } from "./task-recovery.ts";
 import { createRelay } from "./task-relay.ts";
@@ -504,6 +505,8 @@ export function installTasks(webServer: RouteRegistrar, deps: TasksDeps): TasksH
   const hasSecret = (text: string): boolean => deskSecretDecision(text, secrets) !== null;
   const storeTools = deps.home === undefined ? [] : [
     ...routineToolDefinitions(routineOps({ home: deps.home, log }), { home: deps.home, operatorTurn, turnOrigin, hasSecret }),
+    /* connect_card writes nothing: it reads the Account's identity once, to say whether a network is connected */
+    ...connectToolDefinitions({ operatorTurn, turnOrigin, connected: accountConnected() }),
     ...followToolDefinitions(followOps({ home: deps.home, log }), {
       home: deps.home, operatorTurn, turnOrigin, hasSecret, ...(deps.listing === undefined ? {} : { listing: deps.listing }),
       /* a waiting card's age is judged by the install's clock */

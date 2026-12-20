@@ -120,6 +120,12 @@ export function emptyState() {
     // Account › Identity (plan B1b): the account's identity read (host/account.js loadIdentity) with the sentence of its last
     // failure, the Connect Telegram sheets (Task 2) or null, the grid's unsaved ticks (a routing) or null, Details open
     identity: { status: 'idle', data: null, message: null, connect: null, draft: null, details: false },
+    // the guided connect flow (host/connect.js), in the window that began it, or null
+    connect: null,
+    // the lines the page drew its own connect card for, and the card now drawn at the thread's end (reducers/connect.js)
+    connectFallbacks: [],
+    connectFallbackCard: null,
+    connectUnsent: null,
     // the Account seat's standing (host/seat.js): /data/seat.json as read
     seat: { status: 'idle', data: null, at: null },
     // the desk's status (host/desk.js): /data/desk/status as last read, read while Markets shows; the sentence of the last failure

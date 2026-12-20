@@ -7510,7 +7510,7 @@ test('Connect… opens sheet 1 on a page that signs; Next posts the field\'s tok
   await until(signs(store), 'the page to sign');
   await settle();
   assert.match(f.html(), /data-action="identityConnect" data-network="telegram">Connect…</);
-  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnect', network: 'telegram' } });
+  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnectDrawer', network: 'telegram' } });
   assert.match(f.html(), /<aside class="drawer sheet" aria-label="Connect Telegram · 1 of 3 · Bot token">/);
   assert.match(f.html(), /<input id="identity-token" class="input" type="password" autocomplete="off" spellcheck="false"/);
   field.value = ` ${TOKEN} `;
@@ -7561,7 +7561,7 @@ test('Install app… opens Slack\'s sheet 1; Next posts both fields once and cle
   await until(signs(store), 'the page to sign');
   await settle();
   assert.match(f.html(), /data-action="identityConnect" data-network="slack">Install app…</);
-  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnect', network: 'slack' } });
+  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnectDrawer', network: 'slack' } });
   assert.match(f.html(), /<aside class="drawer sheet" aria-label="Connect Slack · 1 of 3 · App tokens">/);
   assert.match(f.html(), /display_information/);
   f.click({ tagName: 'BUTTON', dataset: { action: 'identityCopyManifest' } });
@@ -7614,7 +7614,7 @@ test('Connect iMessage opens its sheet 1; Next posts the three fields once, clea
   await settle();
   assert.match(f.html(), /data-action="identityConnect" data-network="imessage">Connect…</);
   assert.doesNotMatch(f.html(), /Later/);
-  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnect', network: 'imessage' } });
+  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnectDrawer', network: 'imessage' } });
   assert.match(f.html(), /<aside class="drawer sheet" aria-label="Connect iMessage · 1 of 3 · Photon project">/);
   // Enter in the project ID moves on to the secret, and from the secret on to the number, posting nothing
   project.value = 'prj_1';
@@ -7649,7 +7649,7 @@ test('a page that does not sign opens Connect Telegram, its titles counting thre
   await settle();
   assert.match(f.html(), /data-action="identityConnect" data-network="telegram">Connect…</);
   assert.doesNotMatch(f.html(), /Only a browser that signs/);
-  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnect', network: 'telegram' } });
+  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnectDrawer', network: 'telegram' } });
   assert.equal(store.get().identity.connect.step, 1);
   assert.match(f.html(), /aria-label="Connect Telegram · 1 of 3 · Bot token"/);
   store.timers.clear();
@@ -7783,7 +7783,7 @@ test('Enter in the bot token field is Next: the token posted once, with no form 
   await h.ready();
   await until(signs(store), 'the page to sign');
   await settle();
-  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnect', network: 'telegram' } });
+  f.click({ tagName: 'BUTTON', dataset: { action: 'identityConnectDrawer', network: 'telegram' } });
   assert.doesNotMatch(f.html(), /<form[^>]*identityNext/);
   field.value = TOKEN;
   let prevented = 0;

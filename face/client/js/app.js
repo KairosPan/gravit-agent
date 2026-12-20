@@ -72,9 +72,14 @@ import { startComposerReads } from './host/composer.js';
 import { startOwner, postVia } from './host/owner.js';
 import { refusedAt, whyOf } from './host/owner-view.js';
 import { startSheet, PREPARE_QUIET_MS } from './host/sheet.js';
-import { startIdentity } from './host/identity.js';
+import { startIdentity, copyManifest } from './host/identity.js';
+import { startConnectFlow } from './host/connect.js';
+import { tokenOf } from './host/secret-guard.js';
+import { hasLiveKeyCard } from './render/connect-card.js';
+import { connectMechanics } from './host/identity-flow.js';
+import { fallbackNeeded, threadFlowOpen, FALLBACK_MS } from './host/connect-lines.js';
 import { identityOf, routingOf, SPOKEN } from './host/identity-view.js';
-import { renderConnectDrawer } from './render/identity.js';
+import { renderConnectDrawer, linkOf } from './render/identity.js';
 import { moveSeedOf, earnSeedOf, earnSaidOf, subWalletSeedOf } from './host/sheet-money.js';
 import { startSellMany } from './host/sell-many.js';
 import { limitSeedOf, grantOf, keyfileAskOf, reachAskOf, letDeviceSeedOf, removeDeviceSeedOf, paperSeedOf, UNSIGNED_KINDS, signOutSeedOf, connectOptionOf, isWalletOption } from './host/sheet-view.js';
@@ -505,6 +510,58 @@ export function boot(win, host = {}) {
   let outEpoch = -1; // the words' epoch the open job's pre was last written under
   const jobs = host.jobs ?? startJobs({ store, mux: live.mux, call, timers, onOutput: () => writeOutput() });
   const actions = makeActions({ store, call, answerGate: (eventId, value) => live.answer(eventId, value), activate: id => live.activate(id) });
+  // the guided connect (spec 2026-12-18 §6): Connect… asks gravit in the box; the card's acts and the Account's answers go back as
+  // connect lines, the operator's own messages through actions.send (never the composer, no page tag); a key is read from the card's
+  // field once, in sendKey's one call. The conversation's id and its running flag are read when a line goes
+  const conversationId = () => store.get().tasks?.conversation ?? null;
+  const connectFlow = startConnectFlow({
+    store, mechanics: connectMechanics({ getJson, post: ownerPost, subtle: win.crypto?.subtle ?? null, random: n => win.crypto.getRandomValues(new Uint8Array(n)) }),
+    send: async text => {
+      const id = conversationId();
+      if (!id) return null;
+      const sent = await actions.send(text, { sessionId: id });
+      if (sent && sent.sent === 'prompt') live.promote(id);
+      return sent;
+    },
+    schedule, cancelTimer, now, loadIdentity: o => account.loadIdentity(o),
+    isRunning: () => store.get().conversations.find(c => c.id === conversationId())?.running === true,
+    readClipboard: () => win.navigator.clipboard.readText(),
+    threadOpen: net => threadFlowOpen(store.get().conversations.find(c => c.id === conversationId())?.messages ?? [], net),
+  });
+  // the page's own card when gravit's does not come (spec §6.7): after the newest line (or the Connect … ask) that no card followed,
+  // eight seconds after it went or at once when it queued behind a running turn; one timeout per line sent, let go with the flow
+  let fallbackTimer = null;
+  let fallbackFor = null; // the sentAt the timer waits for
+  function checkFallback() {
+    const s = store.get();
+    const c = s.connect;
+    if (!c || c.holder !== true || c.sentAt === null) return;
+    // a line that did not reach gravit: the thread cannot say the stage, so the page's card keys on the flow's own step, at once
+    if (s.connectUnsent === c.network) {
+      if (['key', 'hi', 'who'].includes(c.step) && s.connectFallbackCard?.sentAt !== c.sentAt || s.connectFallbackCard?.stage !== c.step) {
+        store.dispatch('connectFallback', { lineId: `unsent:${c.sentAt}`, network: c.network, stage: c.step, sentAt: c.sentAt });
+      }
+      return;
+    }
+    const conv = s.conversations.find(x => x.id === s.tasks?.conversation);
+    const need = fallbackNeeded(conv?.messages ?? [], c.network, { sentAt: c.sentAt, queued: c.queued, fallbacks: new Set(s.connectFallbacks) }, now());
+    if (need && need.stage) store.dispatch('connectFallback', { lineId: need.afterLineId, network: c.network, stage: need.stage, sentAt: c.sentAt });
+  }
+  function watchFallback(s) {
+    const c = s.connect;
+    if (!c) {
+      if (fallbackTimer !== null) { cancelTimer(fallbackTimer); fallbackTimer = null; fallbackFor = null; }
+      if (s.connectFallbackCard) store.dispatch('connectFallbackClear');
+      return;
+    }
+    if (c.holder !== true || c.sentAt === null) return;
+    if (fallbackFor !== c.sentAt) {
+      if (fallbackTimer !== null) cancelTimer(fallbackTimer);
+      fallbackFor = c.sentAt;
+      fallbackTimer = schedule(() => { fallbackTimer = null; checkFallback(); }, FALLBACK_MS);
+    }
+    checkFallback();
+  }
   // the lessons a seat card draws, asked once per call id after a render; a red line's override, posted before its approval
   const memoryGate = startMemoryGate({ store, getJson, postJson, now });
   const overriding = new Set();
@@ -651,6 +708,8 @@ export function boot(win, host = {}) {
   let dropTimer = null;     // the drop overlay's watchdog
   // the line above the box by draft key: a refusal of the files added, cleared by the next add or remove under that key
   const notes = new Map();
+  // the composer guard's notice by draft key (spec §6.8): only the kind of token found and the field that takes it, never the token itself
+  const guards = new Map();
   // the uploads in flight by draft key and file key, each its handle: a landing whose handle is gone (removed, retried)
   // takes nothing
   const uploads = new Map();
@@ -800,7 +859,7 @@ export function boot(win, host = {}) {
       : s.route.screen === 'trade' ? renderTradeScreen(s, now()) : s.route.screen === 'discover' ? renderDiscover(s)
       : s.route.screen === 'history' ? renderHistoryScreen(s, now(), { revealed, anchor: anchorSeq, rail })
       : s.route.screen === 'task' ? renderTaskScreen(s, now(), { revealed, anchor: anchorSeq, rail })
-      : s.route.screen === 'plugin' ? renderPlugin(s) : renderMessagesScreen(s, now(), { menu, files: filesOf(key), note: noteText }, { revealed, anchor: anchorSeq, rail });
+      : s.route.screen === 'plugin' ? renderPlugin(s) : renderMessagesScreen(s, now(), { menu, files: filesOf(key), note: noteText, guard: guardOf(s, key) }, { revealed, anchor: anchorSeq, rail });
     // the drawers of any screen, inside its <main>: Settings, the owner sheet over whatever is open
     const drawers = (s.settingsOpen ? renderSettings(s, { mac }) : '') + (s.sellMany ? renderSellMany(s) : '') + (sheetUp(s) ? renderSheet(s, now()) : '') + (!sheetUp(s) && s.identity?.connect ? renderConnectDrawer(s) : '')
       + (memoryActUp(s) ? renderMemoryAct(s, now()) : '');
@@ -815,7 +874,7 @@ export function boot(win, host = {}) {
     // inside BOX_GROW_MS of its opening (this write replaces the panel, and a grow on every redraw would move its keys away from
     // the operator's click on a page that redraws on each quote)
     if (boxGrowAt !== null && now() - boxGrowAt >= BOX_GROW_MS) boxGrowAt = null;
-    const boxHtml = renderBox(s, now(), { menu, files: filesOf(key), note: noteText }, { revealed, anchor: anchorSeq, rail, mac, grow: boxGrowAt === null ? null : now() - boxGrowAt });
+    const boxHtml = renderBox(s, now(), { menu, files: filesOf(key), note: noteText, guard: guardOf(s, key) }, { revealed, anchor: anchorSeq, rail, mac, grow: boxGrowAt === null ? null : now() - boxGrowAt });
     // the nav, the screen with its drawers inside its <main>, the right column beside Messages, a task and History (render/column.js)
     root.innerHTML = renderNav(s) + (drawers ? screen.replace(/<\/main>$/, drawers + '</main>') : screen) + renderColumn(s, now(), { mac, open: tasksOpen }) + boxHtml + scHtml + overlayHtml + lightHtml;
     const note1 = doc.getElementById('composer-note');
@@ -1469,6 +1528,18 @@ export function boot(win, host = {}) {
   // outside every checkout), cleared as it goes; a failure puts the whole draft, chips and files and all, back under the key it
   // came from. Each refusal before the call keeps the draft as it stands. restaged: this send follows the re-upload of a
   // receipt the host dropped (D18)
+  // the page's tag line ahead of `text` while the box stands open with its chip on (spec §6.7): the one rule of sendNow and of
+  // the connect ask
+  function pageTagged(s, text) {
+    if (!boxOpenHere(s) || !boxAttached(s)) return text;
+    const tag = pageTagOf(s);
+    return tag === null ? text : `${tag}\n${text}`;
+  }
+  // the notice under the composer for a draft: its kind, and whether a live key card of that network can take the token
+  const guardOf = (s, key) => {
+    const g = guards.get(key);
+    return g ? { kind: g.kind, move: g.field !== null && hasLiveKeyCard(s, g.kind) } : null;
+  };
   async function sendNow({ restaged = false } = {}) {
     const s = store.get();
     const key = draftKey(s);
@@ -1486,6 +1557,10 @@ export function boot(win, host = {}) {
     if (isConvKey(key) && refusesImages.has(key) && hasImage(files)) { notes.set(key, modelLineFor(key)); render(); return; }
     const workspaceId = currentConversation(s)?.channel?.workspaceId ?? null;
     let text = serialize(runs, serialContext({ channels: s.channels, workspaceId })).trim();
+    // the composer guard (spec §6.8): a Telegram or Slack token in the draft is never sent; the notice says so, the draft stays
+    const found = tokenOf(text);
+    if (found) { guards.set(key, { kind: found.kind, field: found.field }); render(); return; }
+    guards.delete(key);
     // a / line with files: a command the kept rows know takes them only when its input says so (D12); a name the rows do
     // not know is the host's to judge
     if (files.length && text.startsWith('/')) {
@@ -1498,10 +1573,7 @@ export function boot(win, host = {}) {
     let quoted = null;
     if (boxOpenHere(s) && text !== '' && !text.startsWith('/')) {
       if (typeof s.boxQuote === 'string' && s.route.screen === 'desk') { text = `${s.boxQuote}\n${text}`; quoted = s.boxQuote; }
-      if (boxAttached(s)) {
-        const tag = pageTagOf(s);
-        if (tag !== null) text = `${tag}\n${text}`;
-      }
+      text = pageTagged(s, text);
     }
     // words and files added under the key while the send was on its way are kept, after the sent ones (A7)
     const back = () => {
@@ -1993,9 +2065,62 @@ export function boot(win, host = {}) {
     // drawer's keys; Next hands the host the fields themselves, never their values
     identityConnect: el => {
       const net = ['slack', 'imessage'].includes(el?.dataset?.network) ? el.dataset.network : 'telegram';
-      identity.openConnect(net);
-      // iMessage's region list starts on the browser's own region
-      if (net === 'imessage') store.dispatch('identityConnectSet', { region: regionOfLocale(globalThis.navigator?.language) });
+      void startConnect(net);
+    },
+    // Without gravit…: today's drawer, unchanged (spec §6.10); a guided flow of this window is stopped first, one connection at a time
+    identityConnectDrawer: el => {
+      const net = ['slack', 'imessage'].includes(el?.dataset?.network) ? el.dataset.network : 'telegram';
+      openDrawer(net);
+    },
+    // the card's acts (spec §6.4): each reads its network from the key
+    connectSave: el => {
+      const net = connectNet(el);
+      const at = f => doc.getElementById(`connect-${net}-${f}`);
+      void connectFlow.saveKey(net, { first: at('first'), second: at('second'), third: at('third') }, at('region')?.value || regionOfLocale(globalThis.navigator?.language));
+    },
+    connectPaste: el => {
+      const net = connectNet(el);
+      void connectFlow.paste(net, { first: doc.getElementById(`connect-${net}-first`) });
+    },
+    // the composer guard's notice (spec §6.8): Move puts the token (read from the draft now) into the live key card's field and empties
+    // the draft, sending nothing; Clear only empties the draft
+    guardMove: () => {
+      const s = store.get();
+      const key = draftKey(s);
+      const found = tokenOf(serialize(runsOf(key), serialContext({ channels: s.channels, workspaceId: currentConversation(s)?.channel?.workspaceId ?? null })));
+      if (!found?.field || !hasLiveKeyCard(s, found.kind) || !doc.getElementById(`connect-${found.kind}-${found.field}`)) return;
+      putDraft(key, [], []);
+      guards.delete(key);
+      render();
+      // the render redrew the card's fields: the token goes into the one on screen now
+      const el = doc.getElementById(`connect-${found.kind}-${found.field}`);
+      if (el) { el.value = found.token; el.focus?.(); }
+    },
+    guardClear: () => {
+      const key = draftKey(store.get());
+      putDraft(key, [], []);
+      guards.delete(key);
+      render();
+    },
+    connectCancel: () => connectFlow.cancel(),
+    connectNotMe: () => { void connectFlow.notMe(); },
+    connectThisIsMe: () => { void connectFlow.thisIsMe(); },
+    connectStartAgain: el => { void startConnect(connectNet(el), { again: true }); },
+    // Copy on a card: Slack's manifest, or the say-hi link
+    connectCopy: el => {
+      const net = connectNet(el);
+      const c = store.get().connect;
+      if (el?.dataset?.what === 'link') {
+        const l = c?.network === net && c.pending ? linkOf(c.pending, net) : null;
+        if (l) void copyManifest(l.href, win.navigator?.clipboard, null);
+        return;
+      }
+      const text = identityOf(store.get().identity?.data).slackManifest;
+      void copyManifest(typeof text === 'string' ? text : '', win.navigator?.clipboard, () => {
+        const pre = root.querySelector('.connect-card .identity-manifest');
+        const sel = win.getSelection?.();
+        if (pre && sel) { sel.removeAllRanges?.(); sel.selectAllChildren(pre); }
+      });
     },
     identityNext: () => {
       const net = store.get().identity?.connect?.network;
@@ -2498,6 +2623,32 @@ export function boot(win, host = {}) {
   }
   // the gravit box opened: its panel grows (once: render() draws the grow while it runs), the conversation read in it (the
   // store's subscription), marked seen, its composer focused with the caret after the draft
+  // the three networks' names as the operator's "Connect …" ask reads them (host/connect-lines.js connectAsk)
+  const CONNECT_NAME = { telegram: 'Telegram', slack: 'Slack', imessage: 'iMessage' }; // en-kept: the words of the ask gravit reads, never on screen as the page's own
+  const connectNet = el => (Object.hasOwn(CONNECT_NAME, el?.dataset?.network) ? el.dataset.network : 'telegram');
+  // today's drawer at sheet 1 for `net`; a guided flow in this window is stopped first
+  function openDrawer(net) {
+    connectFlow.cancel();
+    identity.openConnect(net);
+    // iMessage's region list starts on the browser's own region
+    if (net === 'imessage') store.dispatch('identityConnectSet', { region: regionOfLocale(globalThis.navigator?.language) });
+  }
+  // Connect… (and Start again): the flow at its key step here, the box opened, and "Connect <Network>" sent through the box's own
+  // path (the page tag applies). A flow already live for the network only shows the box. No conversation to write to, or a send
+  // that refuses: the drawer
+  async function startConnect(net, { again = false } = {}) {
+    const s = store.get();
+    // no conversation known to write to: the drawer. The box stands only on some screens; on Messages the ask goes to the
+    // conversation shown there
+    if (!conversationId()) { openDrawer(net); return; }
+    // a flow already live here for the network: only the box is shown (a same-network restart is Start again's alone)
+    if (!again && s.connect?.network === net) { if (boxShown(s) && s.boxOpen !== true) openBox(); return; }
+    connectFlow.begin(net, { restart: true });
+    store.dispatch('connectSet', { sentAt: now(), queued: store.get().conversations.find(c => c.id === conversationId())?.running === true });
+    if (boxShown(store.get()) && store.get().boxOpen !== true) openBox();
+    const sent = await sendText(pageTagged(store.get(), `Connect ${CONNECT_NAME[net]}`)); // en-kept: the ask gravit reads (host/connect-lines.js connectAsk)
+    if (!sent && store.get().connect?.network === net) { store.dispatch('connectClear'); openDrawer(net); }
+  }
   function openBox() {
     boxGrowAt = now();
     store.dispatch('boxOpen');
@@ -2674,6 +2825,7 @@ export function boot(win, host = {}) {
   });
   store.subscribe((s, type) => {
     adoptEmptyDraft(s);
+    watchFallback(s);
     // the live layer back (connected again after a drop, or for the first time): thumb reads a fence stopped go again
     const linked = s.status?.connected === true;
     if (linked && !connected) attachments.reconnected?.();

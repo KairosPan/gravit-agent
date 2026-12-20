@@ -1514,3 +1514,12 @@ button.tk-at:hover { border-color: var(--dim); }
 .mk-chain .mk-itm { background: var(--up-fill); }
 .mk-chain .mk-atm .mk-strike { color: var(--up); }
 .mk-chain .mk-usd { display: block; font-size: calc(11px * var(--fs)); color: var(--dim); }
+
+/* the connect card and the connect lines (guided connect, render/connect-card.js) */
+.connect-card .field { margin-top: 8px; }
+.connect-card .identity-manifest { max-height: 140px; }
+.connect-card .cc-keys { flex-wrap: wrap; margin-top: 10px; }
+.connect-card .cc-done { font-size: calc(13px * var(--fs)); overflow-wrap: anywhere; }
+.connect-card .cc-unsent { font-size: calc(13px * var(--fs)); margin-top: 8px; }
+.connect-card .identity-qr { margin: 8px auto; }
+.sysline.connect-line { overflow-wrap: anywhere; }

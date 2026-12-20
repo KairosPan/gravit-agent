@@ -2397,8 +2397,16 @@ that takes writes:
   that does not answer draws `The account is not answering.` and Retry, never a stale Connected
   row.
 
-  **Connect…** is three sheets and no signature, a drawer of their own
-  (`client/js/host/identity.js`), each ending with its numbered steps: **1 · Bot token** — a
+  **Connect…** (Telegram, iMessage) and **Install app…** (Slack) ask gravit (since the guided connect,
+  2026-12-18, "The guided connect" below): they open the box (on Account it stands) and send the
+  operator's message `Connect Telegram`, `Connect Slack` or `Connect iMessage`, and the flow runs as
+  cards in the one conversation. Under each not-connected network the row also has **Without
+  gravit…**, which opens the drawer below, unchanged; **Connect…** opens that drawer too when no
+  conversation is known (`FACE_ROUTER=0`, or not yet read), since the box then cannot send.
+
+  The drawer is three sheets and no signature, a drawer of their own
+  (`client/js/host/identity.js`, its mechanics shared with the cards in `client/js/host/identity-flow.js`),
+  each ending with its numbered steps: **1 · Bot token** — a
   password field with no form around it and the password managers' ignore marks, so the browser
   should not offer to save it, Paste, and Next (or Enter): the page reads the field, clears it,
   makes the fingerprint (`keyHash`, the SHA-256 of 16 random bytes of salt then the token) and
@@ -2421,7 +2429,7 @@ that takes writes:
   York clocks or Off; each applies at once) and **Block** (`blockSender`, asked once) are one act
   each, none signed.
 
-  **Install app…** (Slack, plan B2) is the same three sheets over the account's Slack routes. **1 ·
+  **Install app…** (Slack, plan B2; as the drawer, under Without gravit…) is the same three sheets over the account's Slack routes. **1 ·
   App tokens** — the account's app manifest (`slackManifest` in the identity read: Socket Mode, a
   bot user named gravit, the Messages tab, the bot scopes `chat:write`, `im:history` and
   `users:read`, the event `message.im`) in a `<pre>` with **Copy**, the steps to create the app
@@ -2440,8 +2448,8 @@ that takes writes:
   `On Slack, type the phone's commands with ! — !status, !pause 30m, !mute 30m, !new, !stop.`
   Disconnect… Slack deletes both tokens from the account.
 
-  **Connect…** (iMessage, through Photon's hosted relay; the iMessage plan) is three sheets and no
-  signature over the account's iMessage route, for a user who has made their own free Photon
+  **Without gravit…** for iMessage (through Photon's hosted relay; the iMessage plan; the guided
+  **Connect…** runs the same steps as cards) is three sheets and no signature over the account's iMessage route, for a user who has made their own free Photon
   project (the shared number pool only: a project Photon reports as dedicated is refused). **1 ·
   Photon project** — three fields, the project ID, the project secret (a password field under the
   same rules as Telegram's) and your number as `+`, the country code and the number; Next
@@ -2993,6 +3001,80 @@ A turn from the phone answers to the phone; a turn opened in the browser answers
 only. A cut — the deadline, or `/stop` — cuts one turn: the texts you sent while it ran are
 answered after it, each in its own turn, in the order you sent them.
 
+**The guided connect** (2026-12-18; spec `docs/superpowers/specs/2026-12-18-guided-connect-design.md`,
+local). Connecting a phone network is a conversation with gravit and cards, not a drawer.
+
+- **Where it starts.** Account › Identity › **Connect…** / **Install app…** opens the box and sends
+  `Connect <Network>` through the ordinary send path; the operator can also ask in words, in the box
+  or in Messages. The cards are drawn in the one conversation, so they show in the box and in
+  Messages alike, and History draws them settled and inert.
+- **The tool.** `connect_card` (`src/connect-tools.ts`, registered by `src/tasks.ts` beside
+  `routine_propose`) takes one argument, `network`: `telegram`, `slack` or `imessage`. It throws
+  `OPERATOR_ONLY` first outside an operator turn, answers a phone-origin turn
+  `A connect card shows only in the browser: open gravit on your computer.`, writes nothing at the
+  Account and stores nothing; it reads the Account's identity once (3 s) to say whether the network
+  is already connected, and returns `{ok, network, connected, guide, rule}`. `guide` is the
+  network's facts per stage (`token`, `hi`, `who`, `done`; BotFather, the Slack manifest with its two
+  tokens, the Photon project and number) from `src/connect-guide.ts`; no sentence carries a key.
+  The page lifts an ok result to a card (`client/js/host/kinds.js`); with `connected: true` it
+  lifts none and gravit says so. `dsh/profile/router.md` names the tool and one rule: a
+  `[connect · …]` line is the page's, say the next step, then call `connect_card`.
+- **The cards** (`client/js/render/connect-card.js`), one per stage, live in the one window that holds
+  the flow and settled elsewhere. **Key**: the network's fields (Telegram's token; Slack's manifest
+  with Copy, then its two tokens; iMessage's Photon project ID, secret and number), Paste, Cancel and
+  **Save to vault**; the fingerprint is made in the browser and the key posts straight to the
+  network's token route through the face's proxy, unparsed and unlogged, the fields cleared at once;
+  settled it reads `Held by your Account · into the vault once you confirm it's you`, since the
+  Account keeps the key in memory until **This is me**. **Say hi**: the link and the Account's QR
+  (Slack: the words to message the app; iMessage: the line's number), the time left of the
+  ten minutes, Copy and Cancel, polling the pending connection every 1.5 s. **Is this you?**: the
+  sender's name, handle, masked id and message as data, **Not me** and **This is me**, which reads
+  Identity fresh first (so the routing keeps every network already ticked) and then posts
+  `connectNetwork` at the unsigned door. There is no fourth card: it settles to `This is me ·
+  connected`. A card's other settled lines are `Heard`, `Key refused`, `Not me`, `Stopped`, `Expired`,
+  `Lost` and `Replaced by a newer card` (an older card of its network with no outcome). A key card the
+  Account refused stays live while it is the newest, the Account's words in place (in a window with no
+  flow, the `key refused` line's words), for another try; a newer card or the next try's line settles
+  it. A refusal the page makes itself (a field empty, a number of the wrong shape, no fingerprint on
+  this page) is shown on the card and sends no line. A card drawn outside the one conversation (the
+  conversation opened in History) is inert: its outcome line, or `Not finished here`, no fields and
+  no keys. **This is me** posts nothing when the fresh Identity read fails, and says so on the card.
+- **The connect lines** (`client/js/host/connect-lines.js`, sent by `client/js/host/connect.js`). The
+  page sends one as the operator's message after the operator's act on a card or the Account's one
+  answer to it: `[connect · <network> · <outcome>[ · <detail>]]`, with the outcomes `key taken`
+  (`bot @<name>`; Slack `app <name> · <workspace>`; iMessage `line <number>`), `key refused` (the
+  Account's words, cut at 160 characters), `heard someone` (`id <masked>`), `conflict` (Telegram's
+  409), `connected` (`@<name>` or the number), `not me`, `stopped`, `expired` and `lost`; the last
+  four end the flow. A line goes out with the conversation's id from any screen, box open or closed,
+  never as `sendNow` (no draft taken, no page tag), and is drawn as a short centred status line. No
+  line carries a key, a sender's name, handle or message. gravit answers in a sentence or two and
+  calls `connect_card` for the next stage; the stage of every card is read from the lines in the
+  thread, so a reload or History draws them all settled.
+- **The fallback card.** 8 s after a line that does not end the flow with no card for its stage
+  after it, or at once when the line was queued behind a running turn, the page draws the card
+  itself, marked `From the page`; gravit's own card for that step arriving later folds to one line,
+  `The card is above`. A slow, forgetful or absent model never strands the flow.
+- **The composer guard** (`client/js/host/secret-guard.js`). A draft holding a Telegram bot token
+  or a Slack token is not sent, from Messages or the box: a notice says so and offers `Move it to
+  the key card` (when a live key card of that kind has the field) and Clear. A Photon secret has no
+  shape, so the guard cannot catch it; the key card's note says where secrets go. A convenience,
+  not containment.
+- **One at a time.** The Account holds one pending connection, so **Connect…** on a second network
+  stops the first (its `stopped` line goes) before the second starts; **Cancel**, Escape and
+  **Without gravit…** drop the pending connection at once. A window holding a flow for another
+  network or step reads `Under way in another window` on a say-hi or is-this-you card with no
+  outcome. A window holding no flow cannot tell another window from its own reload (which loses the
+  pending id), so its newest such card reads `Under way in another window, or left here.` with
+  **Start again**. Start again (as Connect…) sends a new `Connect <Network>`, after a `stopped` line
+  when the thread still shows the flow open, and the ask begins a new flow in the thread: the next
+  card is a live key card. The Account forgets the abandoned pending connection within ten minutes.
+  A line that does not reach gravit is tried once more; if that fails too the newest card says
+  `Could not tell gravit; the card still works`, and the page draws its own card for the flow's
+  step at once. A connection costs three to five model turns.
+- **Without gravit…** is the way when the model cannot answer (no key, out of budget,
+  `FACE_ROUTER=0`): a phone network is the watchdog's way to reach the operator, so connecting one
+  does not depend on the model.
+
 **Connect Telegram**, once. Since plan B1a the account holds the phone (`../account/README.md`,
 "Identity"; charter D20): the bot's token, your bound handle, the long poll, the inbox the desk
 reads, the outbox, the routing and quiet hours. The face holds no token and reads no
@@ -3003,11 +3085,14 @@ account, naming each message's kind, never its recipient.
    ends in `bot`. BotFather answers with the bot's token. It is a key: never paste it into a
    chat, a ticket or a commit.
 2. Connect it in Account › Identity › Telegram › **Connect…** on the face, on any page that
-   reads the account, with the account running (`npm run account`) — three sheets ("Markets and
-   Account" › "Account" above): you paste the token once (it passes through the face unparsed and unlogged, and the
-   account keeps it in `<account home>/credentials/networks/telegram.json`), press Start on the
-   bot from your phone, confirm the account heard you — not a stranger — with **This is me**
-   (nothing is signed). The whole round, from the merge to Disconnect…, is "The phone drill" below.
+   reads the account, with the account running (`npm run account`): gravit opens the box, says how
+   to find the token and raises the cards ("The guided connect" above). You paste the token once on
+   the key card (it passes through the face unparsed and unlogged, and the account keeps it in
+   memory, then in `<account home>/credentials/networks/telegram.json` once you confirm), press
+   Start on the bot from your phone, confirm the account heard you — not a stranger — with **This
+   is me** (nothing is signed). **Without gravit…** does the same in the three-sheet drawer
+   ("Markets and Account" › "Account" above). The whole round, from the merge to Disconnect…, is
+   "The phone drill" below.
 
 An older home's `TELEGRAM_BOT_TOKEN` and `TELEGRAM_OPERATOR_ID` lines in `$DSH_HOME/.env` are read
 by nothing now: remove them. With nothing connected, or the `mcp-account` row disabled, the face
@@ -9341,10 +9426,10 @@ drill's outcome, what drills 4 and 6 record of the unmeasured, and the measures 
 
 **Not yet run.** The keys, the live sources, the phone and a real model are the operator's.
 
-## The phone drill (run after plans B1a and B1b land, and after any change to `../account/src/portfolio/identity/`, src/phone.ts, src/phone-bridge.ts, src/card-notice.ts, scripts/watchdog.ts, client/js/host/identity.js, identity-view.js, sheet-identity.js, client/js/render/identity.js or client/js/reducers/identity.js)
+## The phone drill (run after plans B1a and B1b land, and after any change to `../account/src/portfolio/identity/`, src/phone.ts, src/phone-bridge.ts, src/card-notice.ts, scripts/watchdog.ts, client/js/host/identity.js, identity-flow.js, connect.js, connect-lines.js, secret-guard.js, identity-view.js, sheet-identity.js, client/js/render/identity.js, connect-card.js, client/js/reducers/identity.js, src/connect-tools.ts or src/connect-guide.ts)
 
 Telegram end to end through the account (`DEVELOPMENT.md` §3.9 "Identity" and §5; charter D20):
-Account › Identity connects it in three sheets and no signature, the desk talks to the phone
+Account › Identity connects it through gravit's cards (or, under Without gravit…, in three sheets) and no signature, the desk talks to the phone
 through the account's inbox and send, and Disconnect… ends it. Every step is the operator's: it
 drives your launchd, your `~/.dsh` and your Telegram, and an agent never runs it.
 
@@ -9376,9 +9461,27 @@ reaches Telegram, a real browser's password manager, or Telegram's apps.
    install` here again so the watchdog checks all three.
 
 **The drill**, on any page that reads the account, with the service, the account and the market running this
-code:
+code. Steps 1 and 1b are the guided path (since 2026-12-18); the rest is unchanged:
 
-1. **Connect, three sheets.** Account › Identity › Telegram › **Connect…**. Sheet 1: paste the
+1. **Connect, guided.** Account › Identity › Telegram › **Connect…**. PASS: the box opens, the
+   message `Connect Telegram` is sent, and gravit answers with how to make a bot and raises the key
+   card. Ask it one question mid-way: it answers and the live card does not change. On the key card
+   paste the token and press **Save to vault**. PASS: the field is empty at once, the line `Key
+   taken · @<your bot>` stands in the thread and gravit raises the say-hi card; the card's settled
+   line reads `Held by your Account · into the vault once you confirm it's you`,
+   **the browser offers to save nothing** — no save-password prompt, no key in the address bar, and afterwards no entry for the
+   face's host in the browser's saved passwords (check each browser you sign from; a prompt is a
+   finding: record the browser and its version, since the field has no form around it and carries
+   the password managers' ignore marks), and the transcript (History) holds no token. Say hi: the
+   bot's link and its QR; press **Start** on the phone. PASS: within a few seconds a `Heard` line
+   and the is-this-you card show your name, your handle, your id masked and `/start`. **This is
+   me**: no signature, Telegram ticked in all five rows, `Connected` in the thread, and gravit
+   points to What reaches you where. Also: paste a token in the composer. PASS: it is not sent and
+   the notice offers the key card. Connect from Messages in words ("connect Telegram"): the same
+   cards. Stop the model's answer (or turn the router off, `FACE_ROUTER=0`): within 8 s the page's
+   own card appears, `From the page`.
+1b. **Without gravit…, three sheets.** Account › Identity › Telegram › **Without gravit…** (after
+   Disconnect… below, or on another network). Sheet 1: paste the
    token and press Next. PASS: the field is empty at once, and **the browser offers to save
    nothing** — no save-password prompt, no key in the address bar, and afterwards no entry for the
    face's host in the browser's saved passwords (check each browser you sign from; a prompt is a
@@ -9428,7 +9531,7 @@ code:
     and `credentials/networks/telegram.json` is gone from the account's home (`ls`, never `cat`).
     Connect again (step 1) if you keep the phone.
 
-**PASS is steps 1–11.** Record the date, the commit, the browsers of step 1 and the Telegram
+**PASS is steps 1–11** (1b once, on any network). Record the date, the commit, the browsers of step 1 and the Telegram
 clients of step 3 in `DEVELOPMENT.md` §7.4's manual B1b row.
 
 **Not yet run.** The automated half passes 2026-11-04; the browser, the phone and Telegram's
@@ -9453,7 +9556,13 @@ hard-reload the page. No `npm ci` is needed.
 
 **The drill**, on any page that reads the account:
 
-1. **Install app…, three sheets.** Sheet 1: **Copy** the manifest, then at api.slack.com/apps
+1. **Install app…, guided.** Account › Identity › Slack › **Install app…**. PASS: the box opens,
+   `Connect Slack` is sent, and gravit raises the key card with the manifest and its Copy; make the
+   app as in 1b, paste both tokens and press **Save to vault**. PASS: both fields are empty at once,
+   `Key taken · app <name> · <workspace>` stands in the thread, and the say-hi card follows (the
+   words to message the app in Slack); DM the app `hi`. PASS: the is-this-you card shows you;
+   **This is me**, and `Connected` in the thread.
+1b. **Without gravit…, three sheets** (after Disconnect… Slack below). Sheet 1: **Copy** the manifest, then at api.slack.com/apps
    choose Create New App › From a manifest, in a workspace where you are the only person, or one
    whose owners you trust with what you and gravit write there (a workspace's owners can export
    DMs on some plans). Make the app-level token (`xapp-…`) with `connections:write`, install the
@@ -9499,8 +9608,14 @@ live check of a real project from your own terminal, with `PHOTON_PROJECT_ID`,
 `PHOTON_PROJECT_SECRET` and `PHOTON_PHONE` in the environment; it prints neither the secret nor a
 line token.
 
-1. **Connect, three sheets.** Make a free Photon project (for gravit alone). Account › Identity ›
-   iMessage › **Connect…**, fill the three fields, Next. PASS: the secret field is empty at once
+1. **Connect, guided.** Make a free Photon project (for gravit alone). Account › Identity ›
+   iMessage › **Connect…**. PASS: the box opens, `Connect iMessage` is sent, and gravit raises the
+   key card; fill the project ID, the secret and your number, **Save to vault**. PASS: the secret
+   field is empty at once, the browser offers to save nothing, and `Key taken · line <number>`
+   stands in the thread. On the say-hi card, open the link on the iPhone, send `hi`. PASS: the
+   is-this-you card shows your number and `hi`. **This is me**, and `Connected` in the thread.
+1b. **Without gravit…, three sheets** (after Disconnect… iMessage below). Account › Identity ›
+   iMessage › **Without gravit…**, fill the three fields, Next. PASS: the secret field is empty at once
    and the browser offers to save nothing. Sheet 2: open the link on the iPhone, send `hi`. PASS:
    sheet 3 shows your number and `hi`. **This is me**.
 2. **The tab.** PASS: iMessage `Connected`, `Talks only with` your number; iMessage's column in the
@@ -9515,7 +9630,7 @@ line token.
    again. PASS: the part that was cut arrives once, never twice (iMessage sends are written to the
    outbox before they go, each part under its own id).
 7. **The compose box.** With the host's account stopped, `docker compose up` and connect iMessage
-   from the boxed face. PASS: the same three sheets work and the answers come.
+   from the boxed face. PASS: the same cards (and Without gravit…'s three sheets) work and the answers come.
 8. **The watchdog.** With only iMessage connected, stop the account for ten minutes or more. PASS:
    nothing arrives on iMessage, and nothing goes anywhere else either: the watchdog phones
    Telegram or Slack alone, so with neither connected it has no line to send.
