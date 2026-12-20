@@ -153,6 +153,7 @@ import { installSourceReader, SOURCE_READER_ROLE } from "./source-reader.ts";
 import { readMemoryProtocol, readProtocols } from "./protocols.ts";
 import { AGENT_INSTRUCTIONS_ROW_ID, instructionsPatch } from "./instructions.ts";
 import { accountSeatPatches } from "./account-seat.ts";
+import { isLiveOrderTool, reasonWithStaged, type StagedPayload } from "./order-stage.ts";
 import { marketRowPatches } from "./market-row.ts";
 import { memoryRowPatches } from "./memory-row.ts";
 import { MEMORY_NO_HOME_NOTICE } from "./memory.ts";
@@ -299,6 +300,8 @@ export interface FaceBootOptions {
    * (src/card-notice.ts); unset, nothing is told. Its third argument is the memory's note on the call, when the
    * memory gate is bound and its check answered one in time ({@link BootedFace.bindOrderRecall}). */
   onCardAsked?: (name: string, args: unknown, note?: GateNote) => void;
+  /** Stage a live order's signable card before Gate 2 asks. Unset, the ask is the old card. */
+  stageOrder?: (name: string, args: unknown) => Promise<StagedPayload | undefined>;
 }
 
 /** What {@link bootFace} hands back. */
@@ -877,6 +880,9 @@ interface GateEventsLike {
  * CARD NOTICE. When the decision is `ask` - a card is about to be raised - the listener tells
  * `onCardAsked` the name and arguments, without awaiting it, before it hands the decision back; a
  * throw is one line and the card is asked the same. Nothing else - a denial, a read, `next()` - is told.
+ * STAGED CARD. `stageOrder`, when set, is awaited before the ask. What it returns is fenced onto
+ * `reason` only (`reasonWithStaged`); `displayReason` stays the line a person reads. A timeout, a
+ * refusal or a throw asks with no fence, which is the old card.
  * THE MEMORY'S CHECK. When the decision is `ask`, and only then, the listener first awaits the memory gate's
  * `check` of the call (src/memory-gate.ts) - its id, name, arguments and the calling agent's session id - inside
  * its own `try`, raced against {@link ORDER_RECALL_MS}, and hands the note it answers to `onCardAsked`. A recall
@@ -895,6 +901,7 @@ interface GateEventsLike {
  * @param onCardAsked - {@link FaceBootOptions.onCardAsked}, if any.
  * @param recall - the memory gate's parts as bound now ({@link BootedFace.bindOrderRecall}), read at each call.
  * @param timers - the timer the check is bounded with and a card's life runs on; the process's own by default.
+ * @param stageOrder - stage a live order's signable card before the ask, or return nothing.
  * @returns the two fibers, for {@link assertOrderGateArmed} once `boot()` settles.
  */
 export function armOrderGate(
@@ -902,6 +909,7 @@ export function armOrderGate(
   onCardAsked?: (name: string, args: unknown, note?: GateNote) => void,
   recall?: () => OrderRecallParts | undefined,
   timers: OrderGateTimers = {},
+  stageOrder?: FaceBootOptions["stageOrder"],
 ): OrderGateFibers {
   const setTimer = timers.setTimer ?? ((run: () => void, ms: number): unknown => setTimeout(run, ms));
   const clearTimer = timers.clearTimer ?? ((timer: unknown): void => clearTimeout(timer as ReturnType<typeof setTimeout>));
@@ -916,11 +924,12 @@ export function armOrderGate(
       /* a fault that cannot be told costs the gate nothing */
     }
   };
-  /* The memory's note for a call about to be carded, or undefined. Never rejects: every fault inside is caught here,
+  /* The memory's note for a call about to be carded, or undefined. A timed-out check may still turn up a red line:
+   * null keeps that call on the ordinary, guarded path. Never rejects: every fault inside is caught here,
    * the check's own promise is always handled, and the race ends at ORDER_RECALL_MS whatever the check does. */
   const noteFor = async (
     exec: { name: string; callId?: unknown; arguments?: unknown; agent?: { id?: unknown } },
-  ): Promise<GateNote | undefined> => {
+  ): Promise<GateNote | undefined | null> => {
     try {
       const sessionId = sessionIdOf(exec);
       /* no call id or no session id: nothing the guard could tell apart, so nothing is checked or kept */
@@ -928,10 +937,10 @@ export function armOrderGate(
       const parts = recall();
       if (parts === undefined) return undefined;
       const checking = parts.check({ callId: exec.callId, name: exec.name, args: exec.arguments, sessionId });
-      return await new Promise<GateNote | undefined>((resolve) => {
+      return await new Promise<GateNote | undefined | null>((resolve) => {
         let done = false;
         let timer: unknown;
-        const settle = (note: GateNote | undefined): void => {
+        const settle = (note: GateNote | undefined | null): void => {
           if (done) return;
           done = true;
           try {
@@ -956,11 +965,11 @@ export function armOrderGate(
         try {
           timer = setTimer(() => {
             if (!done) fault("the memory's check of an order card", `did not settle in ${ORDER_RECALL_MS} ms`);
-            settle(undefined);
+            settle(null);
           }, ORDER_RECALL_MS);
         } catch (err) {
           fault("the memory's check of an order card could not be timed", err);
-          settle(undefined);
+          settle(null);
         }
       });
     } catch (err) {
@@ -1015,9 +1024,19 @@ export function armOrderGate(
         const note = await noteFor(exec);
         if (onCardAsked !== undefined) {
           try {
-            onCardAsked(exec.name, exec.arguments, note);
+            onCardAsked(exec.name, exec.arguments, note ?? undefined);
           } catch (err) {
             console.error(`${BIN}: a card notice failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        /* A signature can release the order before the tool guard runs, including from Account itself.
+         * A red line must go through the ordinary override and guard before any signable card exists. */
+        if (stageOrder && isLiveOrderTool(exec.name) && note !== null && !note?.redLine && redLineFor(exec) === undefined) {
+          try {
+            const staged = await stageOrder(exec.name, exec.arguments);
+            if (staged?.wouldBe === "card") return { ...decision, reason: reasonWithStaged(decision.reason ?? "", staged) };
+          } catch (err) {
+            fault("the order card could not be staged", err);
           }
         }
       }
@@ -1182,7 +1201,7 @@ export async function bootFace(opts: FaceBootOptions): Promise<BootedFace> {
        * each will the moment its service does, instead of once boot() has
        * settled, by which time a slow row may have let unary `/api` drive a
        * turn into a live order tool with nothing listening. */
-      gate = armOrderGate(hostCtx, opts.onCardAsked, () => orderRecall);
+      gate = armOrderGate(hostCtx, opts.onCardAsked, () => orderRecall, undefined, opts.stageOrder);
       /* The memory's owner-name fence arms HERE too (divergence 11), for the same reason: the memory row's tools
        * register as it activates and unary `/api` serves before boot() settles. It needs no service to decide, so
        * it is a plain listener on the root rather than an inject fiber, and the root's disposal removes it. Its

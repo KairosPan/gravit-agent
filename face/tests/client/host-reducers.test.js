@@ -104,6 +104,17 @@ test('hostGate upserts by eventId and parks a gate whose conversation the list d
   assert.equal(get(s, 'a').messages.some(m => m.id === 'ev-2'), false);
 });
 
+test('a replacement card updates only its own waiting gate and cannot undo Gate 2 expiry', () => {
+  const message = gate('ev-1', { kind: 'card', data: { eventId: 'ev-1', id: 'card-1' } });
+  const s = R.hostGate(withConv(conv('a')), { convId: 'a', message });
+  const replacement = { eventId: 'ev-1', previous: 'card-1', id: 'card-2', hash: '0xabc' };
+  const fresh = R.hostStaged(s, replacement);
+  assert.equal(get(fresh, 'a').messages[0].data.id, 'card-2');
+  const closed = R.hostGateGone(s, { eventId: 'ev-1', outcome: 'closed' });
+  assert.deepEqual(R.hostStaged(closed, replacement), closed);
+  assert.deepEqual(R.hostStaged(fresh, { ...replacement, id: 'card-3' }), fresh);
+});
+
 test('hostGateGone marks the card closed unless this tab already answered it, and forgets an orphan', () => {
   let s = withConv(conv('a'));
   s = R.hostGate(s, { convId: 'a', message: gate('ev-1') });

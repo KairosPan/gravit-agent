@@ -66,6 +66,7 @@ import { PLUGINS_ROOT, readAbilities, registerAbilityRoutes } from "./abilities.
 import { installRoom, placeOf, registerRoomRoutes, type RoomContextLike } from "./room.ts";
 import { ensureRoster } from "./roster.ts";
 import { registerRosterRoutes } from "./roster-routes.ts";
+import { registerOrderStageRoutes, stageLiveOrder, STAGE_DEADLINE_MS } from "./order-stage.ts";
 
 /** Diagnostic label, the same string boot.ts uses for `BIN`. Not imported
  * because boot.ts does not export it, and it is a label rather than a contract:
@@ -248,6 +249,8 @@ let booted: BootedFace;
  * scratch home (FACE_DESK=0) never does. The notice is words only (src/card-notice.ts): no button, no link. */
 const deskEnabled = process.env.FACE_DESK !== "0";
 let cardPhone: PhoneClient | undefined;
+/** Stage only on the seat the tree actually mounted, once its URL and name are known. */
+let stageSeat: { url: string; seatName: string } | undefined;
 try {
   /* `deferReady`: the gateway admits no `/api/remote.mux` stream until this
    * entry calls `booted.commitReady()` - LAST, after every route below is
@@ -260,6 +263,10 @@ try {
     port,
     deferReady: true,
     ...(deskEnabled ? { onCardAsked: (name: string, args: unknown, note?: GateNote) => announceCard(cardPhone, name, args, note) } : {}),
+    stageOrder: async (_name, args) => {
+      if (!stageSeat) return undefined;
+      return stageLiveOrder(stageSeat.url, args, AbortSignal.timeout(STAGE_DEADLINE_MS), stageSeat.seatName);
+    },
   });
 } catch (err) {
   if (err instanceof StartupError) {
@@ -302,6 +309,10 @@ disposeData = disposeAnalogView;
  * key or a home. */
 const seatLoader = booted.ctx.get("loader") as { entries(): Iterable<SeatEntryLike> } | undefined;
 const seatRow = seatLoader === undefined ? undefined : composedSeatRow(seatLoader.entries());
+if (seatRow && !seatRow.disabled) {
+  stageSeat = seatRow;
+  registerOrderStageRoutes(booted.ctx.webServer, () => seatRow.url);
+}
 const proxy = registerAccountProxy(booted.ctx.webServer, seatRow === undefined ? {} : seatRow.disabled ? { disabled: true } : { url: seatRow.url });
 disposeProxy = proxy.dispose;
 registerSeatRoute(

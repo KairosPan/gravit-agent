@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { mapFrame } from '../../client/js/wire/mapper.js';
 import { describeOrder } from '../../src/orders.ts';
 import * as kinds from '../../client/js/host/kinds.js';
-import { renderMessage } from '../../client/js/render/thread.js';
+import { gateHtml, renderMessage } from '../../client/js/render/thread.js';
 import { emptyState } from '../../client/js/data/empty.js';
 import { withTable } from '../../client/js/i18n/words.js';
 
@@ -62,6 +62,34 @@ const seatCall = { type: 'session/event', sessionId: 's1', event: { type: 'tool/
 const seatGate = { type: 'waterfall', event: 'approval/request', eventId: 'ev-10', agentId: 's1', request: { toolName: 'mcp__account__portfolio_live_order', callId: 'c10', reason: 'Account seat - mcp__account__portfolio_live_order: side=buy usd=100 symbol=AAPL orderType=market venue=paper-1', displayReason: 'Account seat - mcp__account__portfolio_live_order: side=buy usd=100 symbol=AAPL orderType=market venue=paper-1' } };
 const seatResult = (text, isError, callId = 'c10') => ({ type: 'session/event', sessionId: 's1', event: { type: 'tool/result', seq: 61, time: 1756512301000, surfaceOp: 'append', data: { turn: 5, step: 1, message: { id: 'm-61', role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId, content: [{ type: 'text', text }], isError } } } });
 const seatCallAs = (callId, name, args) => ({ ...seatCall, event: { ...seatCall.event, data: { ...seatCall.event.data, callId, name, arguments: JSON.stringify(args) } } });
+
+test("a staged order's fence is the card id and hash, and the line a person reads has none of it", () => {
+  const staged = { wouldBe: 'card', id: 'card-0004', hash: '0xabc', expiresAt: '2026-11-15T16:00:00.000Z', createdAt: '2026-11-15T15:30:00.000Z', order: { symbol: 'AAPL', quantity: 10, estCost: 1795, estCostBasis: 'last', paper: true } };
+  const reason = `${seatGate.request.reason}\n<<<staged ${JSON.stringify(staged)}>>>`;
+  const [card] = toMessages(mapFrame({ ...seatGate, request: { ...seatGate.request, reason, displayReason: { en: seatGate.request.reason } } }), new Map(), NOW);
+  assert.equal(card.text, 'Your call: buy $100 of AAPL · market · paper-1');
+  assert.equal(card.data.id, 'card-0004');
+  assert.equal(card.data.hash, '0xabc');
+  assert.equal(card.data.order.symbol, 'AAPL');
+  assert.equal(card.data.line, seatGate.request.reason);
+  assert.deepEqual(card.data.args, { venue: 'paper-1', symbol: 'AAPL', side: 'buy', usd: 100, orderType: 'market' });
+});
+
+test('memory lessons preserve the signature on the task and the staged decline on the rail', () => {
+  const [card] = toMessages(mapFrame(seatGate), new Map(), NOW);
+  Object.assign(card.data, { id: 'card-1', hash: '0xabc' });
+  const conv = { id: 's1' };
+  const gate = { state: 'checked', lines: [{ lessonsMore: 1 }] };
+  const state = { owner: { role: 'signs' }, memoryGate: { c10: { status: 'ready', gate } } };
+  assert.match(gateHtml(conv, card, state), /data-hash="0xabc" data-sign="1"/);
+  const rail = gateHtml(conv, card, state, { rail: true });
+  assert.match(rail, /data-value="rejected" data-card="card-1"/);
+  assert.doesNotMatch(rail, /allowed-once/);
+  assert.doesNotMatch(gateHtml(conv, card, { ...state, owner: { role: 'pending' } }), /data-sign=/);
+  gate.redLine = true;
+  assert.match(gateHtml(conv, card, state), /data-action="overrideGate"/);
+  assert.doesNotMatch(gateHtml(conv, card, state), /data-sign=/);
+});
 
 test("a seat order approval is the orange card with the seat line and the venue from the host's own reason line, with or without its call", () => {
   const c = new Map();

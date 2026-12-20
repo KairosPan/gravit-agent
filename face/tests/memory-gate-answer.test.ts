@@ -24,6 +24,7 @@ import {
 } from "../src/memory-gate.ts";
 import type { Position } from "../src/memory-order.ts";
 import { memoryFaultWords, type MemoryStanding } from "../src/memory.ts";
+import { reasonWithStaged } from "../src/order-stage.ts";
 import type { UpstreamAnswer } from "../src/upstream-proxy.ts";
 
 const ORDER = "mcp__account__portfolio_live_order";
@@ -1205,6 +1206,27 @@ test("followAnswers: an asked for a kept callId, then its decided, calls answere
   ctx.emit("session/event", { id: "s-1" }, decided("ap-x", "rejected"));
   ctx.emit("session/event", { id: "s-1" }, decided("ap-x", "allowed-once"));
   assert.deepEqual(calls, [["answered", "c-1", "rejected", "s-1"]], "a decided is paired once");
+});
+
+test("followAnswers: a staged buy uses the check's fresh position, never the shares its signature just bought", async () => {
+  for (const [wait, expected] of [[GATE_POSITION_FRESH_MS, "registered: buy"], [GATE_POSITION_FRESH_MS + 1, POSITION_UNREAD]] as const) {
+    const r = rig();
+    const ctx = fakeCtx();
+    followAnswers(ctx, r.gate);
+    await r.check();
+    const request = asked("ap-x", "c-1");
+    const reason = reasonWithStaged("buy NVDA", { wouldBe: "card", id: "card-1", hash: "0xabc" });
+    ctx.emit("session/event", { id: "s-1" }, { ...request, data: { ...request.data, reason } });
+    await r.clock.advance(wait);
+    r.state.position = async () => LONG_10;
+    ctx.emit("session/event", { id: "s-1" }, decided("ap-x", "allowed-once"));
+    await r.clock.flush();
+    ctx.emit("tools/result", { callId: "c-1", agent: { id: "s-1" } }, { content: [{ type: "text", text: PLACED.text }] });
+    await r.idle();
+    assert.equal(r.asked.positions.length, 1, "only the check's read");
+    assert.deepEqual(r.registered(), [expected]);
+    assert.equal(r.asked.records.length, expected === POSITION_UNREAD ? 0 : 1);
+  }
 });
 
 test("followAnswers: a decided whose asked named a callId the gate does not keep, or from another session, calls nothing", () => {
