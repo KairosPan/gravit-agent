@@ -628,6 +628,25 @@ test("a telegram bubble keeps its network", () => {
   assert.match(String(fenced.data.content[1].text), /^the message this replies to:\n<<<desk-data [0-9a-f]{16}>>>\n/);
   assert.equal(mapFrame({ type: "session/event", sessionId: "desk", event: fenced }).said, "sell half", "found past the fence");
   assert.equal(Object.hasOwn(v, "said"), false, "one part: nothing kept apart");
+  // texts close together, folded into one message (src/conversation.ts THE PHONE): each text's own words, in order, a
+  // blank line apart - no provenance line, no context - and the bubble's network the latest text's
+  const folded = { ...event, data: { ...event.data, id: "telegram:3#1@x",
+    source: { kind: "telegram", network: "telegram", messageId: "telegram:3", texts: [
+      { key: "telegram:1#1@x", network: "telegram", messageId: "telegram:1", parts: 1 },
+      { key: "slack:2#1@x", network: "slack", messageId: "slack:2", parts: 3 },
+      { key: "telegram:3#1@x", network: "telegram", messageId: "telegram:3", parts: 1 },
+    ] },
+    content: [
+      { type: "text", text: "[telegram · operator · 13:01 ET]\nNVDA?" },
+      ...phoneContent("[slack · operator · 13:02 ET]", "and AMD", "AMD +5% 13:02 ET"),
+      { type: "text", text: "[telegram · operator · 13:03 ET]\nforget it, AMD first\nnow" },
+    ] } };
+  const both = mapFrame({ type: "session/event", sessionId: "desk", event: folded });
+  assert.equal(both.said, "NVDA?\n\nand AMD\n\nforget it, AMD first\nnow");
+  assert.equal(both.network, "telegram");
+  // parts that do not add up to the content are no fold the face wrote: nothing kept apart
+  const off = { ...folded, data: { ...folded.data, content: folded.data.content.slice(1) } };
+  assert.equal(Object.hasOwn(mapFrame({ type: "session/event", sessionId: "desk", event: off }), "said"), false);
 });
 
 test("a firing of the desk's clock or watch is a desk line with its fields, as a round's end is a room line", () => {
@@ -644,7 +663,13 @@ test("a firing of the desk's clock or watch is a desk line with its fields, as a
     alert: "a-0001", symbol: "NVDA", time: 1,
   });
   assert.deepEqual(alert, deskMessage(41, alertText, { kind: "alert", alert: "a-0001", symbol: "NVDA" }, false), "live and recorded alike");
-  assert.equal(alert.role, undefined, "the face's words: neither the operator's lane nor Gravit's");
+  const routineText = "[routine · Trade ideas · 2026-11-13]\n<<<desk-data n2>>>\n1 idea: long AMD\n<<<end n2>>>";
+  const routine = deskMessage(48, routineText, { kind: "routine", routine: "r-1", key: "r-1:2026-11-13:08:30", date: "2026-11-13" });
+  assert.deepEqual(routine, {
+    kind: "desk-line", line: "routine", seq: 48, sessionId: "desk", surfaceOp: "append", text: routineText,
+    routine: "r-1", key: "r-1:2026-11-13:08:30", date: "2026-11-13", time: 1,
+  });
+  assert.equal(alert.role, undefined, "the face's words: neither the operator's lane nor gravit's");
 
   const bare = deskMessage(42, "[schedule · ? · ?]", { kind: "schedule", order: 7, date: null });
   assert.equal(bare.kind, "desk-line");
@@ -661,7 +686,7 @@ test("every other kind is still an injected context row - the desk's own state i
     assert.equal(v.source, kind);
     assert.equal(isInjectedSource(v.source), true, `${kind} renders as a context row`);
   }
-  for (const kind of ["user", "telegram", "schedule", "alert"]) assert.equal(isInjectedSource(kind), false, kind);
+  for (const kind of ["user", "telegram", "schedule", "alert", "routine"]) assert.equal(isInjectedSource(kind), false, kind);
   assert.equal(isInjectedSource(""), true, "a kind that is no known one is still a context row, never the operator's bubble");
   // No kind at all is the rule as it stood: the mapper reports none, and the bubble is the operator's.
   for (const kind of [undefined, null, 42, {}]) assert.equal(isInjectedSource(kind), false, JSON.stringify(kind));
@@ -702,7 +727,7 @@ test("a block with no attachmentId is dropped, not thrown", () => {
   assert.equal(userMessage(55, [{ type: "image", attachment: {} }]).kind, "ignore", "nothing left to draw");
 });
 
-test("Gravit's message never carries attachments", () => {
+test("gravit's message never carries attachments", () => {
   const v = mapFrame({ type: "session/event", sessionId: "s1", event: { type: "assistant/message", seq: 56, time: 1, data: { message: { role: "assistant", content: [{ type: "text", text: "Seen" }, { type: "image", attachment: PNG }] } } } });
   assert.equal(v.kind, "bubble");
   assert.equal(v.role, "gravit");

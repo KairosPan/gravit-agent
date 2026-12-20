@@ -11,6 +11,7 @@
  * and durable reads use a persistence READ handle (NEW
  * packages/session/session-persistence/src/handle.ts:14-23, 59-83). */
 import "./helpers/no-market.ts";
+import "./helpers/no-memory.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -258,11 +259,11 @@ test("room discussion smoke: structured brief, private journals, serial disagree
       const wake = synthesis.messages.find((message) => kindOf(message).form === "round-end");
       assert.ok(wake);
       for (const marker of ["BETA-DISAGREEMENT", "ALPHA-CHANGE", "BETA-CHANGE", "Answers without a valid structured view: @gamma"]) {
-        assert.ok(textOf(wake).includes(marker), `Gravit receives ${marker} in the actual wake`);
+        assert.ok(textOf(wake).includes(marker), `gravit receives ${marker} in the actual wake`);
       }
       assert.match(textOf(wake), /not a vote/);
       assert.ok(allText(synthesis).includes(GAMMA_TEXT), "the malformed contract's original answer still reaches synthesis");
-      assert.doesNotMatch(allText(synthesis), /PRIVATE-.*-JOURNAL/, "private journal snapshots are not directly copied to Gravit");
+      assert.doesNotMatch(allText(synthesis), /PRIVATE-.*-JOURNAL/, "private journal snapshots are not directly copied to gravit");
 
       // Flush through the public lifecycle barrier, then read the durable log
       // through a fresh persistence READ handle, independent of host memory

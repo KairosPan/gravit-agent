@@ -23,6 +23,7 @@ import { bjDate } from "../src/et.ts";
 import { HttpError } from "../src/http.ts";
 import { deskCalendars, type DeskCalendars, type MarketCalendar, type MarketSession } from "../src/market-clock.ts";
 import type { MarketQuote, MarketQuoteIdentity, MarketQuotePayload, MarketQuoteSource } from "../src/market-quotes.ts";
+import type { AlertLessonsAnswer } from "../src/memory-alert.ts";
 import type { Market } from "../src/symbols.ts";
 import type { AlertHit } from "../src/watch-eval.ts";
 import {
@@ -89,7 +90,7 @@ interface Harness {
   wall: WallClock;
   watch: WatchHandle;
   source: FakeSource;
-  sent: { text: string; opts: { kind: string; replyTo?: string } }[];
+  sent: { text: string; opts: { kind: string; replyTo?: string; what?: string } }[];
   posts: Parameters<NonNullable<HarnessOpts["post"]>>[0][];
   logs: string[];
   home: string;
@@ -111,6 +112,7 @@ interface HarnessOpts {
   deliver?: (text: string, n: number) => DeliverResult | Promise<DeliverResult>;
   post?: (input: { text: string; source: unknown; message: unknown; replyTo?: string; urgent?: boolean; readThrough?: { asks: ReadThroughAsk[]; later: ReadThroughEvent[] } }) => PostResult | Promise<PostResult>;
   readThrough?: Pick<ReadThroughLane, "ready" | "given">;
+  lessons?: (hit: AlertHit) => Promise<AlertLessonsAnswer | undefined>;
   budget?: BudgetState;
   news?: (symbols: readonly string[], since: string) => Promise<Map<string, NewsAnswer>>;
   idle?: () => Promise<void>;
@@ -161,6 +163,7 @@ async function harness(o: HarnessOpts): Promise<Harness> {
     ...(o.news === undefined ? {} : { news: o.news }),
     ...(o.idle === undefined ? {} : { idle: o.idle }),
     ...(o.readThrough === undefined ? {} : { readThrough: o.readThrough }),
+    ...(o.lessons === undefined ? {} : { lessons: o.lessons }),
     pid: o.pid ?? 4242,
     alive: o.alive ?? ((p) => p === (o.pid ?? 4242)),
     log: (line) => { logs.push(line); },
@@ -485,6 +488,29 @@ test("the Market's read busy or unreachable sends one line per session date per 
   await c.watch.dispose();
 });
 
+test("a poll that prices a quote stamps lastGoodPollAt; a failed poll keeps it beside its lastError", async () => {
+  const h = await harness({ start: "2026-11-30T15:20:45Z", files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") } });
+  h.source.tables.us.set("NVDA", us(171, "2026-11-30T15:20:44Z", 174.05));
+  assert.equal(h.watch.status().markets.us.lastGoodPollAt, undefined);
+  await h.wall.advance(0);
+  const first = h.watch.status().markets.us;
+  assert.ok(first.lastPollAt !== undefined);
+  assert.equal(first.lastGoodPollAt, first.lastPollAt);
+  h.source.reject.us = new HttpError(429, "busy: the Market read refused for now; try again shortly");
+  await h.wall.advance(20_000);
+  const failed = h.watch.status().markets.us;
+  assert.equal(failed.lastError, "busy");
+  assert.equal(failed.lastGoodPollAt, first.lastGoodPollAt);
+  assert.ok(failed.lastPollAt !== undefined && failed.lastPollAt > first.lastPollAt);
+  delete h.source.reject.us;
+  await h.wall.advance(20_000);
+  const healed = h.watch.status().markets.us;
+  assert.equal(healed.lastError, undefined);
+  assert.equal(healed.lastGoodPollAt, healed.lastPollAt);
+  assert.ok(healed.lastGoodPollAt !== undefined && healed.lastGoodPollAt > first.lastGoodPollAt!);
+  await h.watch.dispose();
+});
+
 test("a poll whose every A-share quote is refused sends noPrices once", async () => {
   const h = await harness({ start: "2026-12-01T02:00:00Z", files: { "desk/levels.yml": level("600519", "watch", 1400, "cross_down") } });
   h.source.tables.cn.set("600519", { unavailable: "the Market read refused: the account layer is not mounted" });
@@ -672,7 +698,9 @@ test("a restart over the same ledger fires no second gap and keeps the cooldown 
   await wall.advance(20_000);
   await until("the second poll", () => source.calls.length === 2);
   await wall.advance(0);
-  assert.equal(second.sent.length, 0, "no second gap, and C0's crossing is inside its cooldown");
+  /* the first face's check never answered (its post is a fake): the restart cut it, and the second face says so once */
+  assert.equal(second.lines(/^a restart cut the desk's check of C0 stop 10:00 ET/).length, 1, "one line for the one pass the restart cut");
+  assert.equal(second.sent.filter((s) => !s.text.startsWith("a restart cut the desk's check of ")).length, 0, "no second gap, and C0's crossing is inside its cooldown");
   assert.equal(second.watch.status().markets.us.today.repeats, 1);
   assert.equal(second.watch.status().pending, 1);
   await second.watch.dispose();
@@ -723,6 +751,34 @@ test("an orphan younger than ten minutes is delivered once at the first read, re
   await h.watch.dispose();
 });
 
+test("a news alert is not counted in a market's today", async () => {
+  const delivered = (id: string, t: string): Record<string, unknown> => ({
+    t, kind: "delivered", id, delivery: { sent: ["telegram:90"] }, latency: { tradeMs: 1000, receivedMs: 1000 },
+  });
+  /* news alerts as the news step records them: key news:<story>, label news, symbol the message's label - one sent,
+   * one held by the cap, one held in quiet hours */
+  const news = (id: string, t: string, story: string, gate: Record<string, unknown>): Record<string, unknown> => ({
+    t, kind: "alert", id, pass: "p-000000000002", date: "2026-11-30", key: `news:${story}`, market: "us",
+    symbol: "NVDA", label: "news", gap: false, quote: null, holding: null, plan: null, source: { file: "desk/rules.yml", index: 0 },
+    ...gate, annotate: false,
+    trigger: {
+      type: "news", story, items: ["benzinga:1"], category: "监管与诉讼", certainty: "媒体报道", about: "NVDA",
+      decision: "push", judged: true, label: "NVDA", line: "l", text: "NVDA · 监管与诉讼 · 媒体报道\nl",
+    },
+  });
+  const h = await overLedger([
+    orphan("a-sent", "2026-11-30T15:10:00.000Z"), delivered("a-sent", "2026-11-30T15:10:01.000Z"),
+    news("a-news-sent", "2026-11-30T15:12:00.000Z", "s-000000000001", { decision: "send" }), delivered("a-news-sent", "2026-11-30T15:12:01.000Z"),
+    news("a-news-cap", "2026-11-30T15:14:00.000Z", "s-000000000002", { decision: "suppressed", suppressed: "cap" }),
+    news("a-news-quiet", "2026-11-30T15:15:00.000Z", "s-000000000003", { decision: "suppressed", suppressed: "quiet" }),
+  ]);
+  await h.wall.advance(0);
+  await until("the first poll", () => h.source.calls.length === 1);
+  assert.deepEqual(h.watch.status().markets.us.today, { sent: 1, suppressed: { cooldown: 0, cap: 0, muted: 0, off: 0, window: 0 }, repeats: 0 },
+    "the one price alert; the news alerts, sent or held, are no market's count");
+  await h.watch.dispose();
+});
+
 test("noteAnnotated appends the lane's annotated record to alerts.jsonl, and a later read takes it back with the rest", async () => {
   const note = {
     t: "2026-11-30T15:20:50.000Z", kind: "annotated" as const, pass: "p-000000000001", sessionId: "session-annotation-1",
@@ -739,6 +795,7 @@ test("noteAnnotated appends the lane's annotated record to alerts.jsonl, and a l
   assert.equal(isAnnotatedRecord(note), true);
   assert.equal(isAnnotatedRecord({ ...note, sent: [101] }), true, "an older record's number");
   assert.equal(isAnnotatedRecord({ ...note, sent: ["101"] }), false, "a message id names its network");
+  assert.equal(isAnnotatedRecord({ ...note, sources: [{ outlet: "CNBC", url: "https://www.cnbc.com/x" }], cut: true }), true, "with sources and cut");
 
   /* the next face reads the ledger with the annotated line in it: no ledger error, and nothing replayed again */
   const again = await harness({ start: "2026-11-30T15:21:00Z", files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") }, home: h.home });
@@ -1011,6 +1068,7 @@ test("an orphan older than ten minutes is one line and a delivered record 'lost 
   assert.equal(h.sent.length, 2);
   assert.ok(h.sent[0].text.startsWith("late: the face restarted before this alert was sent (raised 10:15 ET)"), "the replay first");
   assert.equal(h.sent[1].text, "1 alert raised before a restart was never sent: NVDA stop 09:50 ET");
+  assert.deepEqual([h.sent[0].opts.what, h.sent[1].opts.what], [undefined, "line"], "the replay is the watch's alert; the lost line a line (src/phone.ts PhoneWhat)");
   const [d] = await deliveredOf(h, "a-old");
   assert.deepEqual(d.delivery, { undelivered: "lost to a restart" });
   assert.equal(d.replayed, undefined);
@@ -1055,6 +1113,526 @@ test("a later ledger read in the same run replays nothing", async () => {
   assert.equal(again.sent.length, 0);
   assert.equal((await again.alertRecords()).filter((r) => r.kind === "delivered").length, 2);
   await again.watch.dispose();
+});
+
+/* ---------- a send that failed: tried again, late, then named lost ---------- */
+
+const SEND_FAILED = "send failed: the account could not be asked: connect ECONNREFUSED 127.0.0.1:4820";
+
+test("an alert whose send failed is tried again on a later tick, late, and recorded once replayed, with no post and no lessons", async () => {
+  let down = true;
+  const asked: string[] = [];
+  const h = await harness({
+    start: "2026-11-30T15:20:45Z", files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") },
+    deliver: (_text, n) => (down ? { undelivered: SEND_FAILED } : { sent: [`telegram:${100 + n}`] }),
+    lessons: async (hit) => { asked.push(hit.id); return undefined; },
+  });
+  h.source.tables.us.set("NVDA", us(171, "2026-11-30T15:20:44Z"));
+  await h.wall.advance(0);
+  h.source.tables.us.set("NVDA", us(169.82, "2026-11-30T15:21:03Z"));
+  await h.wall.advance(20_000);
+  await until("the first send", () => h.sent.length === 1);
+  assert.ok(h.sent[0].text.endsWith("annotation follows"), "the first send promised a check");
+  await h.wall.advance(0);
+  assert.deepEqual((await h.alertRecords()).filter((r) => r.kind === "delivered"), [], "a failed send writes no delivered record");
+  assert.deepEqual(h.watch.status().recent.map((r) => r.outcome), ["pending"]);
+  await h.wall.advance(5_000);
+  assert.equal(h.sent.length, 1, "not tried again before 20 s");
+  down = false;
+  await h.wall.advance(15_000);
+  await until("the second try", () => h.sent.length === 2);
+  const [first, ...rest] = h.sent[1].text.split("\n");
+  assert.equal(first, "late: the first send of this alert failed (raised 10:21 ET)");
+  assert.ok(rest[0].startsWith("NVDA 169.82 · ROBINHOOD 10:21:03 ET"), rest[0]);
+  assert.ok(!h.sent[1].text.includes("follows"), "a late send promises nothing");
+  assert.deepEqual(h.sent[1].opts, { kind: "alert" });
+  await until("its record", async () => (await h.alertRecords()).some((r) => r.kind === "delivered"));
+  const ds = (await h.alertRecords()).filter((r) => r.kind === "delivered");
+  assert.equal(ds.length, 1);
+  assert.deepEqual([ds[0].delivery, ds[0].latency, ds[0].replayed, ds[0].retried], [{ sent: ["telegram:101"] }, { tradeMs: null, receivedMs: null }, true, SEND_FAILED]);
+  for (let i = 0; i < 6; i++) await h.wall.advance(5_000);
+  assert.equal(h.sent.length, 2, "sent once");
+  assert.deepEqual(h.posts, [], "no check follows a late send");
+  assert.deepEqual(asked, [], "no lessons for a late send");
+  assert.deepEqual(h.notes, [], "a late send is not noted, as a replay is not");
+  assert.deepEqual(h.watch.status().recent.map((r) => r.outcome), ["sent"]);
+  await h.watch.dispose();
+});
+
+test("a hold, and the account's own refusal, are final: recorded at once and never tried again", async () => {
+  const refused = "send failed: Telegram refused the message (Forbidden: bot was blocked by the user): it was not sent, and it is not kept.";
+  for (const answer of ["quiet hours", refused]) {
+    const h = await harness({
+      start: "2026-11-30T15:20:45Z", files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") }, deliver: () => ({ undelivered: answer }),
+    });
+    h.source.tables.us.set("NVDA", us(169, "2026-11-30T15:20:44Z"));
+    await h.wall.advance(0);
+    await until("its record", async () => (await h.alertRecords()).some((r) => r.kind === "delivered"));
+    for (let i = 0; i < 8; i++) await h.wall.advance(5_000);
+    assert.equal(h.sent.length, 1, answer);
+    assert.deepEqual((await h.alertRecords()).filter((r) => r.kind === "delivered").map((r) => r.delivery), [{ undelivered: answer }]);
+    await h.watch.dispose();
+  }
+});
+
+test("one try a round: the first alert failing again leaves the next for the round after; when the outlet answers both go", async () => {
+  let down = true;
+  const h = await harness({
+    start: "2026-11-30T15:20:45Z", files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") + level("AMD", "stop", 100, "cross_down") },
+    deliver: (_text, n) => (down ? { undelivered: SEND_FAILED } : { sent: [`telegram:${100 + n}`] }),
+  });
+  h.source.tables.us.set("NVDA", us(169, "2026-11-30T15:20:44Z"));
+  h.source.tables.us.set("AMD", us(99, "2026-11-30T15:20:44Z"));
+  await h.wall.advance(0);
+  await until("both first sends", () => h.sent.length === 2);
+  await h.wall.advance(20_000);
+  await until("a round", () => h.sent.length === 3);
+  await h.wall.advance(0);
+  assert.equal(h.sent.length, 3, "the round stops at its first failure");
+  assert.match(h.sent[2].text, /^late: .*\nNVDA /);
+  down = false;
+  await h.wall.advance(20_000);
+  await until("both late", () => h.sent.length === 5);
+  assert.deepEqual(h.sent.slice(3).map((s) => s.text.split("\n")[1].split(" ")[0]), ["NVDA", "AMD"], "in their order");
+  await until("two records", async () => (await h.alertRecords()).filter((r) => r.kind === "delivered").length === 2);
+  assert.deepEqual((await h.alertRecords()).filter((r) => r.kind === "delivered").map((r) => r.retried), [SEND_FAILED, SEND_FAILED]);
+  await h.watch.dispose();
+});
+
+test("sends that fail for ten minutes are recorded lost and give their places in the hour's cap back; their one line waits for the outlet and goes once", async () => {
+  const names = Array.from({ length: 7 }, (_, i) => `C${i}`);
+  const wall = new WallClock("2026-11-30T15:00:00Z");
+  let down = true;
+  const tries: number[] = [];
+  const got: string[] = [];
+  const h = await harness({
+    start: "", wall, files: { "desk/levels.yml": names.map((s) => level(s, "stop", 100, "cross_down")).join("") },
+    deliver: (text, n) => {
+      if (/^(late: [^\n]*\n)?C0 /.test(text)) tries.push(wall.now());
+      if (down) return { undelivered: SEND_FAILED };
+      got.push(text);
+      return { sent: [`telegram:${100 + n}`] };
+    },
+  });
+  for (const s of names.slice(0, 6)) h.source.tables.us.set(s, us(99, "2026-11-30T14:59:59Z"));
+  h.source.tables.us.set("C6", us(101, "2026-11-30T14:59:59Z"));
+  await wall.advance(0);
+  await until("six first sends", () => h.sent.length === 6);
+  for (let i = 0; i < 119; i++) await wall.advance(5_000);
+  assert.equal(h.lines(/could not be sent/).length, 0, "not yet lost at 9:55");
+  assert.ok(tries.length >= 20 && tries.length <= 31, `tried ${tries.length} times`);
+  for (let i = 1; i < tries.length; i++) assert.ok(tries[i] - tries[i - 1] >= 20_000, "never two tries 20 s apart or less");
+  await wall.advance(5_000);
+  const ids = (await h.alertRecords()).filter((r) => r.kind === "alert").map((r) => r.id as string);
+  await until("six lost records", async () => (await h.alertRecords()).filter((r) => r.kind === "delivered" && r.lost === true).length === 6);
+  const [d] = await deliveredOf(h, ids[0]);
+  assert.deepEqual([d.delivery, d.lost, d.replayed], [{ undelivered: SEND_FAILED }, true, undefined], "recorded at the ten minutes, the line or not");
+  assert.equal(h.watch.status().recent.find((r) => r.symbol === "C0")?.outcome, "undelivered");
+  await wall.advance(5_000);
+  await until("the line's first try", () => h.lines(/could not be sent/).length === 1);
+  const line = "6 alerts could not be sent in 10 minutes: C0 stop 10:00 ET, C1 stop 10:00 ET, C2 stop 10:00 ET, C3 stop 10:00 ET, C4 stop 10:00 ET, and 1 more";
+  assert.equal(h.lines(/could not be sent/)[0], line);
+  const before = tries.length;
+  h.source.tables.us.set("C6", us(99, "2026-11-30T15:10:01Z"));
+  await wall.advance(20_000);
+  await until("C6's record", async () => (await h.alertRecords()).some((r) => r.kind === "alert" && r.symbol === "C6"));
+  const c6 = (await h.alertRecords()).find((r) => r.kind === "alert" && r.symbol === "C6");
+  assert.equal(c6?.decision, "send", "no send left in the hour: the six places are given back");
+  await wall.advance(20_000);
+  assert.equal(h.lines(/could not be sent/).length, 2, "the line is tried again while the outlet is down, once a round");
+  down = false;
+  await wall.advance(20_000);
+  await until("the line", () => got.includes(line));
+  await until("C6 late", () => got.some((t) => /^late: [^\n]*\nC6 /.test(t)));
+  for (let i = 0; i < 12; i++) await wall.advance(5_000);
+  assert.deepEqual(got.filter((t) => t === line), [line], "the line goes once");
+  assert.equal(tries.length, before, "a lost alert is never tried again");
+  await h.watch.dispose();
+});
+
+test("a send the account did not answer is tried twice more, a minute and then two apart, and no more", async () => {
+  const unanswered = "send failed: the account could not be asked: the account did not answer in 30 s";
+  const tries: number[] = [];
+  const wall = new WallClock("2026-11-30T15:20:45Z");
+  const h = await harness({
+    start: "", wall, files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") },
+    deliver: (text) => {
+      if (/^(late: [^\n]*\n)?NVDA /.test(text)) tries.push(wall.now());
+      return { undelivered: unanswered };
+    },
+  });
+  h.source.tables.us.set("NVDA", us(169, "2026-11-30T15:20:44Z"));
+  await wall.advance(0);
+  for (let i = 0; i < 115; i++) await wall.advance(5_000);
+  assert.deepEqual(tries.map((t) => (t - tries[0]) / 1_000), [0, 60, 180], "the first send, then a minute, then two more");
+  await wall.advance(25_000);
+  await until("its lost record", async () => (await h.alertRecords()).some((r) => r.kind === "delivered" && r.lost === true));
+  assert.equal(tries.length, 3);
+  await h.watch.dispose();
+});
+
+test("a send a restart cuts while it waits to be tried again is a plain orphan: the next face sends it late", async () => {
+  const first = await harness({
+    start: "2026-11-30T15:20:45Z", files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") }, deliver: () => ({ undelivered: SEND_FAILED }),
+  });
+  first.source.tables.us.set("NVDA", us(169, "2026-11-30T15:20:44Z"));
+  await first.wall.advance(0);
+  await until("the failed send", () => first.sent.length === 1);
+  await first.wall.advance(5_000);
+  await first.watch.dispose();
+  assert.deepEqual((await first.alertRecords()).map((r) => [r.kind, r.decision]), [["alert", "send"]], "the stop writes nothing for it");
+
+  const wall = new WallClock("2026-11-30T15:24:00Z");
+  const source = new FakeSource(() => wall.now());
+  source.tables.us.set("NVDA", us(169, "2026-11-30T15:23:59Z"));
+  const second = await harness({ start: "", wall, source, home: first.home, root: first.root, pid: 4343 });
+  await wall.advance(0);
+  await until("the replay", () => second.sent.length === 1);
+  assert.equal(second.sent[0].text.split("\n")[0], "late: the face restarted before this alert was sent (raised 10:20 ET)");
+  await until("its record", async () => (await second.alertRecords()).some((r) => r.kind === "delivered"));
+  const [d] = (await second.alertRecords()).filter((r) => r.kind === "delivered");
+  assert.deepEqual([d.delivery, d.replayed], [{ sent: ["telegram:100"] }, true]);
+  await second.watch.dispose();
+});
+
+test("an orphan replayed at the first read whose send fails is tried again with its restart line", async () => {
+  let n = 0;
+  const h = await overLedger([orphan("a-young", "2026-11-30T15:16:45.000Z")], { deliver: (_text, k) => (n++ === 0 ? { undelivered: SEND_FAILED } : { sent: [`telegram:${100 + k}`] }) });
+  await h.wall.advance(0);
+  await until("the first try", () => h.sent.length === 1);
+  await h.wall.advance(0);
+  assert.deepEqual(await deliveredOf(h, "a-young"), []);
+  await h.wall.advance(20_000);
+  await until("the second try", () => h.sent.length === 2);
+  assert.equal(h.sent[1].text.split("\n")[0], "late: the face restarted before this alert was sent (raised 10:16 ET)");
+  await until("its record", async () => (await deliveredOf(h, "a-young")).length === 1);
+  const [d] = await deliveredOf(h, "a-young");
+  assert.deepEqual([d.delivery, d.replayed, d.retried], [{ sent: ["telegram:101"] }, true, SEND_FAILED]);
+  await h.watch.dispose();
+});
+
+test("a batch whose send failed is tried again and recorded once", async () => {
+  let n = 0;
+  const capped = { ...orphan("a-fresh-cap", "2026-11-30T15:16:45.000Z"), decision: "suppressed", suppressed: "cap" };
+  const h = await overLedger([capped], { deliver: (_text, k) => (n++ === 0 ? { undelivered: "the outlet did not answer in 60 s" } : { sent: [`telegram:${100 + k}`] }) });
+  await h.wall.advance(0);
+  h.wall.set("2026-11-30T16:00:00Z");
+  await h.wall.advance(5_000);
+  await until("the batch's first try", () => h.sent.length === 1);
+  await h.wall.advance(0);
+  assert.deepEqual((await h.alertRecords()).filter((r) => r.kind === "batch"), [], "no record while it waits");
+  /* the batch goes on the send chain after its flags' reads, so its failure - and the minute counted from it - can
+   * land at 16:00:00 or, on a slow disk, after the 5 s advance has ended, at 16:00:05: 50 s on, neither is due; 10 s
+   * more, both are */
+  await h.wall.advance(50_000);
+  assert.equal(h.sent.length, 1, "an unanswered send waits a minute");
+  await h.wall.advance(10_000);
+  await until("the second try", () => h.sent.length === 2);
+  assert.equal(h.sent[1].text, h.sent[0].text);
+  await until("the batch record", async () => (await h.alertRecords()).some((r) => r.kind === "batch"));
+  const batches = (await h.alertRecords()).filter((r) => r.kind === "batch");
+  assert.deepEqual(batches.map((b) => [b.alerts, b.delivery]), [[["a-fresh-cap"], { sent: ["telegram:101"] }]]);
+  for (let i = 0; i < 6; i++) await h.wall.advance(5_000);
+  assert.equal(h.sent.length, 2);
+  await h.watch.dispose();
+});
+
+test("while muted, a waiting alert is recorded muted and a waiting batch dropped muted, neither sent", async () => {
+  const h = await harness({
+    start: "2026-11-30T15:20:45Z", files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") }, deliver: () => ({ undelivered: SEND_FAILED }),
+  });
+  h.source.tables.us.set("NVDA", us(169, "2026-11-30T15:20:44Z"));
+  await h.wall.advance(0);
+  await until("the failed send", () => h.sent.length === 1);
+  await writeMute(h.home, { by: "telegram", until: Date.parse("2026-11-30T16:00:00Z") }, () => h.wall.now());
+  await h.wall.advance(20_000);
+  await until("its record", async () => (await h.alertRecords()).some((r) => r.kind === "delivered"));
+  assert.deepEqual((await h.alertRecords()).filter((r) => r.kind === "delivered").map((r) => [r.delivery, r.replayed, r.lost]), [[{ undelivered: "muted" }, undefined, undefined]]);
+  for (let i = 0; i < 6; i++) await h.wall.advance(5_000);
+  assert.equal(h.sent.length, 1, "never tried again");
+  await h.watch.dispose();
+
+  let n = 0;
+  const capped = { ...orphan("a-fresh-cap", "2026-11-30T15:16:45.000Z"), decision: "suppressed", suppressed: "cap" };
+  const b = await overLedger([capped], { deliver: () => (n++ === 0 ? { undelivered: SEND_FAILED } : { sent: ["telegram:1"] }) });
+  await b.wall.advance(0);
+  b.wall.set("2026-11-30T16:00:00Z");
+  await b.wall.advance(5_000);
+  await until("the batch's first try", () => b.sent.length === 1);
+  await writeMute(b.home, { by: "telegram", until: Date.parse("2026-11-30T17:00:00Z") }, () => b.wall.now());
+  await b.wall.advance(20_000);
+  await until("the batch record", async () => (await b.alertRecords()).some((r) => r.kind === "batch"));
+  assert.deepEqual((await b.alertRecords()).filter((r) => r.kind === "batch").map((r) => [r.alerts, r.dropped, r.delivery]), [[["a-fresh-cap"], "muted", undefined]]);
+  assert.equal(b.sent.length, 1);
+  await b.watch.dispose();
+});
+
+test("waiting alerts a muted round records muted give their places in the hour's cap back, as lost ones do", async () => {
+  const names = Array.from({ length: 7 }, (_, i) => `C${i}`);
+  const wall = new WallClock("2026-11-30T15:00:00Z");
+  const h = await harness({
+    start: "", wall, files: { "desk/levels.yml": names.map((s) => level(s, "stop", 100, "cross_down")).join("") },
+    deliver: () => ({ undelivered: SEND_FAILED }),
+  });
+  for (const s of names.slice(0, 6)) h.source.tables.us.set(s, us(99, "2026-11-30T14:59:59Z"));
+  h.source.tables.us.set("C6", us(101, "2026-11-30T14:59:59Z"));
+  await wall.advance(0);
+  await until("six first sends, the hour's cap spent", () => h.sent.length === 6);
+  await writeMute(h.home, { by: "telegram", until: Date.parse("2026-11-30T15:01:00Z") }, () => wall.now());
+  await wall.advance(20_000);
+  await until("six muted records", async () =>
+    (await h.alertRecords()).filter((r) => r.kind === "delivered" && (r.delivery as { undelivered?: string })?.undelivered === "muted").length === 6);
+  wall.set("2026-11-30T15:01:05Z");
+  h.source.tables.us.set("C6", us(99, "2026-11-30T15:01:04Z"));
+  await wall.advance(5_000);
+  await until("C6's record", async () => (await h.alertRecords()).some((r) => r.kind === "alert" && r.symbol === "C6"));
+  const c6 = (await h.alertRecords()).find((r) => r.kind === "alert" && r.symbol === "C6");
+  assert.equal(c6?.decision, "send", "never sent, the six spend none of the hour's cap");
+  await h.watch.dispose();
+});
+
+test("a dispose during a round records nothing more: an alert past its window stays an orphan, and the next face names it", async () => {
+  let mode: "down" | "hang" = "down";
+  let release!: (r: DeliverResult) => void;
+  const h = await overLedger([orphan("a-old", "2026-11-30T15:11:05.000Z"), orphan("a-young", "2026-11-30T15:19:45.000Z")], {
+    deliver: () => (mode === "down" ? { undelivered: SEND_FAILED } : new Promise<DeliverResult>((done) => { release = done; })),
+  });
+  await h.wall.advance(0);
+  await until("both replays tried", () => h.sent.length === 2);
+  await h.wall.advance(15_000);
+  mode = "hang";
+  await h.wall.advance(5_000);
+  await until("a-young tried as a-old passes its window", () => h.sent.length === 3);
+  assert.match(h.sent[2].text, /raised 10:19 ET/);
+  const disposed = h.watch.dispose();
+  release({ undelivered: SEND_FAILED });
+  await disposed;
+  await new Promise((done) => setTimeout(done, 50));
+  assert.deepEqual((await h.alertRecords()).filter((r) => r.kind === "delivered"), [], "no lost record once dispose began");
+
+  const again = await harness({ start: "2026-11-30T15:22:00Z", home: h.home, root: h.root, pid: 4343 });
+  again.source.tables.us.set("NVDA", us(175, "2026-11-30T15:21:59Z"));
+  await read(again);
+  await until("the next face's lines", () => again.sent.length === 2);
+  assert.deepEqual(again.sent.map((s) => s.text.split("\n")[0]), [
+    "late: the face restarted before this alert was sent (raised 10:19 ET)", "1 alert raised before a restart was never sent: NVDA stop 10:11 ET",
+  ]);
+  await again.watch.dispose();
+});
+
+test("a dispose during the first read's orphans leaves the lost ones unrecorded, for the next face", async () => {
+  let release!: (r: DeliverResult) => void;
+  const h = await overLedger([orphan("a-young", "2026-11-30T15:16:45.000Z"), orphan("a-old", "2026-11-30T14:50:45.000Z")], {
+    deliver: () => new Promise<DeliverResult>((done) => { release = done; }),
+  });
+  await h.wall.advance(0);
+  await until("the replay", () => h.sent.length === 1);
+  const disposed = h.watch.dispose();
+  release({ sent: ["telegram:100"] });
+  await disposed;
+  await new Promise((done) => setTimeout(done, 50));
+  assert.deepEqual((await h.alertRecords()).filter((r) => r.kind === "delivered").map((r) => [r.id, r.replayed]), [["a-young", true]], "the replay went and is recorded");
+  assert.equal(h.sent.length, 1, "no lost line once dispose began");
+  const again = await harness({ start: "2026-11-30T15:22:00Z", home: h.home, root: h.root, pid: 4343 });
+  again.source.tables.us.set("NVDA", us(175, "2026-11-30T15:21:59Z"));
+  await read(again);
+  await until("the lost line", () => again.sent.length === 1);
+  assert.equal(again.sent[0].text, "1 alert raised before a restart was never sent: NVDA stop 09:50 ET");
+  await again.watch.dispose();
+});
+
+test("an orphan's lost line that fails is owed: tried again until the outlet answers, then once", async () => {
+  let down = true;
+  const got: string[] = [];
+  const h = await overLedger([orphan("a-old", "2026-11-30T14:50:45.000Z")], {
+    deliver: (text) => {
+      if (down) return { undelivered: SEND_FAILED };
+      got.push(text);
+      return { sent: ["telegram:1"] };
+    },
+  });
+  await h.wall.advance(0);
+  await until("the lost record", async () => (await deliveredOf(h, "a-old")).length === 1);
+  await h.wall.advance(20_000);
+  assert.equal(h.lines(/never sent/).length, 2, "tried again 20 s on");
+  down = false;
+  await h.wall.advance(20_000);
+  await until("the line", () => got.length === 1);
+  for (let i = 0; i < 8; i++) await h.wall.advance(5_000);
+  assert.deepEqual(got, ["1 alert raised before a restart was never sent: NVDA stop 09:50 ET"]);
+  await h.watch.dispose();
+});
+
+test("a face that loses the lease drops its waiting sends to the face that took it, one log line each", async () => {
+  const h = await harness({
+    start: "2026-11-30T15:20:45Z", files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") }, deliver: () => ({ undelivered: SEND_FAILED }),
+    alive: () => true,
+  });
+  h.source.tables.us.set("NVDA", us(169, "2026-11-30T15:20:44Z"));
+  await h.wall.advance(0);
+  await until("the failed send", () => h.sent.length === 1);
+  /* the alert's record is appended on its own chain: on a slow disk it lands after the send */
+  await until("the alert's record", async () => (await h.alertRecords()).some((r) => r.kind === "alert"));
+  const id = (await h.alertRecords()).find((r) => r.kind === "alert")?.id as string;
+  await h.wall.advance(5_000);
+  await writeFile(join(deskDir(h.home), WATCH_LEASE_FILE), `${JSON.stringify({ pid: 999, since: new Date(h.wall.now()).toISOString(), beat: new Date(h.wall.now()).toISOString() })}\n`);
+  await h.wall.advance(25_000);
+  assert.equal(h.watch.status().state, "held-elsewhere");
+  assert.equal(h.logs.filter((l) => l.includes(`drops the alert ${id} (NVDA stop)`)).length, 1);
+  const tries = h.sent.filter((s) => s.text.startsWith("late: ")).length;
+  for (let i = 0; i < 12; i++) await h.wall.advance(5_000);
+  assert.equal(h.sent.filter((s) => s.text.startsWith("late: ")).length, tries, "never tried again here");
+  await h.watch.dispose();
+});
+
+/* ---------- a reason a restart cut: closed at the first read with one line under its alert ---------- */
+
+/** An alert of `pass` like {@link orphan}'s, from a US move rule: it gets a why turn. */
+const moveHit = (id: string, t: string, pass = PASS): Record<string, unknown> =>
+  ({ ...orphan(id, t), pass, key: "rule:watch-nvda:NVDA", label: "watch-nvda", trigger: { type: "move", rule: "watch-nvda", pct: 5 } });
+/** The annotated records in the ledger, each without its `t`. */
+const annotatedOf = async (h: Harness): Promise<Record<string, unknown>[]> =>
+  (await h.alertRecords()).filter((r) => r.kind === "annotated").map(({ t: _t, ...r }) => r);
+
+test("a check a restart cut is closed at the first read: one line under its alert, an annotated record restart, and only once", async () => {
+  const hit = orphan("a-1", "2026-11-30T15:00:45.000Z");
+  const h = await overLedger([hit, deliveredLine("a-1", "2026-11-30T15:00:46.000Z", [555]), annotationLine(["a-1"], "2026-11-30T15:00:47.000Z")]);
+  await read(h);
+  await until("the line", () => h.sent.length === 1);
+  const line = "a restart cut the desk's check of NVDA stop 10:00 ET; reply to the alert to ask again";
+  assert.deepEqual(h.sent[0], { text: line, opts: { kind: "alert", replyTo: "telegram:555", what: "line" } });
+  await until("the record", async () => (await annotatedOf(h)).length === 1);
+  assert.deepEqual(await annotatedOf(h), [{ kind: "annotated", pass: PASS, sessionId: "session-annotation-1", outcome: "restart", sent: ["telegram:100"], text: line }]);
+  const alone = alertText(hit as unknown as AlertHit, h.wall.now(), "none");
+  assert.equal(h.watch.contextFor("telegram:100"), `${alone}\n\nannotation:\n${line}`, "a reply to the line carries its alert");
+  assert.equal(h.watch.contextFor("telegram:555"), `${alone}\n\nannotation:\n${line}`, "and a reply to the alert the line");
+  assert.deepEqual([h.posts, h.notes], [[], []], "nothing posted, nothing noted");
+  await h.watch.dispose();
+
+  const again = await harness({ start: "2026-11-30T15:22:00Z", home: h.home, root: h.root, pid: 4343 });
+  again.source.tables.us.set("NVDA", us(175, "2026-11-30T15:21:59Z"));
+  await read(again);
+  await again.wall.advance(5_000);
+  assert.deepEqual(again.sent, [], "once a pass: its record is the idempotence");
+  assert.equal((await annotatedOf(again)).length, 1);
+  await again.watch.dispose();
+});
+
+test("a cut line that fails is tried again, its pass closed only once it goes; one whose hour runs out first is closed with the record alone", async () => {
+  let down = true;
+  const h = await overLedger([
+    moveHit("a-0", "2026-11-30T14:20:50.000Z", "p-000000000000"), deliveredLine("a-0", "2026-11-30T14:20:51.000Z", [400]),
+    { t: "2026-11-30T14:20:55.000Z", kind: "annotation", pass: "p-000000000000", alerts: ["a-0"], result: "opened", sessionId: "session-old" },
+    orphan("a-1", "2026-11-30T15:00:45.000Z"), deliveredLine("a-1", "2026-11-30T15:00:46.000Z", [555]), annotationLine(["a-1"], "2026-11-30T15:00:47.000Z"),
+  ], { deliver: (_text, n) => (down ? { undelivered: SEND_FAILED } : { sent: [`telegram:${100 + n}`] }) });
+  await read(h);
+  await until("the first line tried", () => h.sent.length === 1);
+  await h.wall.advance(0);
+  assert.equal(h.sent.length, 1, "the account failed the first: the second waits for a round");
+  assert.deepEqual(await annotatedOf(h), [], "a line that failed, or waits, closes nothing");
+  await h.wall.advance(10_000);
+  await until("the older one's record, its hour out", async () => (await annotatedOf(h)).length === 1);
+  down = false;
+  await h.wall.advance(10_000);
+  await until("both records", async () => (await annotatedOf(h)).length === 2);
+  assert.deepEqual((await annotatedOf(h)).map((r) => [r.pass, r.outcome, r.sent]), [["p-000000000000", "restart", []], [PASS, "restart", ["telegram:101"]]]);
+  for (let i = 0; i < 6; i++) await h.wall.advance(5_000);
+  assert.equal(h.lines(/watch-nvda 09:20 ET/).length, 1, "the older line tried once");
+  assert.equal(h.lines(/NVDA stop 10:00 ET/).length, 1, "the younger one sent once, at the round after the quiet");
+  await h.watch.dispose();
+});
+
+test("a why turn a restart cut says reason; one cut over an hour ago gets its record alone, no line", async () => {
+  const h = await overLedger([
+    moveHit("a-0", "2026-11-30T13:00:45.000Z", "p-000000000000"), deliveredLine("a-0", "2026-11-30T13:00:46.000Z", [400]),
+    { t: "2026-11-30T13:00:47.000Z", kind: "annotation", pass: "p-000000000000", alerts: ["a-0"], result: "opened", sessionId: "session-old" },
+    moveHit("a-1", "2026-11-30T15:05:45.000Z"), deliveredLine("a-1", "2026-11-30T15:05:46.000Z", [555]), annotationLine(["a-1"], "2026-11-30T15:05:47.000Z"),
+  ]);
+  await read(h);
+  await until("both records", async () => (await annotatedOf(h)).length === 2);
+  assert.deepEqual(h.sent, [{ text: "a restart cut the desk's reason for NVDA watch-nvda 10:05 ET; reply to the alert to ask again", opts: { kind: "alert", replyTo: "telegram:555", what: "line" } }]);
+  assert.deepEqual((await annotatedOf(h)).map((r) => [r.pass, r.sessionId, r.outcome, r.sent]), [
+    ["p-000000000000", "session-old", "restart", []],
+    [PASS, "session-annotation-1", "restart", ["telegram:100"]],
+  ]);
+  await h.watch.dispose();
+});
+
+test("a post a stop cut before it opened - a delivered alert that promised a reason, named by no annotation - is closed the same way", async () => {
+  const hit = moveHit("a-1", "2026-11-30T15:15:45.000Z");
+  const h = await overLedger([hit, { ...deliveredLine("a-1", "2026-11-30T15:15:46.000Z", [555]), note: "why" }]);
+  await read(h);
+  await until("the line", () => h.sent.length === 1);
+  const line = "a restart cut the desk's reason for NVDA watch-nvda 10:15 ET; reply to the alert to ask again";
+  assert.deepEqual(h.sent[0], { text: line, opts: { kind: "alert", replyTo: "telegram:555", what: "line" } });
+  await until("the record", async () => (await annotatedOf(h)).length === 1);
+  assert.deepEqual(await annotatedOf(h), [{ kind: "annotated", pass: PASS, sessionId: "", outcome: "restart", sent: ["telegram:100"], text: line }]);
+  const both = `${alertText(hit as unknown as AlertHit, h.wall.now(), "none")}\n\nannotation:\n${line}`;
+  assert.equal(h.watch.contextFor("telegram:100"), both, "with no annotation record, a reply to the line finds the alert by its pass");
+  assert.equal(h.watch.contextFor("telegram:555"), both, "and a reply to the alert the line");
+  await h.watch.dispose();
+});
+
+test("a delivered alert whose record names no note is not guessed at: nothing is sent or recorded", async () => {
+  const h = await overLedger([moveHit("a-1", "2026-11-30T15:15:45.000Z"), deliveredLine("a-1", "2026-11-30T15:15:46.000Z", [555])]);
+  await read(h);
+  await h.wall.advance(5_000);
+  assert.deepEqual(h.sent, []);
+  assert.deepEqual(await annotatedOf(h), []);
+  await h.watch.dispose();
+});
+
+test("a delivered record keeps the note its alert ended with: why before a why turn, follows before a plan check, none for neither", async () => {
+  const h = await harness({
+    start: "2026-11-30T15:20:45Z",
+    files: {
+      "desk/levels.yml": level("NVDA", "stop", 170, "cross_down"),
+      "desk/rules.yml": "- id: amd-move\n  kind: move_pct\n  symbols: [AMD]\n  move_pct: 4\n- id: intc-quiet\n  kind: move_pct\n  symbols: [INTC]\n  move_pct: 4\n  annotate: false\n",
+    },
+  });
+  h.source.tables.us.set("NVDA", us(171, "2026-11-30T15:20:44Z", 172));
+  h.source.tables.us.set("AMD", us(100, "2026-11-30T15:20:44Z", 100));
+  h.source.tables.us.set("INTC", us(20, "2026-11-30T15:20:44Z", 20));
+  await h.wall.advance(0);
+  await until("the first poll", () => h.source.calls.length === 1);
+  h.source.tables.us.set("NVDA", us(169, "2026-11-30T15:21:03Z", 172));
+  h.source.tables.us.set("AMD", us(90, "2026-11-30T15:21:03Z", 100));
+  h.source.tables.us.set("INTC", us(18, "2026-11-30T15:21:03Z", 20));
+  await h.wall.advance(20_000);
+  await until("three delivered records", async () => (await h.alertRecords()).filter((r) => r.kind === "delivered").length === 3);
+  const records = await h.alertRecords();
+  const noteOf = (symbol: string): unknown => {
+    const id = records.find((r) => r.kind === "alert" && r.symbol === symbol)?.id;
+    return records.find((r) => r.kind === "delivered" && r.id === id)?.note;
+  };
+  assert.deepEqual([noteOf("NVDA"), noteOf("AMD"), noteOf("INTC")], ["follows", "why", undefined]);
+  await h.watch.dispose();
+});
+
+test("a refused post answered once dispose has begun is not recorded, and the next face closes its pass with the line", async () => {
+  let refuse!: (r: PostResult) => void;
+  const first = await harness({
+    start: "2026-11-30T15:20:45Z", files: { "desk/levels.yml": level("NVDA", "stop", 170, "cross_down") },
+    post: () => new Promise<PostResult>((done) => { refuse = done; }),
+  });
+  first.source.tables.us.set("NVDA", us(169, "2026-11-30T15:20:44Z"));
+  await first.wall.advance(0);
+  await until("the post", () => first.posts.length === 1);
+  const disposed = first.watch.dispose();
+  refuse({ refused: "error", line: "the desk could not annotate this alert: the desk is shut down" });
+  await disposed;
+  await new Promise((done) => setTimeout(done, 50));
+  const records = await first.alertRecords();
+  assert.deepEqual(records.filter((r) => r.kind === "annotation"), [], "the refusal the stop brought is not recorded");
+  assert.equal(records.find((r) => r.kind === "delivered")?.note, "follows");
+  assert.equal(first.sent.length, 1, "nor its line sent");
+
+  const second = await harness({ start: "2026-11-30T15:22:00Z", home: first.home, root: first.root, pid: 4343 });
+  second.source.tables.us.set("NVDA", us(169, "2026-11-30T15:21:59Z"));
+  await read(second);
+  await until("the line", () => second.sent.length === 1);
+  assert.deepEqual(second.sent[0], { text: "a restart cut the desk's check of NVDA stop 10:20 ET; reply to the alert to ask again", opts: { kind: "alert", replyTo: "telegram:100", what: "line" } });
+  await second.watch.dispose();
 });
 
 /* ---------- the lease ---------- */
@@ -1138,6 +1716,7 @@ test("levels.yml edited while the face runs is reloaded on the next tick; a brok
   await h.wall.advance(5_000);
   await until("the changed line", () => h.sent.length === 1);
   assert.equal(h.sent[0].text, `desk/levels.yml changed (sha256 ${sha(edited).slice(0, 8)}): 4 loaded`);
+  assert.deepEqual(h.sent[0].opts, { kind: "alert", what: "notice" }, "the watch's own line");
 
   await writeFile(path, "- symbol: NVDA\n\tkind: stop\n");
   await utimes(path, new Date(), new Date(Date.now() + 20_000));
@@ -1231,7 +1810,7 @@ test("a refused annotation post sends its line once a day as a reply", async () 
   h.source.tables.us.set("NVDA", us(169, "2026-11-30T15:21:00Z"));
   await h.wall.advance(20_000);
   await until("the line", () => h.sent.length === 2);
-  assert.deepEqual(h.sent[1], { text: line, opts: { kind: "alert", replyTo: "telegram:100" } });
+  assert.deepEqual(h.sent[1], { text: line, opts: { kind: "alert", replyTo: "telegram:100", what: "notice" } });
   h.source.tables.us.set("AMD", us(99, "2026-11-30T15:21:20Z"));
   await h.wall.advance(20_000);
   await until("the second post", () => h.posts.length === 2);
@@ -1685,6 +2264,10 @@ test("a US move alert's post is a why post: its alert, its headlines since its r
   assert.ok(text.includes("Headlines for NVDA:\n- 08:05 ET · Reuters · Nvidia cuts its outlook · https://example.com/a"), text);
   assert.ok(text.includes("Filings for NVDA in the last 24 h:\n- 8-K · items 2.02 · accepted 07:00 ET"), text);
   assert.ok(!text.includes("0001045810-26-000009"), "a filing accepted 30 hours ago is left out");
+  /* the headlines and filings inside one news-data fence right under the outside line, the instructions after it */
+  const fence = new RegExp(`\\n${WHY_OUTSIDE_LINE.replace(/\./g, "\\.")}\\n<<<news-data ([0-9a-f]{16})>>>\\nHeadlines for NVDA:\\n[^]*\\nFilings for NVDA in the last 24 h:\\n- 8-K [^\\n]*\\n<<<end \\1>>>\\n\\n`).exec(text);
+  assert.ok(fence !== null, text);
+  assert.ok(!text.includes("Stories gravit pushed"), "no story pushed: no block");
   assert.ok(text.endsWith(WHY_INSTRUCTIONS), "the instructions close it");
   assert.ok(sec.urls.some((u) => u.includes("CIK0001045810")), "the filings were read from SEC");
   assert.deepEqual([(post.source as { kind: string }).kind, (post.source as { symbol: string }).symbol], ["alert", "NVDA"]);
@@ -2072,4 +2655,377 @@ test("a fold of an A-share alert and a US move is one why post: the A share's he
   assert.ok(text.endsWith(WHY_INSTRUCTIONS));
   assert.ok(sec.urls.every((u) => !u.includes("600519")), "an A share is never asked of SEC");
   await h.watch.dispose();
+});
+
+/* ---------- the lessons: the memory asked after a price alert is sent (memory plan 2b, task 3) ---------- */
+
+const HELD_NVDA = "- symbol: NVDA\n  qty: 100\n  avg_cost: 120.5\n";
+const nvdaRule = (id: string, pct: number, extra = ""): string => `- id: ${id}\n  kind: move_pct\n  symbols: [NVDA]\n  move_pct: ${pct}\n${extra}`;
+const BLOCK = "Your own lessons on NVDA, not advice:\n· red line (don't): \"no adds into a gap down\" · fired 1 · followed 1 · overridden 0";
+const NOTE = "Your own lessons on NVDA, not advice:\n· red line (don't): \"no adds into a gap down\"\nrecall r-1";
+const ANSWER: AlertLessonsAnswer = { phone: BLOCK, note: NOTE, key: "NVDA:2026-11-30:no-adds|" };
+
+/** A recording `lessons`: each hit it was asked, what the watch had sent and recorded by then, and `answer`'s reply. */
+function lessonsFake(answer: (hit: AlertHit, n: number) => Promise<AlertLessonsAnswer | undefined>): {
+  fn: (hit: AlertHit) => Promise<AlertLessonsAnswer | undefined>; calls: { hit: AlertHit; sentBefore: number; outcome: string | undefined }[]; watch?: WatchHandle; sent?: Harness["sent"];
+} {
+  const fake = {
+    calls: [] as { hit: AlertHit; sentBefore: number; outcome: string | undefined }[],
+    watch: undefined as WatchHandle | undefined,
+    sent: undefined as Harness["sent"] | undefined,
+    fn: (hit: AlertHit) => {
+      fake.calls.push({ hit, sentBefore: fake.sent?.length ?? -1, outcome: fake.watch?.status().recent.find((r) => r.id === hit.id)?.outcome });
+      return answer(hit, fake.calls.length - 1);
+    },
+  };
+  return fake;
+}
+
+/** A harness at 15:20:45Z holding NVDA, its rules `rules`, NVDA's first print 165 against a 175 close (-5.7%). */
+async function moveHarness(rules: string, o: Omit<Partial<HarnessOpts>, "lessons"> & { lessons: ReturnType<typeof lessonsFake> }): Promise<Harness> {
+  const fake = o.lessons;
+  const h = await harness({ start: "2026-11-30T15:20:45Z", files: { "desk/holdings.yml": HELD_NVDA, "desk/rules.yml": rules }, ...o, lessons: fake.fn });
+  fake.watch = h.watch;
+  fake.sent = h.sent;
+  h.source.tables.us.set("NVDA", us(165, "2026-11-30T15:20:44Z", 175));
+  return h;
+}
+const telegram7 = (_text: string, n: number): DeliverResult => ({ sent: [n === 0 ? "telegram:7" : `telegram:${100 + n}`] });
+const lessonLines = (h: Harness): string[] => h.logs.filter((l) => l.startsWith("gravit-face: desk: watch lessons:"));
+
+test("a held name's move alert: lessons is asked after its delivery, its block goes as a reply under it, then the conversation is told", async () => {
+  const fake = lessonsFake(async () => ANSWER);
+  const h = await moveHarness(nvdaRule("nvda-move", 4), { lessons: fake, deliver: telegram7 });
+  await h.wall.advance(0);
+  await until("the block", () => h.sent.length === 2);
+  await until("the lessons note", () => h.notes.length === 2);
+  /* the record goes on the ledger's own append chain, which no send, ask or note waits for: wait for it */
+  await until("the alert record", async () => (await h.alertRecords()).some((r) => r.kind === "alert"));
+  assert.equal(fake.calls.length, 1);
+  const [call] = fake.calls;
+  const alert = (await h.alertRecords()).find((r) => r.kind === "alert");
+  assert.equal(call.hit.id, alert?.id);
+  assert.deepEqual([call.hit.symbol, call.hit.decision, call.hit.trigger.type], ["NVDA", "send", "move"]);
+  assert.deepEqual([call.sentBefore, call.outcome], [1, "sent"], "asked once the alert was sent and its delivery recorded");
+  assert.deepEqual(h.sent[1], { text: BLOCK, opts: { kind: "alert", replyTo: "telegram:7", what: "lessons" } });
+  assert.deepEqual(h.notes[1], { kind: "alert", alert: alert?.id, symbol: "NVDA", lessons: true, text: NOTE });
+  await until("the post", () => h.posts.length === 1);
+  assert.equal(h.posts[0].replyTo, "telegram:7", "the annotation post still replies to the alert");
+  await h.watch.dispose();
+  assert.deepEqual(lessonLines(h), []);
+});
+
+test("an urgent rule's block goes urgent; an alert the outlet queued gets its block with no reply", async () => {
+  const urgent = lessonsFake(async () => ANSWER);
+  const u = await moveHarness(nvdaRule("nvda-move", 4, "  urgent: true\n"), { lessons: urgent, deliver: telegram7 });
+  await u.wall.advance(0);
+  await until("the block", () => u.sent.length === 2);
+  assert.deepEqual(u.sent[1].opts, { kind: "urgent", replyTo: "telegram:7", what: "lessons" });
+  await until("the note", () => u.notes.length === 2);
+  await u.watch.dispose();
+
+  const queued = lessonsFake(async () => ANSWER);
+  const q = await moveHarness(nvdaRule("nvda-move", 4), { lessons: queued, deliver: () => ({ queued: true }) });
+  await q.wall.advance(0);
+  await until("the block", () => q.sent.length === 2);
+  assert.deepEqual(q.sent[1], { text: BLOCK, opts: { kind: "alert", what: "lessons" } });
+  await until("the note", () => q.notes.length === 2);
+  assert.equal(q.notes[1].kind === "alert" && q.notes[1].lessons, true, "a queued block is not refused: noted");
+  await q.watch.dispose();
+});
+
+test("a note with no block is noted and nothing more is sent; an answer of nothing sends and notes nothing", async () => {
+  const noteOnly = lessonsFake(async () => ({ note: NOTE, key: ANSWER.key }));
+  const h = await moveHarness(nvdaRule("nvda-move", 4), { lessons: noteOnly, deliver: telegram7 });
+  await h.wall.advance(0);
+  await until("the lessons note", () => h.notes.length === 2);
+  await h.watch.dispose();
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(h.notes[1], { kind: "alert", alert: noteOnly.calls[0].hit.id, symbol: "NVDA", lessons: true, text: NOTE });
+
+  const nothing = lessonsFake(async () => undefined);
+  const n = await moveHarness(nvdaRule("nvda-move", 4), { lessons: nothing, deliver: telegram7 });
+  await n.wall.advance(0);
+  await until("the ask", () => nothing.calls.length === 1);
+  await until("the post", () => n.posts.length === 1);
+  await n.watch.dispose();
+  assert.equal(n.sent.length, 1);
+  assert.equal(n.notes.length, 1, "the alert's own note alone");
+});
+
+test("one block per key a day: a refused block is not marked and the next hit sends again; one that went is neither sent nor noted again", async () => {
+  /* two rules on NVDA fire in one pass: two alerts, two asks, one key */
+  const rules = nvdaRule("nvda-move", 4) + nvdaRule("nvda-big", 5);
+  const refusedFirst = lessonsFake(async () => ANSWER);
+  const r = await moveHarness(rules, { lessons: refusedFirst, deliver: (_t, n) => (n === 2 ? { undelivered: "paused" } : { sent: [`telegram:${100 + n}`] }) });
+  await r.wall.advance(0);
+  await until("both blocks", () => r.sent.length === 4);
+  await r.watch.dispose();
+  assert.equal(refusedFirst.calls.length, 2);
+  assert.deepEqual(r.sent.slice(2).map((s) => s.text), [BLOCK, BLOCK], "the refused block, then the second hit's");
+  assert.deepEqual(r.sent[3].opts, { kind: "alert", replyTo: "telegram:101", what: "lessons" }, "under the second alert");
+  const rNotes = r.notes.filter((x) => x.kind === "alert" && x.lessons === true);
+  assert.deepEqual(rNotes.map((x) => x.kind === "alert" && x.alert), [refusedFirst.calls[1].hit.id], "noted once, for the block that went");
+
+  const sentFirst = lessonsFake(async () => ANSWER);
+  const s = await moveHarness(rules, { lessons: sentFirst, deliver: (_t, n) => ({ sent: [`telegram:${100 + n}`] }) });
+  await s.wall.advance(0);
+  await until("both asks", () => sentFirst.calls.length === 2);
+  await until("the block", () => s.sent.length === 3);
+  await s.watch.dispose();
+  assert.equal(s.sent.length, 3, "the second hit's block is not sent");
+  assert.equal(s.notes.filter((x) => x.kind === "alert" && x.lessons === true).length, 1, "nor noted");
+});
+
+test("lessons is not asked for a held, refused, capped, filed, batched or replayed alert", async () => {
+  const off = lessonsFake(async () => ANSWER);
+  const o = await moveHarness(nvdaRule("nvda-move", 4), { lessons: off });
+  await writeOff(o.home, { by: "terminal" }, () => o.wall.now());
+  await o.wall.advance(0);
+  await until("the record", async () => (await o.alertRecords()).some((x) => x.kind === "alert"));
+  await o.watch.dispose();
+  assert.equal((await o.alertRecords()).find((x) => x.kind === "alert")?.suppressed, "off");
+  assert.equal(off.calls.length, 0, "OFF");
+
+  const muted = lessonsFake(async () => ANSWER);
+  const m = await moveHarness(nvdaRule("nvda-move", 4), { lessons: muted });
+  await writeMute(m.home, { by: "telegram", until: Date.parse("2026-11-30T16:00:00Z") }, () => m.wall.now());
+  await m.wall.advance(0);
+  await until("the record", async () => (await m.alertRecords()).some((x) => x.kind === "alert"));
+  await m.watch.dispose();
+  assert.equal((await m.alertRecords()).find((x) => x.kind === "alert")?.suppressed, "muted");
+  assert.equal(muted.calls.length, 0, "MUTE");
+
+  const refused = lessonsFake(async () => ANSWER);
+  const u = await moveHarness(nvdaRule("nvda-move", 4), { lessons: refused, deliver: () => ({ undelivered: "paused" }) });
+  await u.wall.advance(0);
+  await until("the delivery record", async () => (await u.alertRecords()).some((x) => x.kind === "delivered"));
+  await u.watch.dispose();
+  assert.equal(refused.calls.length, 0, "an undelivered alert");
+
+  /* eight levels at once: six sent and asked, two capped; the cap's batch at 10:00 asks nothing */
+  const names = Array.from({ length: 8 }, (_, i) => `C${i}`);
+  const capped = lessonsFake(async () => undefined);
+  const c = await harness({ start: "2026-11-30T14:30:05Z", files: { "desk/levels.yml": names.map((x) => level(x, "stop", 100, "cross_down")).join("") }, lessons: capped.fn });
+  for (const x of names) c.source.tables.us.set(x, us(90, "2026-11-30T14:30:01Z"));
+  await c.wall.advance(0);
+  await until("six alerts", () => c.sent.length === 6);
+  await until("six asks", () => capped.calls.length === 6);
+  c.wall.set("2026-11-30T14:59:58Z");
+  await c.wall.advance(5_000);
+  await until("the batch", () => c.sent.length === 7);
+  await c.watch.dispose();
+  assert.deepEqual(capped.calls.map((x) => x.hit.symbol), names.slice(0, 6), "the capped two and the batch asked nothing");
+
+  const replayed = lessonsFake(async () => ANSWER);
+  const late = await overLedger([orphan("a-late", "2026-11-30T15:16:45.000Z")], { lessons: replayed.fn });
+  await late.wall.advance(0);
+  await until("the replay's record", async () => (await deliveredOf(late, "a-late")).length === 1);
+  await late.watch.dispose();
+  assert.equal(replayed.calls.length, 0, "a late replay");
+
+  const filed = lessonsFake(async () => ANSWER);
+  const sec = fakeSec();
+  sec.filings.push({ accession: "0001045810-26-000001", accepted: "2026-11-20T16:05:00.000Z" });
+  const f = await harness({
+    start: "2026-11-30T14:00:00Z", files: { "desk/holdings.yml": HELD_NVDA, "desk/rules.yml": "- id: filing\n  kind: filing\n  symbols: holdings\n  forms: [8-K]\n" },
+    edgar: { fetch: sec.fetch, userAgent: "ops@example.com" }, lessons: filed.fn,
+  });
+  await f.wall.advance(0);
+  await until("the seed", async () => {
+    try {
+      return (await readFile(join(deskDir(f.home), FILINGS_FILE), "utf8")).includes("seeded");
+    } catch {
+      return false;
+    }
+  });
+  await until("the poll's end", () => f.watch.status().filings.seeded === 1 || f.watch.status().filings.lastPollAt !== undefined);
+  sec.filings.unshift({ accession: "0001045810-26-000002", accepted: "2026-11-30T10:05:12.000Z" });
+  await f.wall.advance(300_000);
+  await until("the filing alert", () => f.sent.length === 1, 10_000);
+  await until("its delivery record", async () => (await f.alertRecords()).some((x) => x.kind === "delivered"));
+  await f.watch.dispose();
+  assert.equal(filed.calls.length, 0, "a filing");
+});
+
+test("lessons that reject or throw cost one line each, and the pass's post goes as without them", async () => {
+  const rejects = lessonsFake(async () => { throw new Error("the memory fell over"); });
+  const r = await moveHarness(nvdaRule("nvda-move", 4), { lessons: rejects, deliver: telegram7 });
+  await r.wall.advance(0);
+  await until("the post", () => r.posts.length === 1);
+  await until("the line", () => lessonLines(r).length === 1);
+  await r.watch.dispose();
+  assert.deepEqual(lessonLines(r), ["gravit-face: desk: watch lessons: the memory fell over"]);
+  assert.equal(r.posts[0].replyTo, "telegram:7");
+  assert.equal(r.sent.length, 1);
+  assert.equal(r.notes.length, 1);
+
+  const throws = lessonsFake(() => { throw new Error("thrown at once"); });
+  const t = await moveHarness(nvdaRule("nvda-move", 4), { lessons: throws, deliver: telegram7 });
+  await t.wall.advance(0);
+  await until("the post", () => t.posts.length === 1);
+  await until("the line", () => lessonLines(t).length === 1);
+  await t.watch.dispose();
+  assert.deepEqual(lessonLines(t), ["gravit-face: desk: watch lessons: thrown at once"]);
+  assert.equal(t.sent.length, 1);
+});
+
+test("lessons that never settle hold no alert, no post and no dispose", async () => {
+  const hangs = lessonsFake(() => new Promise<AlertLessonsAnswer | undefined>(() => {}));
+  const h = await moveHarness(nvdaRule("nvda-move", 4) + nvdaRule("nvda-big", 5), { lessons: hangs, deliver: telegram7 });
+  await h.wall.advance(0);
+  await until("both alerts", () => h.sent.length === 2);
+  await until("the post", () => h.posts.length === 1);
+  assert.equal(hangs.calls.length, 2, "the second alert went while the first ask hung");
+  assert.equal(h.posts[0].source && (h.posts[0].source as { count?: number }).count, 2, "one post over both");
+  const started = Date.now();
+  const keep = setInterval(() => {}, 100); // the bound's own timer is unref'd: hold the loop open while it runs
+  await h.watch.dispose();
+  clearInterval(keep);
+  const took = Date.now() - started;
+  assert.ok(took < 1_000, `dispose took ${took} ms: it waited on the ask`);
+  assert.equal(h.watch.status().state, "stopped");
+});
+
+test("with an ask in flight at dispose, the send chain and the ledger still settle before the lease is released", async () => {
+  let release!: (r: DeliverResult) => void;
+  const hangs = lessonsFake(() => new Promise<AlertLessonsAnswer | undefined>(() => {}));
+  /* the first alert is sent and its ask hangs; the second alert's send is held until dispose has begun */
+  const h = await moveHarness(nvdaRule("nvda-move", 4) + nvdaRule("nvda-big", 5), {
+    lessons: hangs,
+    deliver: (_text, n) => (n === 1 ? new Promise<DeliverResult>((done) => { release = done; }) : { sent: [`telegram:${100 + n}`] }),
+  });
+  await h.wall.advance(0);
+  await until("the first ask and the held send", () => hangs.calls.length === 1 && h.sent.length === 2);
+  const started = Date.now();
+  const keep = setInterval(() => {}, 100); // the bound's own timer is unref'd: hold the loop open while it runs
+  const disposed = h.watch.dispose();
+  release({ sent: ["telegram:101"] });
+  await disposed;
+  clearInterval(keep);
+  const took = Date.now() - started;
+  assert.ok(took < 1_000, `dispose took ${took} ms: it waited on the ask`);
+  const records = await h.alertRecords();
+  const delivered = records.filter((r) => r.kind === "delivered").map((r) => r.delivery);
+  assert.deepEqual(delivered, [{ sent: ["telegram:100"] }, { sent: ["telegram:101"] }], "the held send settled and its record was written before dispose resolved");
+  await assert.rejects(readFile(join(deskDir(h.home), WATCH_LEASE_FILE)), "the lease is released");
+  assert.equal(h.watch.status().state, "stopped");
+});
+
+test("lessons that answer after dispose began send and note nothing", async () => {
+  let answer!: (a: AlertLessonsAnswer) => void;
+  const slow = lessonsFake(() => new Promise<AlertLessonsAnswer | undefined>((done) => { answer = done; }));
+  const h = await moveHarness(nvdaRule("nvda-move", 4), { lessons: slow, deliver: telegram7 });
+  await h.wall.advance(0);
+  await until("the ask", () => slow.calls.length === 1);
+  const disposed = h.watch.dispose();
+  answer(ANSWER);
+  await disposed;
+  await new Promise((done) => setTimeout(done, 20));
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.notes.length, 1, "the alert's own note alone");
+});
+
+test("one block a phoneKey a day: a later alert with the same lessons but other untold ones sends no block and is still noted", async () => {
+  const rules = nvdaRule("nvda-move", 4) + nvdaRule("nvda-big", 5);
+  const first: AlertLessonsAnswer = { phone: BLOCK, phoneKey: "NVDA:2026-11-30:no-adds", note: NOTE, key: "NVDA:2026-11-30:no-adds|" };
+  const second: AlertLessonsAnswer = { ...first, note: `${NOTE}\ncould not be checked on NVDA: x-need needs market`, key: "NVDA:2026-11-30:no-adds|x-need" };
+  const fake = lessonsFake(async (_hit, n) => (n === 0 ? first : second));
+  const h = await moveHarness(rules, { lessons: fake, deliver: (_t, n) => ({ sent: [`telegram:${100 + n}`] }) });
+  await h.wall.advance(0);
+  await until("both asks", () => fake.calls.length === 2);
+  await until("both notes", () => h.notes.filter((x) => x.kind === "alert" && x.lessons === true).length === 2);
+  await until("the post", () => h.posts.length === 1);
+  await h.watch.dispose();
+  assert.deepEqual(h.sent.map((s) => s.text).filter((t) => t === BLOCK), [BLOCK], "the block went once");
+  const notes = h.notes.filter((x) => x.kind === "alert" && x.lessons === true).map((x) => x.kind === "alert" && x.text);
+  assert.deepEqual(notes, [first.note, second.note]);
+});
+
+test("a block whose own deliver throws: one watch lessons line, nothing noted, not marked, and the pass goes on", async () => {
+  const rules = nvdaRule("nvda-move", 4) + nvdaRule("nvda-big", 5);
+  const fake = lessonsFake(async () => ANSWER);
+  const h = await moveHarness(rules, {
+    lessons: fake,
+    deliver: (_t, n) => { if (n === 2) throw new Error("the outlet broke"); return { sent: [`telegram:${100 + n}`] }; },
+  });
+  await h.wall.advance(0);
+  await until("both blocks tried", () => h.sent.length === 4);
+  await until("the post", () => h.posts.length === 1);
+  await until("the second note", () => h.notes.filter((x) => x.kind === "alert" && x.lessons === true).length === 1);
+  await h.watch.dispose();
+  assert.deepEqual(lessonLines(h), ["gravit-face: desk: watch lessons: the outlet broke"]);
+  assert.deepEqual(h.sent.slice(2).map((s) => s.text), [BLOCK, BLOCK], "not marked: the second alert's block went");
+  const noted = h.notes.filter((x) => x.kind === "alert" && x.lessons === true).map((x) => x.kind === "alert" && x.alert);
+  assert.deepEqual(noted, [fake.calls[1].hit.id], "the thrown block noted nothing");
+});
+
+test("a throw while the ask begins costs one line and none of the pass's other sends", async () => {
+  const rules = nvdaRule("nvda-move", 4) + nvdaRule("nvda-big", 5);
+  const fake = lessonsFake(async () => undefined);
+  /* the first send's answer throws the second time it is asked whether it was sent - the ask's own asking, the
+   * delivery record's being the first */
+  let asked = 0;
+  const odd = new Proxy({ sent: ["telegram:100"] }, {
+    has: (target, key) => { if (key === "sent" && ++asked === 2) throw new Error("odd answer"); return key in target; },
+  });
+  const h = await moveHarness(rules, { lessons: fake, deliver: (_t, n) => (n === 0 ? (odd as DeliverResult) : { sent: [`telegram:${100 + n}`] }) });
+  await h.wall.advance(0);
+  await until("both alerts", () => h.sent.length === 2);
+  await until("the post", () => h.posts.length === 1);
+  await until("the line", () => lessonLines(h).length === 1);
+  await h.watch.dispose();
+  assert.deepEqual(lessonLines(h), ["gravit-face: desk: watch lessons: odd answer"]);
+  assert.equal(h.sent.length, 2, "the second alert still went");
+});
+
+/* ---------- a reply's context with lessons (memory plan 2b, the final wave) ---------- */
+
+/** A harness whose NVDA move alert went as telegram:7 and its lessons block as telegram:101, the note made. */
+async function lessonsSentHarness(answer: () => Promise<AlertLessonsAnswer | undefined> = async () => ANSWER): Promise<{ h: Harness; hit: AlertHit }> {
+  const fake = lessonsFake(answer);
+  const h = await moveHarness(nvdaRule("nvda-move", 4), { lessons: fake, deliver: telegram7 });
+  await h.wall.advance(0);
+  await until("the ask", () => fake.calls.length === 1);
+  await until("the post", () => h.posts.length === 1);
+  /* the record goes on the ledger's own append chain, which neither the ask nor the post waits for */
+  await until("the alert record", async () => (await h.alertRecords()).some((r) => r.kind === "alert"));
+  const hit = (await h.alertRecords()).find((r) => r.kind === "alert") as unknown as AlertHit;
+  return { h, hit };
+}
+
+test("a reply to the lessons block carries the alert's text as sent, then the lessons note", async () => {
+  const { h, hit } = await lessonsSentHarness();
+  await until("the lessons note", () => h.notes.length === 2);
+  assert.equal(h.sent[1].text, BLOCK);
+  assert.equal(h.watch.contextFor("telegram:101"), `${alertText(hit, h.wall.now(), "none")}\n\nlessons:\n${NOTE}`);
+  await h.watch.dispose();
+});
+
+test("a reply to the alert's own message carries its lessons note after its annotation, or after its text with none", async () => {
+  const { h, hit } = await lessonsSentHarness();
+  await until("the lessons note", () => h.notes.length === 2);
+  const text = alertText(hit, h.wall.now(), "none");
+  assert.equal(h.watch.contextFor("telegram:7"), `${text}\n\nlessons:\n${NOTE}`, "no annotation yet");
+  await until("the annotation record", async () => (await h.alertRecords()).some((r) => r.kind === "annotation"));
+  h.watch.noteAnnotated({ t: new Date(h.wall.now()).toISOString(), kind: "annotated", pass: hit.pass, sessionId: "s", outcome: "ended", sent: ["telegram:900"], text: "It fell on guidance." });
+  assert.equal(h.watch.contextFor("telegram:7"), `${text}\n\nannotation:\nIt fell on guidance.\n\nlessons:\n${NOTE}`);
+  await h.watch.dispose();
+});
+
+test("an alert with no lessons note: a reply to it carries what it did before", async () => {
+  const { h, hit } = await lessonsSentHarness(async () => undefined);
+  assert.equal(h.watch.contextFor("telegram:7"), alertText(hit, h.wall.now(), "none"));
+  assert.equal(h.watch.contextFor("telegram:101"), undefined, "no block went");
+  await h.watch.dispose();
+});
+
+test("past the watch's memory the block's id answers nothing", async () => {
+  const { h } = await lessonsSentHarness();
+  await until("the lessons note", () => h.notes.length === 2);
+  assert.ok(h.watch.contextFor("telegram:101") !== undefined);
+  await h.watch.dispose();
+  (h.wall as unknown as { t: number }).t += 48 * 3_600_000 + 1;
+  assert.equal(h.watch.contextFor("telegram:101"), undefined);
+  assert.equal(h.watch.contextFor("telegram:7"), undefined);
 });

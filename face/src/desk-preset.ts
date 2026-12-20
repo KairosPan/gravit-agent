@@ -1,5 +1,5 @@
 // face/src/desk-preset.ts
-/** The desk's preset, `gravit-desk`: Gravit on the desk, informing from the phone and the clock and
+/** The desk's preset, `gravit-desk`: gravit on the desk, informing from the phone and the clock and
  * never ordering (docs/superpowers/specs/2026-10-19-always-on-gravit-design.md §5.3).
  *
  * The desk session joins a preset of its own, which the face declares from memory: no `bots/` directory
@@ -9,7 +9,7 @@
  *   date section and the scoped `gravit:desk` section, and neither the role list nor the cycle contract:
  *   a preset carries one contract or the other, and plugins/gravit.js refuses a row with both.
  * - `plugins/bot.js` in its MASK-ONLY mode, `{ maskOnly: true, allow: DESK_ALLOW }` with no persona. It
- *   registers no persona section, so the deployment's global persona prefix - Gravit's - stays; the desk
+ *   registers no persona section, so the deployment's global persona prefix - gravit's - stays; the desk
  *   sees {@link DESK_ALLOW} ∩ the tree, re-expanded after every tool change exactly as a bot's mask is.
  *
  * NO SHELL. The desk runs unattended on text it does not control (web results, filings, forwarded
@@ -22,7 +22,7 @@
  * the rules) into a URL it opens. Keys stay out - the guard reads no key file or dot-file and refuses any call
  * that carries a secret - and every fetch that reaches dispatch is a `desk-fetch` line in the ledger.
  *
- * The two desk tools, `desk_quotes` and `desk_state`, and `web_fetch` are not in this composition. An allow
+ * The three desk tools, `desk_quotes`, `desk_state` and `desk_headlines`, and `web_fetch` are not in this composition. An allow
  * mask filters what the preset's own layer registers too, and `tools.restrict` refuses to name such a tool, so a
  * row here could not offer them past the mask; they are registered into each desk agent's own layer instead,
  * which no restriction filters (docs/superpowers/plans/2026-10-20-desk-p1-bridge.md, Global
@@ -33,7 +33,7 @@
  * annotation run.
  *
  * DECLARED AFTER BOOT, like the bots and the role presets (src/roles.ts `rolePresetDefinition`, D20/B1)
- * and unlike Gravit's default. `bootFace` calls {@link declareDeskPreset} right after `declareBots`, and
+ * and unlike gravit's default. `bootFace` calls {@link declareDeskPreset} right after `declareBots`, and
  * the role presets right after it, once the tree has settled: activation is EAGER (NEW
  * packages/preset/agent-preset-registry/src/index.ts:80-118) and a mount failure is final, so a static
  * overlay row would mount the mask before the MCP rows' tools exist. `bootFace` then refuses the boot, as
@@ -65,20 +65,24 @@ const BIN = "gravit-face";
 export { DESK_PRESET };
 
 /** What a desk session may see, in this order (the plan's Global Constraints): file read and edit,
- * search, skills, web search, its own todos, and the live market reads of the alpaca-kit MCP server
- * under whatever name the operator mounts it (`mcp__*__<raw>`, expanded by plugins/bot.js). Writes stay:
+ * search, skills, web search, its own todos, the live market reads of the alpaca-kit MCP server
+ * under whatever name the operator mounts it (`mcp__*__<raw>`, expanded by plugins/bot.js), `read_through`, and
+ * two reads of the face's own `mcp-market` row (src/market-row.ts): `market_explore`, the market's list of what
+ * trades, and `market_candles`, its price bars - named in full, the row's server name being the face's. A name
+ * the tree lacks (no market row mounted) is one warning at the mask's mount, never a refusal. Writes stay:
  * the session's sandbox keeps them to `desk/journal/` and the temp areas, an escalation asking the
  * operator; the face's desk guard (src/desk-tools.ts `installDeskGuard`) denies a desk turn's write of an
  * instruction file and its read outside the repository or of a key file; and the face's instruction-chain
  * fence (src/desk-session.ts) refuses a desk turn while an instruction file sits there. Absent by design:
  * the shell and its background-job tools (NO SHELL, in the header), every order and account tool, the
  * question tool, goals, delegation (`subagent*`, `send_message`, `interrupt_agent`, `list_agents`,
- * `workflow`, `ralph`, the room's `dispatch`, every `agent_<bin>`), the AKShare tools, and the bed-backed
+ * `workflow`, `ralph`, the room's `dispatch`, every `agent_<bin>`), the AKShare tools, `market_wencai`, and the bed-backed
  * reads (`market_snapshot`, `screen`, `breadth`). Frozen, and pinned name for name by
  * tests/desk-preset.test.ts: whatever is added here reaches every unattended desk turn. */
 export const DESK_ALLOW: readonly string[] = Object.freeze([
   "read", "write", "edit", "read_image", "glob", "grep", "str_replace_editor", "skill", "web_search", "todo_write",
   "mcp__*__earnings", "mcp__*__daily_bars", "mcp__*__calendar", "mcp__*__corp_actions", "read_through",
+  "mcp__market__market_explore", "mcp__market__market_candles",
 ]);
 
 /** `plugins/bot.js` as the mask row's `name`, defined in src/roles.ts beside {@link GRAVIT_PLUGIN_URL}
@@ -91,8 +95,8 @@ export { BOT_PLUGIN_URL };
 export function deskPresetDefinition(options: { desk: string }): PresetDefinition {
   return {
     id: DESK_PRESET,
-    name: "Gravit · desk",
-    description: "Gravit on the desk: informs from the phone and the clock, never orders",
+    name: "gravit · desk",
+    description: "gravit on the desk: informs from the phone and the clock, never orders",
     plugins: [
       { id: GRAVIT_ROW_ID, name: GRAVIT_PLUGIN_URL, config: { desk: options.desk } },
       { id: "desk-mask", name: BOT_PLUGIN_URL, config: { maskOnly: true, allow: [...DESK_ALLOW] } },

@@ -1,5 +1,5 @@
 /** `/data/market/<read>` (plan A2 Task 5): the market's public reads and its push channel through the face, on the
- * proxy core the account's half is built on (src/upstream-proxy.ts) — eight exact routes, each read at the market's
+ * proxy core the account's half is built on (src/upstream-proxy.ts) — nine exact routes, each read at the market's
  * own `/api/<read>` with its rebuilt query, the market not answering as 503 `unreachable` with a kept answer re-served
  * stale, a disabled `mcp-market` row disabling the market half alone, and the stream piped from `/api/stream` with
  * its follows posted to `/api/stream/markets`. The market and the account are stub servers on ephemeral loopback
@@ -62,14 +62,14 @@ const register = (): { routes: WebRoute[]; registrar: { register(route: WebRoute
   return { routes, registrar: { register: (route: WebRoute) => { routes.push(route); } } };
 };
 
-test("mounts eight routes under /data/market and nothing else", () => {
+test("mounts nine routes under /data/market and nothing else", () => {
   const { routes, registrar } = register();
   const proxy = registerMarketProxy(registrar, { url: "http://127.0.0.1:9" });
   assert.deepEqual(routes.map((r) => `${r.kind} ${r.path}`), [
     "exact /data/market/explore", "exact /data/market/quotes", "exact /data/market/candles", "exact /data/market/book",
-    "exact /data/market/trades", "exact /data/market/sources", "exact /data/market/stream", "exact /data/market/stream/markets",
+    "exact /data/market/trades", "exact /data/market/sources", "exact /data/market/options", "exact /data/market/stream", "exact /data/market/stream/markets",
   ]);
-  const names = ["explore", "quotes", "candles", "book", "trades", "sources"] as const;
+  const names = ["explore", "quotes", "candles", "book", "trades", "sources", "options"] as const;
   assert.deepEqual(MARKET_READS.map((r) => [r.face, r.upstream]), names.map((n) => [`/data/market/${n}`, `/api/${n}`]));
   for (const [i, n] of names.entries()) {
     const r = MARKET_READS[i]!;
@@ -79,11 +79,11 @@ test("mounts eight routes under /data/market and nothing else", () => {
   }
   /* the market's own tables, the values the account's public reads had before plan A2's Task 7 removed them */
   assert.deepEqual(MARKET_QUERY, {
-    explore: ["tab", "q", "key", "sort", "limit", "scope", "source"], quotes: ["pairs"], candles: ["venue", "symbol", "interval", "range", "before", "since", "limit"],
-    book: ["venue", "symbol", "depth"], trades: ["venue", "symbol", "limit"], sources: [],
+    explore: ["tab", "q", "key", "sort", "limit", "scope", "source", "asset", "form", "region"], quotes: ["pairs"], candles: ["venue", "symbol", "interval", "range", "before", "since", "limit"],
+    book: ["venue", "symbol", "depth"], trades: ["venue", "symbol", "limit"], sources: [], options: ["underlying", "venue", "expiry"],
   });
-  assert.deepEqual(MARKET_TTL_MS, { explore: 20_000, quotes: 3_000, candles: 30_000, book: 2_000, trades: 2_000, sources: 30_000 });
-  assert.deepEqual(MARKET_ABORT_MS, { explore: 10_000, quotes: 7_000, candles: 25_000, book: 7_000, trades: 7_000, sources: 7_000 });
+  assert.deepEqual(MARKET_TTL_MS, { explore: 20_000, quotes: 3_000, candles: 30_000, book: 2_000, trades: 2_000, sources: 30_000, options: 15_000 });
+  assert.deepEqual(MARKET_ABORT_MS, { explore: 10_000, quotes: 7_000, candles: 25_000, book: 7_000, trades: 7_000, sources: 7_000, options: 25_000 });
   assert.equal(MARKET_READS[1]!.long?.get("pairs"), 2_000, "pairs keeps its own 2 000");
   assert.ok(!routes.some((r) => /account/.test(r.path)), "nothing under the market says account");
   proxy.dispose();
@@ -112,10 +112,14 @@ test("a read goes to the market's own path with its rebuilt query", async () => 
       "/api/trades?venue=okx&symbol=BTC%2FUSDT&limit=50",
       "/api/quotes?pairs=china%7C600519",
     ]);
+    const opt = await call(routes, "/data/market/options?underlying=BTC&venue=deribit");
+    assert.equal(opt.status, 200);
+    assert.equal((await call(routes, "/data/market/options?underlying=BTC&venue=deribit&x=1")).status, 400, "another query name is refused");
+    assert.ok(market.seen.some((s) => s.path === "/api/options?underlying=BTC&venue=deribit"), "the options read is forwarded");
     const foreign = await call(routes, "/data/market/explore?q=BTC", { host: "127.0.0.1:3090", origin: "https://evil.example" });
     assert.equal(foreign.status, 403, "the fence");
     assert.equal((await call(routes, "/data/market/explore", HOST, "POST")).status, 405);
-    assert.equal(market.seen.length, 5);
+    assert.equal(market.seen.length, 6);
   } finally {
     await market.close();
   }
@@ -270,5 +274,44 @@ test("the source directory and source filters reach their upstreams without mixi
     assert.equal(upstream.seen.length, 5, "the OKX answer is cached separately from Robinhood's");
   } finally {
     market.dispose(); account.dispose(); await upstream.close();
+  }
+});
+
+test("forwards asset, form and region on explore", async () => {
+  const upstream = await stub((_q, res) => json(res, 200, { ok: true, items: [] }));
+  const { routes, registrar } = register();
+  const market = registerMarketProxy(registrar, { url: upstream.url });
+  const account = registerAccountProxy(registrar, { url: upstream.url });
+  try {
+    const want = { asset: "crypto", form: "perp", region: "us", source: "kalshi,polymarket" };
+    for (const [base, path] of [["/data/market/explore", "/api/explore"], ["/data/account/connected/explore", "/api/account/connected/explore"]] as const) {
+      const before = upstream.seen.length;
+      const answer = await call(routes, `${base}?asset=crypto&form=perp&region=us&source=kalshi%2Cpolymarket`);
+      assert.equal(answer.status, 200, base);
+      assert.equal(upstream.seen.length, before + 1, `${base} asked its upstream once`);
+      const seen = new URL(upstream.seen.at(-1)!.path, "http://x");
+      assert.equal(seen.pathname, path);
+      /* the values compared decoded: a comma may arrive as %2C */
+      assert.deepEqual(Object.fromEntries(seen.searchParams), want, `${base} passes the four unchanged`);
+      assert.equal((await call(routes, `${base}?asset=crypto&asset=stocks`)).status, 400, `${base}: a second asset`);
+      assert.equal(upstream.seen.length, before + 1, `${base}: the refused read never reaches the upstream`);
+    }
+  } finally {
+    market.dispose(); account.dispose(); await upstream.close();
+  }
+});
+
+test("the candles read in-process answers what its route would, from the same cache", async () => {
+  const upstream = await stub((_q, res) => json(res, 200, { ok: true, candles: [{ t: 1, o: 1, h: 1, l: 1, c: 1 }] }));
+  const { routes, registrar } = register();
+  const market = registerMarketProxy(registrar, { url: upstream.url });
+  try {
+    const query = "venue=cboe&symbol=NVDA&interval=1d&range=6M";
+    const routed = await call(routes, `/data/market/candles?${query}`);
+    assert.equal(routed.status, 200);
+    assert.deepEqual(await market.candles(query), { status: 200, body: routed.body });
+    assert.deepEqual(upstream.seen.map((s) => s.path), [`/api/candles?${query}`], "asked once: the in-process read is served from the route's cache");
+  } finally {
+    market.dispose(); await upstream.close();
   }
 });

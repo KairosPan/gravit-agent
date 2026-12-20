@@ -4,7 +4,7 @@
  * helpers it calls:
  *
  *   public-markets.ts   Listing, ListingsQuery, EventsQuery, Settlement, PublicSource, KEEP_MS, publicNo, holdBackMs, readAtOf, readLike
- *   stream-hub.ts       BOOK_TOP, HubQuote, HubBook, HubTick, HubRange, SinceCut, MarketHub, HubRing, joinHubs (and streamOf, for hubCovers)
+ *   stream-hub.ts       BOOK_TOP, HubQuote, HubBook, HubTick, HubRange, SinceCut, MarketHub, HubRing (and streamOf, for hubCovers)
  *   prices.ts           Price
  *   china.ts            CHINA_ID
  *   public-stocks.ts    CBOE_DELAY_MS, US_STOCKS_ID, cboeQuoteInSession, usSession, usLineAt (and usSessionWords, usClosedWords)
@@ -14,7 +14,6 @@
 import type { Refusal } from "../../core/errors.ts";
 import { no } from "../refuse.ts";
 import { et, etDate, nextRegularSession, regularSession, usPhaseAt, usSessionFull } from "../account/calendar.ts";
-import type { ExploreItem } from "../live/explore.ts";
 import type { Candle, CandleInterval, CandlePage, CandleWindow, Market, MarketSession, MarketStats, OrderBook, PublicTrade, SessionClock } from "../live/trade.ts";
 import { bannedNo, bannedUntil, edgeRefused, edgeWords, notTheApi, notTheApiWords, rateLimitedNo, redirectedNo, REGION, type HttpReply } from "../live/types.ts";
 
@@ -70,8 +69,8 @@ export interface PublicSource {
   /** why nothing is traded through this listing itself, when nothing is (Stock Tokens: they trade from a connected wallet's own rows) */
   readOnly?: string | undefined;
   listings(o: ListingsQuery): Promise<Listing[] | Refusal>;
-  /** ONE MARKET'S LINE asked alone, by its own symbol, where the source can answer one market without a search — the US stocks line: one GET
-   * of Cboe at most, where a search of a short ticker reads forty (public-stocks.ts) — or null where it lists no such market now. A paper
+  /** ONE MARKET'S LINE asked alone, by its own symbol, where the source can answer one market without a search — the US stocks line: one
+   * daily read of Nasdaq at most, where a search of a short ticker starts eight (public-stocks.ts) — or null where it lists no such market now. A paper
    * account prices a market it knows by it (live/paper.ts Pricer.find) */
   line?(symbol: string): Promise<Listing | null | Refusal>;
   /** the source's own reader of the markets someone is looking at now, in the venues' streams' shape (the US stocks line's background
@@ -335,30 +334,6 @@ export interface HubRing {
   evictedSeq: number;
 }
 
-/** SEVERAL HUBS AS ONE: the venues' streams, and beside them the US shares' background reader (live/us-quotes.ts UsQuoteFeed) — each market
- * asked of the first hub that covers it, every hub's ticks told, all of them closed together. What the paper account and the service ask of
- * one hub they ask of this */
-export function joinHubs(...hubs: MarketHub[]): MarketHub {
-  const of = (source: string, symbol: string): MarketHub | undefined => hubs.find((h) => h.covers(source, symbol));
-  return {
-    covers: (source, symbol) => !!of(source, symbol),
-    want: (source, symbol) => of(source, symbol)?.want(source, symbol) ?? false,
-    hold: (source, symbol, o) => of(source, symbol)?.hold(source, symbol, o) ?? (() => undefined),
-    quote: (source, symbol) => of(source, symbol)?.quote(source, symbol),
-    book: (source, symbol, depth) => of(source, symbol)?.book(source, symbol, depth),
-    trades: (source, symbol, limit) => of(source, symbol)?.trades(source, symbol, limit) ?? [],
-    since: (source, symbol, seq, cut) => of(source, symbol)?.since(source, symbol, seq, cut) ?? { trades: 0, seq: 0 },
-    confirmed: async (source, symbol, maxAgeMs, waitMs) => of(source, symbol)?.confirmed(source, symbol, maxAgeMs, waitMs),
-    pricesOnly: (source, symbol) => of(source, symbol)?.pricesOnly?.(source, symbol) === true,
-    ring: (source, symbol, after) => of(source, symbol)?.ring?.(source, symbol, after) ?? { trades: [], evictedSeq: 0 },
-    onTick: (fn) => {
-      const offs = hubs.map((h) => h.onTick(fn));
-      return () => offs.forEach((off) => off());
-    },
-    close: () => hubs.forEach((h) => h.close()),
-  };
-}
-
 /** a coin pair as an exchange's listing names it (BTC/USD) — spot only, never a derivative's `:` */
 const PAIR = /^([A-Z0-9]{1,20})\/([A-Z0-9]{1,10})$/;
 /** a Hyperliquid perpetual (BTC-PERP), and a HIP-3 deployer's (io:ANTH-PERP) */
@@ -452,10 +427,18 @@ export const cboeQuoteInSession = (nowMs: number): boolean => nextRegularSession
  * line now carries account/calendar.ts usSessionFull, which says the phase too) */
 export const usSession = (nowMs: number): MarketSession => regularSession(nowMs);
 
-/** the words a line carries while the market is out of its session and the price is Cboe's (the close) */
-function usClosedWords(session: MarketSession): string {
+/** the source a close line names: Nasdaq's last regular close, where no real-time quote answered (a copy of the market's NASDAQ_CLOSE_FROM) */
+export const NASDAQ_CLOSE_FROM = "Nasdaq · close";
+
+/** whose close a close line's price is, by the close's own instant — and that its day's change is from the close before that one, not from
+ * the last close before now as a real-time line's is (a copy of the market's closeWords) */
+const closeWords = (closeAt: number): string => `the price is Nasdaq's close of ${etDate(closeAt)}, its change from the close before`;
+
+/** the words a line carries while the market is out of its session: that it is closed and when it opens, and — for a close line, its close's
+ * instant `closeAt` given — whose close the price is */
+function usClosedWords(session: MarketSession, closeAt?: number): string {
   const opens = session.opensAt ? Date.parse(session.opensAt) : NaN;
-  return `the US stock market is closed${Number.isFinite(opens) ? `: it opens ${etDate(opens)}, 09:30 New York` : ""}; Cboe's quote is from the close`;
+  return `the US stock market is closed${Number.isFinite(opens) ? `: it opens ${etDate(opens)}, 09:30 New York` : ""}${closeAt !== undefined ? `; ${closeWords(closeAt)}` : ""}`;
 }
 
 const PHASE_WORDS: Partial<Record<string, string>> = { pre: "pre-market trading", after: "after-hours trading", overnight: "the overnight session" };
@@ -467,22 +450,25 @@ function etClock(ms: number): string {
   return `${String(Math.floor(t.minutes / 60)).padStart(2, "0")}:${String(t.minutes % 60).padStart(2, "0")}`;
 }
 
-/** The words a line carries outside the regular session (none inside it): which phase is on and until when, and whose price it is — a
- * real-time source's quote from that phase; or, where the real-time price is not from the phase that is on or is older than SAID_LIVE_MS
- * (Nasdaq's last trade is taken however old: a share that has not traded since the close), that source's last trade or quote and when, in
- * which phase; or Cboe's close where no real-time source answered. Closed — or overnight for a share not traded then — usClosedWords.
- * `quoteAt` is the price's own time, `now` the listing's */
-function usSessionWords(session: MarketSession, quoteFrom: string, quoteAt?: number, now?: number): string | undefined {
-  if (session.open) return undefined;
+/** The words a line carries: outside the regular session, which phase is on and until when, and whose price it is — a real-time source's
+ * quote from that phase; or, where the real-time price is not from the phase that is on or is older than SAID_LIVE_MS (Nasdaq's last trade
+ * is taken however old: a share that has not traded since the close), that source's last trade or quote and when, in which phase; or, where
+ * no real-time source answered, Nasdaq's close and of which day (a close line: quoteFrom NASDAQ_CLOSE_FROM, `quoteAt` the close's instant).
+ * Closed — or overnight for a share not traded then — usClosedWords. Inside the regular session, a real-time line carries none and a close
+ * line that no real-time quote answered. `quoteAt` is the price's own time, `now` the listing's. A copy of the market's usSessionWords
+ * (account/test/unit/us-words-parity.test.ts proves it) */
+export function usSessionWords(session: MarketSession, quoteFrom: string, quoteAt?: number, now?: number): string | undefined {
+  const closeAt = quoteFrom === NASDAQ_CLOSE_FROM ? quoteAt : undefined;
+  if (session.open) return closeAt !== undefined ? `no real-time quote answered: ${closeWords(closeAt)}` : undefined;
   const phase = PHASE_WORDS[session.phase ?? ""];
   const ends = session.phaseEndsAt ? Date.parse(session.phaseEndsAt) : NaN;
   const opens = session.opensAt ? Date.parse(session.opensAt) : NaN;
   // overnight, a share is traded only where Robinhood's 24-hour market priced it (extendedHours): for any other, the market is closed
-  if (!phase || !Number.isFinite(ends) || (session.phase === "overnight" && !session.extendedHours)) return usClosedWords(session);
+  if (!phase || !Number.isFinite(ends) || (session.phase === "overnight" && !session.extendedHours)) return usClosedWords(session, closeAt);
   const until = `${phase} is on until ${etClock(ends)} New York`;
   const opening = Number.isFinite(opens) ? `; the regular session opens ${etDate(opens)}, 09:30 New York` : "";
   const who = quoteFrom === ROBINHOOD_FROM ? "Robinhood" : quoteFrom === NASDAQ_FROM ? "Nasdaq" : undefined;
-  if (!who) return `${until}, but no real-time quote answered: Cboe's quote is from the close${opening}`;
+  if (!who) return `${until}, but no real-time quote answered${closeAt !== undefined ? `: ${closeWords(closeAt)}` : ""}${opening}`;
   if (quoteAt === undefined || (usPhaseAt(quoteAt) === session.phase && (now ?? quoteAt) - quoteAt <= SAID_LIVE_MS)) return `${until}: the price is ${who}'s real-time quote${opening}`;
   const day = now !== undefined && etDate(now) === etDate(quoteAt) ? "" : ` on ${etDate(quoteAt)}`;
   return `${until}: the price is ${who}'s ${who === "Nasdaq" ? "last trade" : "quote"} at ${etClock(quoteAt)} New York${day} (${PHASE_NAMES[usPhaseAt(quoteAt)] ?? usPhaseAt(quoteAt)})${opening}`;

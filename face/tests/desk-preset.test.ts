@@ -11,13 +11,17 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { load } from "js-yaml";
 import { Context } from "@deepseek-ai/cordis";
 import { entryListProblem, type PresetDefinition } from "@deepseek-ai/dsh-agent-preset-registry";
 import {
   BOT_PLUGIN_URL, DESK_ALLOW, DESK_PRESET, declareDeskPreset, deskPresetDefinition, deskRosterProblem,
 } from "../src/desk-preset.ts";
-import { BOT_PLUGIN_URL as ROLES_BOT_PLUGIN_URL, GRAVIT_PLUGIN_URL } from "../src/roles.ts";
+import { BOT_PLUGIN_URL as ROLES_BOT_PLUGIN_URL, GRAVIT_PLUGIN_URL, ROLES_ROOT } from "../src/roles.ts";
+import { BOTS_ROOT } from "../src/overlay.ts";
 import { declarePreset } from "../src/bot-presets.ts";
 import { validateBotConfig } from "../plugins/bot.js";
 import { validateGravitConfig } from "../plugins/gravit.js";
@@ -68,16 +72,52 @@ test("DESK_ALLOW names no order, approval, goal, delegation or A-share tool", ()
     assert.ok(DESK_ALLOW.every((name) => !name.includes(banned)), banned);
 });
 
+/* 问财 (market_wencai) is gravit's conversation's and its workers': the desk's mask admits it under no server name. */
+test("the desk holds no 问财 tool", () => {
+  assert.ok(DESK_ALLOW.every((name) => !name.endsWith("market_wencai")));
+});
+
 /* The plan's Global Constraints list, verbatim and in its order. Every name reaches every unattended desk
  * turn, and the desk reads text it does not control, so the list is pinned name for name: a shell (`bash`,
  * or the `job_*` tools that serve its background jobs) beside readable key files and an open network would
  * be an exfiltration path, and a later edit must not add one back quietly. */
-test("DESK_ALLOW is exactly the plan's 15 names, in order - no shell, no job tools - and cannot be changed at run time", () => {
+test("DESK_ALLOW is exactly the plan's 17 names, in order - no shell, no job tools - and cannot be changed at run time", () => {
   assert.deepEqual([...DESK_ALLOW], [
     "read", "write", "edit", "read_image", "glob", "grep", "str_replace_editor", "skill", "web_search", "todo_write",
     "mcp__*__earnings", "mcp__*__daily_bars", "mcp__*__calendar", "mcp__*__corp_actions", "read_through",
+    "mcp__market__market_explore", "mcp__market__market_candles",
   ]);
   assert.equal(Object.isFrozen(DESK_ALLOW), true);
+});
+
+/* Who holds the memory's tools (memory-connect plan 1): gravit's workers, unmasked, and the conversation, by
+ * name - never the desk, a bot or a role. A debate member is a bot's preset, read-only, so it holds none either. */
+test("the desk holds no memory tool", () => {
+  assert.equal(DESK_ALLOW.length, 17);
+  assert.ok(DESK_ALLOW.every((n) => !n.includes("memory_")));
+});
+
+test("no bot and no role names a memory tool", () => {
+  /** Every `allow` list anywhere in a parsed composition or role file. */
+  const allowsIn = (value: unknown): string[] => {
+    if (Array.isArray(value)) return value.flatMap(allowsIn);
+    if (value === null || typeof value !== "object") return [];
+    return Object.entries(value).flatMap(([key, inner]) =>
+      key === "allow" && Array.isArray(inner) ? inner.map(String) : allowsIn(inner));
+  };
+  const dirs = (root: string) => readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(root, e.name));
+  const files = [
+    ...dirs(BOTS_ROOT).map((dir) => join(dir, "agent.cordis.yml")),
+    ...dirs(ROLES_ROOT).map((dir) => join(dir, "role.yml")),
+  ].filter((file) => existsSync(file));
+  assert.ok(files.length >= 8, `the shipped bots and roles: ${files.length}`);
+  let named = 0;
+  for (const file of files) {
+    const allow = allowsIn(load(readFileSync(file, "utf8")));
+    named += allow.length;
+    assert.deepEqual(allow.filter((name) => name.includes("memory_")), [], file);
+  }
+  assert.ok(named > 0, "the lists were read");
 });
 
 /* Everything the registry and the two plugins would refuse at the mount is refused here first: the
@@ -88,8 +128,8 @@ test("the desk definition: its display fields, both rows on the real plugin file
   const d = deskPresetDefinition({ desk: "Inform; never order." });
   assert.deepEqual(d, {
     id: DESK_PRESET,
-    name: "Gravit · desk",
-    description: "Gravit on the desk: informs from the phone and the clock, never orders",
+    name: "gravit · desk",
+    description: "gravit on the desk: informs from the phone and the clock, never orders",
     plugins: [
       { id: "gravit", name: GRAVIT_PLUGIN_URL, config: { desk: "Inform; never order." } },
       { id: "desk-mask", name: BOT_PLUGIN_URL, config: { maskOnly: true, allow: [...DESK_ALLOW] } },
@@ -100,7 +140,7 @@ test("the desk definition: its display fields, both rows on the real plugin file
   assert.equal(entryListProblem(d.plugins), undefined, "the registry's own validator accepts the composition");
   assert.equal(validateGravitConfig(d.plugins[0].config), undefined, "the gravit row carries the desk contract alone");
   assert.equal(validateBotConfig(d.plugins[1].config), undefined, "the mask row is a valid mask-only row: no persona");
-  assert.equal("persona" in d.plugins[1].config, false, "no persona row: Gravit's own prefix stays");
+  assert.equal("persona" in d.plugins[1].config, false, "no persona row: gravit's own prefix stays");
 });
 
 test("deskPresetDefinition is pure: every call builds fresh rows, and no caller can reach DESK_ALLOW through one", () => {

@@ -1,17 +1,13 @@
 // face/client/js/render/thread.js — the conversation body on host-shaped messages (spec 2026-10-19 §6):
-// bubbles, the three gate cards, receipts and refusals, Gravit's composed answers with their working notes folded,
-// icon-only keys, centred dividers; no tool call is drawn.
+// bubbles, the three gate cards, receipts and refusals, icon-only keys, centred dividers; no tool call is drawn.
 import { esc, attrs, cls } from '../html.js';
 import { setMarkdown, markdownHtml } from './markdown.js';
-import { t, th, wordsEpoch, sayOf } from '../i18n/words.js';
+import { t, th, thn, wordsEpoch, sayOf } from '../i18n/words.js';
 import { icon } from '../icons.js';
 import { divider } from '../time.js';
 import { levelOf, needsAnswer } from '../messages.js';
 import { avatar } from './avatars.js';
 import { senderName } from './rail.js';
-import { composedHtml, composedId } from './lunhui/composed.js';
-import { foldNotes, notesHtml } from './lunhui/notes.js';
-import { viewOf } from '../host/lunhui.js';
 import { sessionRefRuns } from '../composer/draft.js';
 import { chipInner, fileCard } from '../composer/view.js';
 import { metaText, sizeText, isImageSrc } from '../composer/files.js';
@@ -19,6 +15,13 @@ import { maskSpans, maskExcerpt } from '../mask.js';
 import { railView } from '../host/turns-view.js';
 import { reportViews, reportTaskFailure } from '../host/analog.js';
 import { eventTablesHtml } from './event-table.js';
+import { routineCardOf } from '../host/desk-page-view.js';
+import { followCardOf } from '../host/follow-view.js';
+import { routineClosings } from '../host/kinds.js';
+import { tagWords } from '../host/page-tag.js';
+import { gateOf } from '../host/memory-gate.js';
+import { visible } from '../visible.js';
+import { lessonHtml, lessonCount, isRedLine } from './lesson-line.js';
 
 export const chip = (text, tone = 'grey') => `<span class="${cls('chip', tone)}">${esc(text)}</span>`;
 
@@ -31,7 +34,7 @@ export const ticker = sym => `<a class="ticker" href="#/markets/${esc(sym)}">${e
 
 export const withTickers = text => esc(text).replace(/\{\{([A-Z]+)\}\}/g, (_, sym) => ticker(sym));
 
-// Gravit's words carry markdown (render/markdown.js); only a message flagged `markdown` goes through it. setMarkdown and
+// gravit's words carry markdown (render/markdown.js); only a message flagged `markdown` goes through it. setMarkdown and
 // markdownHtml are re-exported for the callers that named them here.
 export { setMarkdown, markdownHtml };
 const prose = m => (m.data?.markdown ? markdownHtml(m.text ?? '') : esc(m.text ?? ''));
@@ -58,6 +61,61 @@ function gateKeys(m, conv, state) {
   return `<div class="keys right">${decline}${key('yes', t('thread.gate.approve'), { ...d, 'data-value': 'allowed-once', ...sign })}</div>`;
 }
 
+// ---- the memory's lessons on a seat card (memory order card, Task 6), drawn only once the face kept a gate for its call id
+// (host/memory-gate.js gateOf). Every string the face or the memory gave — the state's and a fault's words, an order's
+// words, a lesson's words, what an untold lesson needs, what was registered — is made visible, then escaped
+const plain = text => esc(visible(text));
+const dimLine = html => `<div class="dim">${html}</div>`;
+const count = lessonCount;
+const linesOf = g => (Array.isArray(g.lines) ? g.lines : []);
+const lessonsOf = line => (Array.isArray(line?.lessons) ? line.lessons : []);
+// a red line holds the card when the face says so or any lesson drawn is one: a lesson of strength red-line that says dont
+const redLined = g => g.redLine === true || linesOf(g).some(line => lessonsOf(line).some(isRedLine));
+const applies = g => linesOf(g).some(line => lessonsOf(line).length > 0 || count(line?.lessonsMore) > 0);
+
+function memoryLine(line, many) {
+  const parts = [];
+  if (many) parts.push(`<div class="mg-order">${plain(line?.order)}</div>`);
+  if (line?.positionRead === false) parts.push(dimLine(th('thread.memory.noPosition')));
+  if (typeof line?.fault === 'string' && line.fault !== '') parts.push(dimLine(plain(line.fault)));
+  for (const l of lessonsOf(line)) parts.push(lessonHtml(l));
+  if (count(line?.lessonsMore) > 0) parts.push(dimLine(thn('thread.memory.more', count(line.lessonsMore))));
+  for (const u of Array.isArray(line?.untold) ? line.untold : []) {
+    const needs = (Array.isArray(u?.needs) ? u.needs : []).map(visible).join(', ');
+    parts.push(dimLine(th('thread.memory.untold', { needs })));
+  }
+  if (count(line?.untoldMore) > 0) parts.push(dimLine(thn('thread.memory.untoldMore', count(line.untoldMore))));
+  if (typeof line?.registered === 'string' && line.registered !== '') parts.push(dimLine(plain(line.registered)));
+  return parts.length ? `<div class="mg-line">${parts.join('')}</div>` : '';
+}
+
+function memoryHtml(g) {
+  const lines = linesOf(g);
+  const parts = [];
+  if (g.state !== 'checked' && typeof g.words === 'string' && g.words !== '') parts.push(dimLine(plain(g.words)));
+  for (const line of lines) parts.push(memoryLine(line, lines.length > 1));
+  if (g.overridden === true) parts.push(dimLine(th('thread.memory.overridden')));
+  const body = parts.join('');
+  return body ? `<div class="mg">${body}</div>` : '';
+}
+
+// a waiting card's keys under a kept gate: on the rail, a lesson that applies sends the owner to the task's page (no one-click
+// approve there); a red line takes the owner's reason in a form whose key overrides, then approves; else ✗ and ✓ as today
+function memoryKeys(m, conv, g, rail, state) {
+  if (!needsAnswer(m)) return '';
+  const d = { 'data-action': 'answer', 'data-conv': conv.id, 'data-msg': m.id };
+  const decline = key('no', t('thread.gate.decline'), { ...d, 'data-value': 'rejected', 'data-card': m.data?.id });
+  if (rail && (applies(g) || redLined(g))) {
+    return `<div class="keys right mg-open"><a href="#/task/${esc(encodeURIComponent(conv.id))}">${th('thread.memory.openTask')}</a>${decline}</div>`;
+  }
+  if (!redLined(g)) return gateKeys(m, conv, state);
+  const field = (name, label, required) => `<label class="mg-field"><span class="dim">${esc(label)}</span>` +
+    `<input class="input small" type="text"${attrs({ id: `mg-${m.id}-${name}`, 'data-field': name, 'aria-label': label, maxlength: '500', required })}></label>`;
+  return `<div class="mg-override" data-gate="${esc(m.id)}"><div class="mg-ask">${th('thread.memory.overrideAsk')}</div>` +
+    `${field('reason', t('thread.memory.reason'), true)}${field('wrongIf', t('thread.memory.wrongIf'), false)}` +
+    `<div class="keys right">${decline}<button type="button" class="btn-primary small"${attrs({ 'data-action': 'overrideGate', 'data-conv': conv.id, 'data-msg': m.id, 'data-call': m.data?.callId })}>${th('thread.memory.override')}</button></div></div>`;
+}
+
 // every input is named and id'd by the gate and the question (q-<eventId>-<questionId>), so two pending cards asking
 // the same question id are separate radio groups, the app reads the pressed card alone, and a re-render can find a
 // pick or a typed answer again by its id; the free answer is dsh's `custom`, open beside a menu too
@@ -78,16 +136,110 @@ function question(m, conv) {
   return `<div class="card orange question" data-gate="${esc(m.id)}">${blocks}${stateChip(m)}${keys}</div>`;
 }
 
-function body(m, conv, state) {
+// the routine card (desk-page plan 3 Task 3, spec 2026-11-14 §6.5): what the call proposed, its chip from the routines read,
+// ✗ and ✓ while pending, else the settled line; every string as the call or the read gave it, escaped
+function routineChip(c) {
+  switch (c) {
+    case 'new': return chip(t('thread.routine.new'));
+    case 'change': return chip(t('thread.routine.change'));
+    case 'added': return chip(t('thread.routine.added'), 'up');
+    case 'dismissed': return chip(t('thread.routine.dismissed'));
+    case 'replaced': return chip(t('thread.routine.replaced'));
+    case 'expired': return chip(t('thread.routine.expired'));
+    case null: return '';   // no routines read yet: nothing to say
+    default: return chip(t('thread.routine.closed'));
+  }
+}
+function routineLine(line) {
+  switch (line?.kind) {
+    case 'replaces': return t('thread.routine.replaces', { name: line.name });
+    case 'limit': return t('thread.routine.limit');
+    case 'failed': return t('desk.requestFailed');
+    case 'notAdded': return t('thread.routine.notAdded');
+    case 'first': return t('thread.routine.firstRun', { day: line.day, time: line.time });
+    case 'next': return t('thread.routine.nextRun', { day: line.day, time: line.time });
+    default: return '';
+  }
+}
+function routineCard(m, state) {
+  const routines = state?.deskPage?.routines;
+  const id = m.data?.proposal;
+  const c = routineCardOf(m, routines?.data, { refused: state?.deskPage?.pSaid?.[id] ?? null, busy: state?.deskPage?.pBusy?.[id] === true, now: routines?.at ?? undefined });
+  const line = routineLine(c.line);
+  const keyOf = (type, label, action) => key(type, label, { title: label, 'data-action': action, 'data-proposal': c.proposal });
+  const ask = c.keys ? `<div class="rt-ask"><span class="rt-q">${th('thread.routine.ask')}</span><div class="keys right">${keyOf('no', t('thread.routine.dismiss'), 'routineNo')}${keyOf('yes', t('thread.routine.add'), 'routineYes')}</div></div>` : '';
+  // pending: a waiting change's line above the keys, a refused answer's under them; settled: its line, and View on Desk once added
+  const above = c.keys && c.line?.kind === 'replaces' ? `<div class="dim">${esc(line)}</div>` : '';
+  const under = c.keys && c.line && c.line.kind !== 'replaces' ? `<div class="rt-said">${esc(line)}</div>` : '';
+  const settled = c.keys ? ''
+    : c.desk ? `<div class="rt-done">${line ? `<span class="dim">${esc(line)}</span>` : ''}<a href="#/desk/routines">${th('thread.routine.viewOnDesk')}</a></div>`
+      : line ? `<div class="dim">${esc(line)}</div>` : '';
+  return `<div class="card orange"><div class="card-head"><div class="card-title">${esc(c.name)}</div>${routineChip(c.chip)}</div>` +
+    `<div class="rt-when">${icon('clock', 14, 2)}<span>${esc(c.when)}</span></div><p class="rt-text">${esc(c.instruction)}</p>` +
+    `${c.note ? `<div class="dim">${esc(c.note)}</div>` : ''}${above}${ask}${under}${settled}</div>`;
+}
+
+// the follow card (followed-news plan 3 Task 9, spec 2026-12-04 §5.3b, the approved mockups): what the proposal stored, its chip
+// from the follows read; while it waits, what it is matched by, its note and what news it brings, Dismiss and Follow (a
+// removal: Keep and Stop) and a refused answer's line under them - the route's own words when it gave some -, or, with no
+// read to judge it by, the one line saying why it has no keys; settled, its head and kind line alone, View on Desk once
+// followed. Every string from the store and the route escaped
+function followChip(c) {
+  switch (c) {
+    case 'new': return chip(t('thread.follow.new'));
+    case 'change': return chip(t('thread.follow.change'));
+    case 'stop': return chip(t('thread.follow.stopping'));
+    case 'followed': return chip(t('thread.follow.followed'), 'up');
+    case 'changed': return chip(t('thread.follow.changed'), 'up');
+    case 'stopped': return chip(t('thread.follow.stopped'));
+    case 'kept': return chip(t('thread.follow.kept'));
+    case 'dismissed': return chip(t('thread.follow.dismissed'));
+    case 'replaced': return chip(t('thread.follow.replaced'));
+    case 'expired': return chip(t('thread.follow.expired'));
+    case null: return '';   // no follows read yet, none taken since the card arrived, or a store that cannot be read: nothing to say
+    default: return chip(t('thread.follow.closed'));
+  }
+}
+const followRow = (label, value) => `<span class="fl-label">${label}</span><span class="fl-value">${esc(value)}</span>`;
+function followCard(m, state) {
+  const follows = state?.deskPage?.follows;
+  const id = m.data?.proposal;
+  // a read that failed before any answered: its words, as the Following list draws them (the final review's M5)
+  const failed = follows?.status === 'error' && !follows?.data ? sayOf(follows.message) || t('desk.requestFailed') : null;
+  const c = followCardOf(m, follows?.data, {
+    refused: state?.deskPage?.fpSaid?.[id] ?? null, busy: state?.deskPage?.fpBusy?.[id] === true, waiting: state?.deskPage?.fpWait?.[id] === true, failed,
+  });
+  const stop = c.title === 'stop';
+  const title = stop ? th('thread.follow.stopTitle', { name: c.name }) : th('thread.follow.title', { name: c.name });
+  const head = `<div class="card-head"><div class="card-title">${title}</div>${followChip(c.chip)}</div>${c.kindLine ? `<div class="dim">${esc(c.kindLine)}</div>` : ''}`;
+  if (c.settled) return `<div class="card orange">${head}${c.desk ? `<div class="fl-done"><a href="#/desk/following">${th('thread.follow.viewOnDesk')}</a></div>` : ''}</div>`;
+  // a removal brings no news: nothing more will be sent
+  const rows = followRow(th('thread.follow.matchedBy'), c.names.join(' · ')) + (c.note ? followRow(th('thread.follow.note'), c.note) : '') +
+    (stop ? '' : followRow(th('thread.follow.news'), t('thread.follow.newsLine')));
+  const keyOf = (look, label, action) => `<button${attrs({ type: 'button', class: look, 'data-action': action, 'data-proposal': c.proposal })}>${label}</button>`;
+  const keys = !c.keys ? '' : `<div class="keys right fl-keys">${keyOf('btn-sm', stop ? th('thread.follow.keep') : th('thread.follow.dismiss'), 'followNo')}` +
+    `${stop ? keyOf('btn-danger', th('thread.follow.stop'), 'followYes') : keyOf('btn-primary small', th('thread.follow.follow'), 'followYes')}</div>`;
+  // a refused answer under the keys: the limit's words, the route's own as text (the final review's I1), else request failed
+  const refusal = c.line ? `<div class="rt-said">${esc(c.line === 'limit' ? t('thread.follow.limit') : c.line === 'said' ? c.said : t('desk.requestFailed'))}</div>` : '';
+  // with no read to judge it by, why the card has no keys (the final review's M5)
+  const why = c.why ? `<div class="dim">${esc(c.why)}</div>` : '';
+  return `<div class="card orange">${head}<div class="fl-grid">${rows}</div>${keys}${refusal}${why}</div>`;
+}
+
+// a block that needs Messages' width, in the box's compact thread (box spec §6.5): its name and a link to Messages
+const stub = name => `<div class="gbox-stub"><span>${esc(name)}</span><a href="#/messages">${th('gbox.open')} ›</a></div>`;
+
+// `rail`: a gate drawn on a task line in the right column (gateHtml) — an option, not the page itself, whose own `rail` on
+// Messages is the turn rail's state
+function body(m, conv, state, { rail = false } = {}) {
   const d = m.data ?? {};
   switch (m.kind) {
-    // Gravit's composed answer, drawn from its run's view as the lunhui slice holds it
-    case 'composed':
-      // (a history page reads its answers and sends nothing: their follow-ups are not drawn)
-      return composedHtml(m, state?.lunhui?.views?.[viewOf(m).key], state?.lunhui?.ui?.[composedId(m, conv)], conv, state?.channels, { asks: state?.route?.screen !== 'history' });
-    case 'card':
+    case 'card': {
+      // no gate kept for its call: the card as it has always been drawn
+      const g = gateOf(state, m);
       return `<div class="card orange"><div class="card-head"><div class="card-title">${esc(d.title ?? m.text)}</div>${stateChip(m)}</div>` +
-        `<div class="dim">${esc([d.venue, d.line].filter(Boolean).join(' · '))}</div>${gateKeys(m, conv, state)}</div>`;
+        `<div class="dim">${esc([d.venue, d.line].filter(Boolean).join(' · '))}</div>${g ? memoryHtml(g) + memoryKeys(m, conv, g, rail, state) : gateKeys(m, conv, state)}</div>`;
+    }
     case 'approval': {
       const shown = d.displayReason ?? d.reason ?? m.text ?? '';
       const audit = d.reason && d.displayReason && d.reason !== d.displayReason ? `<div class="dim">${esc(d.reason)}</div>` : '';
@@ -97,6 +249,10 @@ function body(m, conv, state) {
       return question(m, conv);
     case 'receipt':
       return `<div class="bubble green"><div class="line">${chip(d.status ?? t('thread.receipt.accepted'), 'up')}<span>${esc(m.text)}</span></div></div>`;
+    case 'routine':
+      return routineCard(m, state);
+    case 'follow':
+      return followCard(m, state);
     case 'refusal':
       return `<div class="card red">${d.code ? chip(`✗ ${d.code}`, 'down') : ''}<div>${esc(m.text)}</div></div>`;
     default:
@@ -104,10 +260,11 @@ function body(m, conv, state) {
   }
 }
 
-// one of the three gates (an order card, an approval, a question) as the thread draws it, for a line of the rail of tasks:
-// keyed by the worker's record and the message id, so the answer and answerQuestion actions take it unchanged
+// one of the three gates (an order card, an approval, a question) as the thread draws it, for a task line in the right column:
+// keyed by the worker's record and the message id, so the answer and answerQuestion actions take it unchanged; in the column
+// (`rail`) a card a lesson applies to is answered on its task's page, not with one click
 const GATE_KINDS = new Set(['card', 'approval', 'question']);
-export const gateHtml = (conv, m, state) => (GATE_KINDS.has(m?.kind) ? body(m, conv, state) : '');
+export const gateHtml = (conv, m, state, { rail = false } = {}) => (GATE_KINDS.has(m?.kind) ? body(m, conv, state, { rail }) : '');
 
 // a room member's answer can open the turn that produced it: read on opening (host/traces.js), its context lines and
 // words drawn, its tool calls not; the slice and the disclosure's id name the conversation, since two rooms repeat
@@ -174,28 +331,36 @@ function youFiles(list, thumbs) {
 export const NETWORKS = { telegram: 'Telegram', slack: 'Slack', imessage: 'iMessage' }; // en-kept: the networks' own names
 const phoneChip = network => chip(Object.hasOwn(NETWORKS, network) ? t('thread.phone.on', { network: NETWORKS[network] }) : t('thread.phone'));
 
+// a message sent from the gravit box (host/kinds.js onScreen) is the operator's bubble under Asked from <the page in words>
+const askedFrom = onScreen => `<span class="you-from">${icon('screen', 13)}${th('gbox.asked', { where: tagWords(onScreen) })}</span>`; // words-order: an icon before one key's words
+
+// the quote Ask gravit sent under the tag: a block above the words, the Feed's line as written, escaped and masked
+const quoteBlock = quote => `<span class="you-quote">${icon('quote', 13)}<span>${esc(maskExcerpt(quote))}</span></span>`; // words-order: an icon before the quote
+
 function youMessage(m, conv, state, page) {
   const list = Array.isArray(m.data?.attachments) ? m.data.attachments : [];
-  const tag = m.data?.source === 'telegram' ? phoneChip(m.data.network) : '';
+  const tag = m.data?.source === 'telegram' ? phoneChip(m.data.network) : m.data?.onScreen ? askedFrom(m.data.onScreen) : '';
   if (!list.length && !tag) return `<div class="msg you"><div class="bubble you">${youText(m.text, m, conv, page)}</div>${avatar('you', 28)}</div>`;
-  const bubble = m.text ? `<div class="bubble you">${youText(m.text, m, conv, page)}</div>` : '';
+  const quote = typeof m.data?.quote === 'string' ? quoteBlock(m.data.quote) : '';
+  const bubble = m.text || quote ? `<div class="bubble you">${quote}${m.text ? youText(m.text, m, conv, page) : ''}</div>` : '';
   const files = list.length ? youFiles(list, state?.thumbs ?? {}) : '';
   return `<div class="msg you"><div class="you-body">${tag}${files}${bubble}</div>${avatar('you', 28)}</div>`;
 }
 
-// a desk line (host/kinds.js deskMessage): a firing of the face's clock or an alert of its watch, noted into the conversation.
-// A firing's body is the whole brief or report the phone got, so the line folds as a task's report does: its Scheduled or
-// Watch chip and its first line (masked, then clipped at DESK_SUMMARY_MAX) as the summary, the body under it (open across a render by its
+// a desk line (host/kinds.js deskMessage): a firing of the face's clock, an alert of its watch or a routine's report, noted into the conversation.
+// A firing's body is the whole brief or report the phone got, so the line folds as a task's report does: its Scheduled,
+// Watch or Routine chip and its first line (masked, then clipped at DESK_SUMMARY_MAX) as the summary, the body under it (open across a render by its
 // id); a line with no body is the chip alone. Masked as a worker's words are: an agent wrote it, and it may hold a pasted key
-const DESK_CHIP = { schedule: () => t('thread.desk.schedule'), alert: () => t('thread.desk.alert') };
+const DESK_CHIP = { schedule: () => t('thread.desk.schedule'), alert: () => t('thread.desk.alert'), routine: () => t('thread.desk.routine') };
 export const DESK_SUMMARY_MAX = 120;
 function deskLine(m, conv) {
   const line = m.data?.line;
   const label = chip(Object.hasOwn(DESK_CHIP, line) ? DESK_CHIP[line]() : String(line ?? ''));
   const body = m.text ?? '';
   if (body.trim() === '') return `<div class="sysline desk-line">${label}</div>`;
-  // masked whole, then clipped: a key the cut falls inside is hidden before any piece of it is kept
-  const first = maskExcerpt(body.split('\n').find(l => l.trim() !== '') ?? '');
+  // masked whole, then clipped: a key the cut falls inside is hidden before any piece of it is kept; markdown's bold
+  // markers leave the summary (the Feed drill, 2026-11-26: a line noted before the face took them out of headlines)
+  const first = maskExcerpt((body.split('\n').find(l => l.trim() !== '') ?? '').replaceAll('**', ''));
   const clipped = first.length > DESK_SUMMARY_MAX ? `${first.slice(0, DESK_SUMMARY_MAX - 1)}…` : first;
   return `<details class="sysline ctx desk-line" id="desk-${esc(conv.id)}-${esc(m.id)}"><summary>${label} <span class="desk-text">${esc(clipped)}</span></summary><pre>${esc(maskExcerpt(body))}</pre></details>`;
 }
@@ -216,14 +381,14 @@ export function thumbsNeeded(conv, thumbs) {
 }
 
 // a task's message (host/kinds.js): a report relayed into the conversation is one centred line linking its task's page, its
-// body folded under it (open across a render by its id); a worker's brief and a steer Gravit relayed are Gravit's bubbles
+// body folded under it (open across a render by its id); a worker's brief and a steer gravit relayed are gravit's bubbles
 // under their labels; a recovery note and a stop are centred lines in the face's words. A report's title is its head's, else
 // the task's own, else Task; its status in the table's words, one it does not name as it came. Masked as every worker's words
 const REPORT_STATUS = {
   ready: () => t('thread.task.ready'), waiting: () => t('tasks.group.you'), blocked: () => t('tasks.status.blocked'),
   failed: () => t('tasks.status.failed'), stalled: () => t('tasks.status.stalled'),
 };
-function taskMessage(m, conv, state) {
+function taskMessage(m, conv, state, page = {}) {
   const d = m.data ?? {};
   if (d.form === 'report') {
     const known = typeof d.task === 'string' ? (state?.tasks?.items ?? []).find(task => task.id === d.task)?.title : null;
@@ -234,9 +399,12 @@ function taskMessage(m, conv, state) {
     // the event tables the report carries, under its line (analog event table §4.1), folded: each group closed, opened by a
     // click and kept open across renders by its id (the operator's choice, 2026-11-12: folded by default); none draws nothing
     // a task read that failed leaves them undrawable: its words, in one line
+    // in the box's compact thread, any table (or the line saying why it cannot be drawn) is one line to Messages
     const failed = reportTaskFailure(m, state);
-    const tables = failed ? `<div class="et-list"><div class="et-state et-failed">${esc(sayOf(failed.error))}</div></div>`
-      : eventTablesHtml(state, reportViews(m, typeof d.task === 'string' ? state?.analog?.tasks?.[d.task]?.task?.eventViews ?? null : null), { fold: m.id });
+    const views = reportViews(m, typeof d.task === 'string' ? state?.analog?.tasks?.[d.task]?.task?.eventViews ?? null : null);
+    const tables = page.compact ? (failed || views.length ? stub(t('gbox.stub.events')) : '')
+      : failed ? `<div class="et-list"><div class="et-state et-failed">${esc(sayOf(failed.error))}</div></div>`
+      : eventTablesHtml(state, views, { fold: m.id });
     return `<details class="sysline ctx" id="relay-${esc(conv.id)}-${esc(m.id)}"><summary>${head}</summary><pre>${esc(maskExcerpt(d.body ?? ''))}</pre></details>${tables}`;
   }
   if (d.form === 'recovery') return `<div class="sysline">${th('thread.task.recovery')}</div>`;
@@ -248,7 +416,7 @@ function taskMessage(m, conv, state) {
 export function renderMessage(m, conv, state, page = {}) {
   // a tool call is drawn nowhere (the operator's word, 2026-10-28): its gate, receipt or refusal is a message of its own
   if (m.kind === 'tool') return '';
-  if (m.kind === 'task') return taskMessage(m, conv, state);
+  if (m.kind === 'task') return taskMessage(m, conv, state, page);
   if (m.kind === 'desk') return deskLine(m, conv);
   // a producer-sourced user record (a runtime snapshot, a plugin notice, a member's delta) is context, folded away under its source;
   // a line the page itself writes (a round end, a child's report) stays a centred line
@@ -260,8 +428,8 @@ export function renderMessage(m, conv, state, page = {}) {
   }
   if (m.from === 'you') return youMessage(m, conv, state, page);
   const name = conv.kind === 'group' && m.from !== 'gravit' ? `<div class="sender-name">${esc(m.data?.name ?? senderName(m.from, state))}</div>` : '';
-  // plain talk keeps a bubble's width; every card and green bubble runs wider (spec §16), a composed answer wider still
-  const width = m.kind === 'composed' ? 'composed' : m.kind !== 'text' && 'wide';
+  // plain talk keeps a bubble's width; every card and green bubble runs wider (spec §16)
+  const width = m.kind !== 'text' && 'wide';
   return `<div class="msg left">${name}<div class="msg-row">${avatar(m.from, 28, state)}<div class="${cls('msg-body', width)}">${body(m, conv, state)}${trace(m, conv, state)}</div></div></div>`;
 }
 
@@ -282,15 +450,13 @@ function railOf(conv) {
 }
 
 // a tool call leaves nothing in the thread, not even the time it held: a divider reads the gap between the rows drawn;
-// the words a composed answer folds are drawn inside its Working notes, just above it, and nowhere else. Before the first
+// the closing words of a turn that ends on a routine card are not drawn (host/kinds.js routineClosings: the reply is the card alone). Before the first
 // message drawn past a turn's start, that turn's mark: a loaded turn's, or one whose turn/start lies before the window
 // while this message is of its turn (a page cuts at a message group, not at turn/start); the loaded turns left at the end
 export function renderThread(conv, state, now, page = {}) {
   let prev = null;
   const out = [];
-  const notes = foldNotes(conv.messages);
-  const folded = new Set([...notes.values()].flat());
-  const byId = new Map(conv.messages.map(m => [m.id, m]));
+  const folded = new Set(routineClosings(conv.messages));
   const ticks = Array.isArray(conv.outline) ? railOf(conv).ticks : [];
   let next = 0;
   const marksBefore = seq => {
@@ -299,8 +465,8 @@ export function renderThread(conv, state, now, page = {}) {
       if (tick.loaded || seq < (ticks[next + 1]?.seq ?? Infinity)) out.push(turnMark(conv, tick));
     }
   };
-  // the scroll keep's anchor (app.js render): the first message drawn at or past page.anchor carries data-anchor (its
-  // folded notes first, when it has them: they are drawn above it) — an attribute of its own, never in place of an id
+  // the scroll keep's anchor (app.js render): the first message drawn at or past page.anchor carries data-anchor — an
+  // attribute of its own, never in place of an id
   let anchor = typeof page.anchor === 'number' ? page.anchor : null;
   const anchored = html => {
     if (anchor === null) return html;
@@ -313,10 +479,7 @@ export function renderThread(conv, state, now, page = {}) {
     const d = divider(m.at, prev, now);
     if (d) out.push(`<div class="divider">${esc(d)}</div>`);
     const at = anchor !== null && typeof m.seq === 'number' && m.seq >= anchor;
-    const ids = m.kind === 'composed' ? notes.get(m.id) ?? [] : [];
-    const keep = at ? anchored : html => html;
-    if (ids.length) out.push(keep(notesHtml(conv, m, ids.length, ids.map(id => renderMessage(byId.get(id), conv, state, page)).join(''))));
-    out.push(keep(renderMessage(m, conv, state, page)));
+    out.push(at ? anchored(renderMessage(m, conv, state, page)) : renderMessage(m, conv, state, page));
     prev = m.at;
   }
   for (; next < ticks.length; next++) if (ticks[next].loaded) out.push(turnMark(conv, ticks[next]));

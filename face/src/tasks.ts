@@ -20,24 +20,30 @@ import type { IncomingMessage } from "node:http";
 import { stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { MessageId, freezeMessage } from "@deepseek-ai/dsh-llm";
-import type { ConversationCtxLike, ConversationHandle } from "./conversation.ts";
+import type { ConversationCtxLike, ConversationHandle, TaskOrigin } from "./conversation.ts";
 import type { DeskLines } from "./desk.ts";
 import { CONVERSATION_PRESET } from "./desk-names.ts";
 import { DEFAULT_PRESET } from "./overlay.ts";
 import { readSessionEvents, type DeskSessionPersistenceLike } from "./desk-session.ts";
-import type { DeskAgentLike, DeskToolsCtxLike } from "./desk-tools.ts";
+import { deskSecretDecision, deskSecrets, type DeskAgentLike, type DeskToolsCtxLike } from "./desk-tools.ts";
 import type { PhoneConversation } from "./phone-bridge.ts";
 import { etDayStart } from "./et.ts";
 import { fencedGet, fencedPost, HttpError } from "./http.ts";
 import type { AgentLike, PersistedSnapshotLike, RoomDeps } from "./room.ts";
 import type { EventLike, MessageLike } from "./room-rules.ts";
 import type { RouteRegistrar } from "./static.ts";
+import type { ListingReads } from "./follow-listing.ts";
+import { followToolDefinitions } from "./follow-tools.ts";
+import { followOps } from "./follows.ts";
+import { newsToolDefinitions } from "./news-tools.ts";
+import { routineToolDefinitions } from "./routine-tools.ts";
+import { routineOps } from "./routines.ts";
 import { recoverWorkers } from "./task-recovery.ts";
 import { createRelay } from "./task-relay.ts";
 import { TASK_READ_MAX, equipConversation, taskToolDefinitions, type TaskOps } from "./task-tools.ts";
 import { relaysOf, resultTextWhole, stallOf, taskViewOf, cut, type RelayItem, type TaskGroup, type TaskView, type TimedEvent } from "./task-view.ts";
 import {
-  equipWorkers, startWorker, strategyDir, workerSetup,
+  equipWorkers, startWorker, workerSetup,
   type WorkerCtxLike, type WorkerDeps, type WorkerToolsCtxLike,
 } from "./task-worker.ts";
 
@@ -92,9 +98,22 @@ export interface TasksDeps {
   /** The bots a bot task may name (src/task-worker.ts `WorkerDeps.bots`; main.ts hands `rosterBots` over the one roster
    * and `listBots`). Absent, every bot task is refused. */
   bots?: WorkerDeps["bots"];
+  /** A strategy task's folder or why not (src/task-worker.ts `WorkerDeps.strategy`; main.ts hands
+   * src/strategy-memory.ts `workerStrategy` over the memory), handed to every worker start and to a resumed worker
+   * whose folder is gone. Absent, every strategy task is refused. */
+  strategy?: WorkerDeps["strategy"];
   /** The desk's lines for the rail (src/desk.ts `deskLines`); `GET /data/tasks` carries them as `desk`. A provider that
    * throws leaves `desk` out and the route answers. */
   deskLines?: () => Promise<DeskLines | undefined>;
+  /** The harness home, whose routines' and follows' stores (src/routines.ts and src/follows.ts, under src/desk.ts
+   * `deskDir`, the desk on or off) the conversation's two routine tools (src/routine-tools.ts) and two follow tools
+   * (src/follow-tools.ts) act on, and whose news and alert ledgers (`news.jsonl`, `alerts.jsonl`, in the same desk
+   * directory) `news_stories` reads (src/news-tools.ts); main.ts hands `dshHome`. Absent, the conversation has the five
+   * task tools alone. */
+  home?: string;
+  /** The Market's two reads a listed follow `follow_propose` proposes is checked against (src/follow-listing.ts);
+   * main.ts hands the market proxy's in-process `explore` and `quotes`. Absent, a listed follow is refused. */
+  listing?: ListingReads;
   isTrusted: (req: IncomingMessage) => boolean;
   now?: () => number;
   setInterval?: typeof setInterval;
@@ -139,7 +158,9 @@ function lastAssistantText(events: readonly EventLike[]): string {
 
 /**
  * Install the tasks: the five tools on the conversation's agent (src/task-tools.ts, guarded by the conversation's
- * `operatorTurn`), `task_report` on every worker (src/task-worker.ts), `GET /data/tasks`, the bus listeners, the
+ * `operatorTurn`) and, given `home`, the two routine tools after them (src/routine-tools.ts), the two follow tools
+ * after those (src/follow-tools.ts) and `news_stories` last (src/news-tools.ts, a read any turn may call) - these last
+ * three on the install's `now` when given -, `task_report` on every worker (src/task-worker.ts), `GET /data/tasks`, the bus listeners, the
  * {@link TICK_MS} tick, and the boot's recovery and relays (see the module header).
  * @param webServer - where `GET /data/tasks` is registered: `{ ok, conversation, tasks }` through http.ts `fencedGet`.
  * @param deps - see {@link TasksDeps}; the conversation is ensured before this is called.
@@ -168,6 +189,7 @@ export function installTasks(webServer: RouteRegistrar, deps: TasksDeps): TasksH
   const workerDeps: WorkerDeps = {
     ctx, root: deps.root, route: deps.route, installModelSelection: deps.installModelSelection, log,
     ...(deps.bots === undefined ? {} : { bots: deps.bots }),
+    ...(deps.strategy === undefined ? {} : { strategy: deps.strategy }),
   };
   const relay = createRelay({ conversation: () => deps.conversation.current(), ctx, log });
   const convId = (): string | undefined => deps.conversation.current()?.sessionId;
@@ -290,7 +312,9 @@ export function installTasks(webServer: RouteRegistrar, deps: TasksDeps): TasksH
     return pending;
   }
 
-  /** A worker whose folder is gone, while its strategy's directory is there under the current root, is pointed at it. */
+  /** A worker whose folder `strategies/<name>` is gone is pointed at the folder {@link TasksDeps.strategy} gives for
+   * `<name>` under the current root (a strategy the memory knows, the folder made on demand); a refusal, or no
+   * `strategy`, leaves it as it is. */
   async function pointAtStrategy(agent: TaskAgent, cwd: string | undefined): Promise<void> {
     if (cwd === undefined) return;
     try {
@@ -300,9 +324,12 @@ export function installTasks(webServer: RouteRegistrar, deps: TasksDeps): TasksH
       if ((err as { code?: unknown }).code !== "ENOENT") return;
     }
     if (basename(dirname(cwd)) !== "strategies") return;
+    if (deps.strategy === undefined) return;
     let dir: string;
     try {
-      dir = await strategyDir(deps.root, basename(cwd));
+      const answer = await deps.strategy(basename(cwd));
+      if ("refused" in answer) return;
+      dir = answer.dir;
     } catch {
       return;
     }
@@ -470,7 +497,22 @@ export function installTasks(webServer: RouteRegistrar, deps: TasksDeps): TasksH
     const conv = convId();
     return conv === undefined || conv === agent.id;
   };
-  const offTools = equipConversation(ctx, isConversation, taskToolDefinitions(ops, () => deps.conversation.operatorTurn(), () => deps.conversation.turnOrigin()), { log });
+  const operatorTurn = (): boolean => deps.conversation.operatorTurn();
+  const turnOrigin = (): TaskOrigin => deps.conversation.turnOrigin();
+  /* the routine and follow tools' secret check: the desk guard's (src/desk-tools.ts), its secrets taken once, here */
+  const secrets = deskSecrets(process.env);
+  const hasSecret = (text: string): boolean => deskSecretDecision(text, secrets) !== null;
+  const storeTools = deps.home === undefined ? [] : [
+    ...routineToolDefinitions(routineOps({ home: deps.home, log }), { home: deps.home, operatorTurn, turnOrigin, hasSecret }),
+    ...followToolDefinitions(followOps({ home: deps.home, log }), {
+      home: deps.home, operatorTurn, turnOrigin, hasSecret, ...(deps.listing === undefined ? {} : { listing: deps.listing }),
+      /* a waiting card's age is judged by the install's clock */
+      ...(deps.now === undefined ? {} : { now: deps.now }),
+    }),
+    /* the pushed stories' 72 hours are counted back from the install's clock too */
+    ...newsToolDefinitions({ home: deps.home, ...(deps.now === undefined ? {} : { now: deps.now }) }),
+  ];
+  const offTools = equipConversation(ctx, isConversation, [...taskToolDefinitions(ops, operatorTurn, turnOrigin), ...storeTools], { log });
   const offReport = equipWorkers(ctx as unknown as WorkerToolsCtxLike, isWorker, { log });
 
   /* the bus: note, and leave the work to a microtask */
@@ -588,7 +630,7 @@ export function installTasks(webServer: RouteRegistrar, deps: TasksDeps): TasksH
   };
 }
 
-/** Gravit's one conversation as the phone bridge reaches it (src/phone-bridge.ts `PhoneConversation`; src/desk.ts
+/** gravit's one conversation as the phone bridge reaches it (src/phone-bridge.ts `PhoneConversation`; src/desk.ts
  * binds it): `post`, `stop`, `carry` and `note` are the conversation's; `status` names its session and counts its tasks - `running`
  * those running or stalled, `waiting` those waiting for the operator at a gate.
  * @param conversation - the conversation's handle.

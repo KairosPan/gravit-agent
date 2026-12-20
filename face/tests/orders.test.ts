@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  auditOrderTools, describeOrder, effectiveApprovalPolicy, hasApprovalGrant,
-  isOrderTool, isSeatWriteTool, orderApprovalDecision, orderGuardReason, orderGuardReasonForSession,
+  auditOrderTools, describeOrder, effectiveApprovalPolicy, expiredCardReason, hasApprovalGrant,
+  isOrderTool, isSeatWriteTool, ORDER_CARD_TTL_MS, orderApprovalDecision, orderGuardReason, orderGuardReasonForSession,
   unreadableSessionLogReason, type PreToolDecision,
 } from "../src/orders.ts";
 
@@ -57,6 +57,15 @@ test("orderApprovalDecision: under policy `never` it denies ITSELF, and says nob
   assert.match(reason, /danger-full-access/);
 });
 
+test("a card's life is thirty minutes, the Account's own card's, and its expiry is refused in the gate's words", () => {
+  assert.equal(ORDER_CARD_TTL_MS, 30 * 60_000);
+  assert.equal(expiredCardReason("mcp__account__portfolio_live_order"),
+    "mcp__account__portfolio_live_order: its approval card went unanswered for 30 minutes and expired, so the order does not run - "
+    + "nobody approved or refused it; tell the operator the card expired, and do not place the order again unless they ask.");
+  assert.doesNotMatch(expiredCardReason("x"), /the user rejected|cancelled/, "never dsh's words for a refusal or a stop nobody made");
+  assert.doesNotMatch(expiredCardReason("x"), /propose|try again/, "an unattended worker is never told to raise the card again");
+});
+
 /* --- the policy this all turns on ----------------------------------------- */
 
 test("effectiveApprovalPolicy: override wins, then config, then `ask`", () => {
@@ -82,7 +91,7 @@ test("effectiveApprovalPolicy: a runtime switch to danger-full-access disarms th
 /* --- the registry cross-check --------------------------------------------- */
 
 test("a market read raises no card, and the seat's two connected reads are reads", () => {
-  for (const name of ["mcp__market__market_book", "mcp__market__market_explore", "mcp__market__market_candles", "mcp__market__market_quotes", "mcp__market__market_akshare"]) {
+  for (const name of ["mcp__market__market_book", "mcp__market__market_explore", "mcp__market__market_candles", "mcp__market__market_quotes", "mcp__market__market_akshare", "mcp__market__market_wencai"]) {
     assert.equal(isOrderTool(name), false, name);
     assert.equal(orderApprovalDecision(name, "ask"), null, name);
   }

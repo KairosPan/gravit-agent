@@ -7,7 +7,7 @@ const ctx = (over = {}) => ({ presets: {}, bots: new Map([['buffett', { name: 'B
 const row = (id, over = {}) => ({ sessionId: id, updatedAt: 5, agentAvailable: false, running: false, blank: false, ...over });
 const titled = (id, title, preset, over = {}) => row(id, { projections: { values: { title, ...(preset ? { agentPreset: preset } : {}) } }, ...over });
 
-test('a bare row is an Untitled Gravit conversation that is not live', () => {
+test('a bare row is an Untitled gravit conversation that is not live', () => {
   const c = conversationOf(row('s1'), ctx());
   assert.equal(c.id, 's1'); assert.equal(c.title, 'Untitled'); assert.equal(c.kind, 'gravit');
   assert.deepEqual(c.members, ['gravit']); assert.equal(c.live, false); assert.equal(c.running, false);
@@ -22,7 +22,7 @@ test("a bot's home session is kind bot, titled by its projection, with the bot a
   assert.equal(c.preset, 'buffett'); assert.equal(c.live, true); assert.equal(c.running, true);
 });
 
-test('a session whose room projection reads room is a group with the projected members after Gravit', () => {
+test('a session whose room projection reads room is a group with the projected members after gravit', () => {
   const rooms = new Map([['s1', { kind: 'room', round: 1, members: { buffett: { state: 'idle' } }, organizing: false }]]);
   const c = conversationOf(titled('s1', 'Pick stocks', 'gravit'), ctx({ rooms }));
   assert.equal(c.kind, 'group'); assert.deepEqual(c.members, ['gravit', 'buffett']);
@@ -65,6 +65,14 @@ test('the list restores a preset from the face\'s hints when the row carries non
 test('a conversation carries its channel and its last-seen seq', () => {
   const c = conversationOf(row('s1', { cwd: '/x/strategies/alpha' }), ctx({ channelOf: id => (id === 's1' ? { workspaceId: 'w1', name: 'alpha' } : null), lastSeen: { s1: 12 } }));
   assert.deepEqual(c.channel, { workspaceId: 'w1', name: 'alpha' }); assert.equal(c.lastSeen, 12);
+});
+
+test('conversationOf carries the strategy the face named', () => {
+  const named = conversationOf(row('s1', { cwd: '/x/strategies/alpha' }), ctx({ strategyOf: id => (id === 's1' ? 'alpha' : null) }));
+  assert.equal(named.strategy, 'alpha');
+  assert.equal(conversationOf(row('s2'), ctx({ strategyOf: () => null })).strategy, null, 'none named');
+  assert.equal(conversationOf(row('s3'), ctx()).strategy, null, 'no strategyOf in the context: none');
+  assert.equal(listConversations([row('s1')], ctx({ strategyOf: id => (id === 's1' ? 'alpha' : null) }))[0].strategy, 'alpha', 'the list passes it through');
 });
 
 test('unread means the host moved it after the operator last looked', () => {

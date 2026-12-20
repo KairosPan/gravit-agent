@@ -84,7 +84,7 @@ export const reducers = {
     };
   },
   // the list read failed: the channels are as read as they will be until the next one, so a strategy or an old channel link
-  // that names none of them stops waiting (render/strategy.js, reducers/messages.js landingOf)
+  // that names none of them stops waiting (reducers/messages.js landingOf)
   hostListFailed: s => (s.channelsRead === true ? s : { ...s, channelsRead: true }),
 
   // a follow snapshot or a page: the window whole, never appended to what was drawn. With a window that the old one
@@ -174,14 +174,13 @@ export const reducers = {
     return upd({ ...s, orphanGates: orphans }, convId, x => ({ ...x, messages: msgs }));
   },
 
-  // the gate is over: this tab's own answer stands against a plain withdrawal ('closed'); a lost race ('elsewhere')
-  // overrides it, because then this tab's answer is not the one the host took
-  // a staged card was signed again: the same gate message, the new card's id, hash and window
-  hostStaged(s, { eventId, id, hash, expiresAt, createdAt, order } = {}) {
+  // A new signature window cannot reopen a gate that expired or was answered while the Account replied.
+  hostStaged(s, { eventId, previous, id, hash, expiresAt, createdAt, order } = {}) {
     if (typeof eventId !== 'string' || typeof id !== 'string') return s;
     const patch = { id, ...(typeof hash === 'string' ? { hash } : {}), ...(typeof expiresAt === 'string' ? { expiresAt } : {}), ...(typeof createdAt === 'string' ? { createdAt } : {}), ...(order && typeof order === 'object' ? { order } : {}) };
-    return { ...s, conversations: s.conversations.map(c => (c.messages.some(m => m.id === eventId)
-      ? { ...c, messages: c.messages.map(m => (m.id === eventId ? { ...m, answer: undefined, data: { ...(m.data ?? {}), ...patch } } : m)) }
+    const waiting = m => m.id === eventId && m.data?.id === previous && !m.answer;
+    return { ...s, conversations: s.conversations.map(c => (c.messages.some(waiting)
+      ? { ...c, messages: c.messages.map(m => (waiting(m) ? { ...m, data: { ...m.data, ...patch } } : m)) }
       : c)) };
   },
   // the Account card this gate staged was answered on another surface
@@ -191,6 +190,8 @@ export const reducers = {
       ? { ...c, messages: c.messages.map(m => (m.data?.id === id && !m.answer ? { ...m, answer: outcome } : m)) }
       : c)) };
   },
+  // the gate is over: this tab's own answer stands against a plain withdrawal ('closed'); a lost race ('elsewhere')
+  // overrides it, because then this tab's answer is not the one the host took
   hostGateGone(s, { eventId, outcome }) {
     const { [eventId]: _gone, ...orphans } = s.orphanGates ?? {};
     const conversations = s.conversations.map(c => (c.messages.some(m => m.id === eventId)

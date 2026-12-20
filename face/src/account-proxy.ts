@@ -27,7 +27,12 @@
  * {@link registerAccountProxy} returns the `account` route's reader, which
  * `main.ts` hands to `seat.ts`: `/data/seat.json` and `/data/account` share
  * one upstream read. {@link createAccountReader} is that read without a
- * route, for a seat route handed none.
+ * route, for a seat route handed none. Beside it are the `positions`,
+ * `market`, `identity` and `holdings` reads in process, through their routes' caches, and the
+ * `overview` read, in process alone and never kept, which the memory gate
+ * reads (src/memory-gate.ts `gateAccount`), and the `exchange` post, in
+ * process alone, which the memory's owner acts forward a signed attest
+ * through (src/memory-acts.ts).
  *
  * The rules, the seat route's generalised (since plan A2 they live in the proxy core, src/upstream-proxy.ts,
  * which the market's half, src/market-proxy.ts, is built on too; the writes and the callback stay here):
@@ -105,7 +110,7 @@ import { FORBIDDEN, isLoopbackHost, isTrustedNavigation } from "./http.ts";
 import type { RouteRegistrar } from "./static.ts";
 import {
   UPSTREAM_CACHE_KEYS, askUpstream, mountReads, mountStream, postHandler, rebuildQueryOf, searchOf, send, upstreamReads,
-  type PostOptions, type UpstreamAnswer, type UpstreamRead, type UpstreamReads, type UpstreamSettings,
+  type PostOptions, type UpstreamAnswer, type UpstreamRead, type UpstreamReads, type UpstreamRouteRead, type UpstreamSettings,
 } from "./upstream-proxy.ts";
 
 /** The Account's reads the face proxies: `account` is its `GET /api/account`, `reach` its
@@ -195,6 +200,9 @@ export const CALLBACK_QUERY: ReadonlyMap<string, number> = new Map([
 /** How long the Account may take to finish a sign-in, headers and body: it trades the code at the venue. */
 export const CALLBACK_ABORT_MS = 30_000;
 
+/** How long the Account may take on `GET /api/overview`, the in-process read the memory gate watches a card through. */
+export const OVERVIEW_ABORT_MS = 7_000;
+
 /** The callback's answer headers: the callback's page, never kept, never sniffed, its URL (which carried the code)
  * never sent on as a referrer — and, since the page is served on the face's own origin beside the owner's key in
  * IndexedDB, a policy that lets it run no script, load nothing, post no form and be framed by no one: its inline
@@ -205,13 +213,14 @@ export const CALLBACK_HEADERS = {
 } as const;
 
 /** The callback's page when the Account did not answer, or the row is disabled. */
-export const CALLBACK_UNREACHABLE = "The Account did not answer. Go back to Gravit and start the sign-in again.";
+export const CALLBACK_UNREACHABLE = "The Account did not answer. Go back to gravit and start the sign-in again.";
 
 /** Most queries kept per route; the least recently used leaves first. */
 export const ACCOUNT_CACHE_KEYS = UPSTREAM_CACHE_KEYS;
 
-/** The whitelist: route → allowed query names; a value is at most 240 characters (`connectedQuotes`' `pairs` 2 000),
- * each name at most once. */
+/** The whitelist: route → allowed query names (`connectedExplore`'s `asset`, `form` and `region` ask by underlying,
+ * its `source` then a comma list, each judged by the Account); a value is at most 240 characters
+ * (`connectedQuotes`' `pairs` 2 000), each name at most once. */
 export const ACCOUNT_QUERY: Readonly<Record<ReadRoute, readonly string[]>> = {
   account: ["fresh"],
   market: ["venue", "symbol"],
@@ -231,7 +240,7 @@ export const ACCOUNT_QUERY: Readonly<Record<ReadRoute, readonly string[]>> = {
   earn: ["venue", "asset", "fresh"],
   sellable: ["fresh"],
   signinStatus: ["state"],
-  connectedExplore: ["tab", "q", "key", "sort", "limit", "scope", "source"],
+  connectedExplore: ["tab", "q", "key", "sort", "limit", "scope", "source", "asset", "form", "region"],
   connectedQuotes: ["pairs"],
   connectedCandles: ["venue", "symbol", "interval", "range", "before", "limit"],
   connectedBook: ["venue", "symbol", "depth"],
@@ -379,12 +388,26 @@ const originHeader = (req: IncomingMessage): Record<string, string> => {
 /** Mount the twenty-five read routes, the two stream routes, the eighteen write routes and the OAuth sign-in's
  * callback (`signin/callback`, behind `isTrustedNavigation`) — forty-six in all — on the host webserver, over the
  * proxy core (src/upstream-proxy.ts). The reader returned is the `account` route's own: it and `/data/account` read
- * through one cache, so the seat route `main.ts` hands it to shares that route's upstream read. `dispose` forgets
- * every kept answer and aborts every open stream's upstream. */
+ * through one cache, so the seat route `main.ts` hands it to shares that route's upstream read. `positions` and
+ * `market` are those routes' reads in process, through the same caches their routes are served from, each asked past
+ * its TTL when called with `fresh`; `identity` is the `identity` route's read in process, under the same rule - the
+ * quiet window the news step reads (src/quiet-hours.ts, spec 2026-12-04 §5.9); `holdings` is the `holdings` route's
+ * read in process, under the same rule - what the operator holds, real (`""`) and paper (`paper=1`), which the news
+ * rule's `holdings` joins (src/news-holdings.ts, spec 2026-12-04 §5.3). `overview` is
+ * `GET /api/overview` in process alone - no face route reaches it - asked afresh each time, cut at
+ * {@link OVERVIEW_ABORT_MS}, `{ unreachable: "disabled" }` with nothing asked under a disabled row. `exchange` is
+ * `POST /api/exchange` in process alone, the envelope it is given sent as JSON - the memory's owner acts
+ * (src/memory-acts.ts) forward a signed attest through it, and no face route reaches it beyond the `exchange` write's
+ * own - cut at the `exchange` write's {@link WRITE_ABORT_MS}, `{ unreachable: "disabled" }` with nothing asked under
+ * a disabled row. `dispose` forgets every kept answer and aborts every open stream's upstream. */
 export function registerAccountProxy(
   webServer: RouteRegistrar,
   deps: AccountProxyDeps = {},
-): { reader: AccountReader; dispose(): void } {
+): {
+  reader: AccountReader; positions: UpstreamRouteRead; market: UpstreamRouteRead; identity: UpstreamRouteRead; holdings: UpstreamRouteRead;
+  overview: () => Promise<UpstreamAnswer>;
+  exchange: (envelope: unknown) => Promise<UpstreamAnswer>; dispose(): void;
+} {
   const s = settingsOf(deps);
   const reads = READ_ROUTES.map((route) => readOf(route, s.abortMs));
   const accountRead = reads[READ_ROUTES.indexOf("account")]!;
@@ -404,6 +427,16 @@ export function registerAccountProxy(
   webServer.register({ kind: "exact", path: "/data/account/signin/callback", handler: callbackHandler(s) });
   return {
     reader: readerOf(accountReads),
+    positions: mounted.read.get("/data/account/positions")!,
+    market: mounted.read.get("/data/account/market")!,
+    identity: mounted.read.get("/data/account/identity")!,
+    holdings: mounted.read.get("/data/account/holdings")!,
+    overview: () => (s.disabled ? Promise.resolve({ unreachable: "disabled" }) : askUpstream(s.doFetch, `${s.url}/api/overview`, OVERVIEW_ABORT_MS)),
+    exchange: (envelope) => (s.disabled
+      ? Promise.resolve({ unreachable: "disabled" })
+      : askUpstream(s.doFetch, `${s.url}${WRITE_PATHS.exchange.account}`, WRITE_ABORT_MS.exchange, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(envelope),
+      })),
     dispose: () => {
       mounted.clear();
       stream.abortAll();

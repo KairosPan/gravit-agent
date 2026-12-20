@@ -42,7 +42,7 @@
  *     the row and said in `missing`, as compareAcross leaves it out of the best.
  * A row's price and 24-hour change are its most traded venue's (`changeFrom` says which venue the change is from; `quoteFrom`, on the row
  * and on each line, which source a price came from and how far behind it is, where a line reads more than one: a US stock's real-time quote,
- * or Cboe's 15 minutes delayed; `quoteAt`, beside it, the price's own time as that source stamps it — a real-time source's last trade is
+ * or Nasdaq's last close; `quoteAt`, beside it, the price's own time as that source stamps it — a real-time source's last trade is
  * a day old in pre-market for a share that has not traded since, and nothing on the way here ages it). Its volume is counted
  * once per market: venues that read the same exchange's data (two accounts at OKX; MetaMask's mm, Polymarket's CLOB and its public Gamma
  * data, which all report Gamma's volume for one Polymarket market) count it once, the largest figure of them, and different exchanges'
@@ -82,7 +82,7 @@
  * until the open; the row carries the session of its first connected venue that says one, so the page can say "Closed" from it.
  */
 import { isRefusal, type Refusal } from "../../core/errors.ts";
-import { isExcludedCategory, isIpoCategory, isRwaMarket, perpCategoryTab, TABS, type TabId } from "./categories.ts";
+import { classOf, isExcludedCategory, isIpoCategory, isRwaMarket, perpCategoryTab, TABS, type AssetId, type FormId, type RegionId, type TabId } from "./categories.ts";
 import { normalBase, scopeOf, type CompareMissing, type PlaceRule } from "./compare.ts";
 import { iconOf } from "./icons.ts";
 import { impliedUsd, PER_SHARE, PRE_IPO_CATEGORY, PRE_IPO_GROUP, PRE_IPO_PER_POINT } from "./preipo.ts";
@@ -110,9 +110,9 @@ export interface ExploreSources {
   public?: PublicSource[] | undefined;
 }
 
-export type ExploreKind = "coin" | "stock" | "perp" | "event" | "rwa" | "ashare";
+export type ExploreKind = "coin" | "stock" | "perp" | "event" | "rwa" | "ashare" | "share" | "index";
 /** the kinds a dollar row is made of: an event is priced per contract, an A share (china.ts) in CNY and never in `exploreAcross` */
-type DollarKind = Exclude<ExploreKind, "event" | "ashare">;
+type DollarKind = Exclude<ExploreKind, "event" | "ashare" | "share" | "index">;
 export type ExploreSort = "volume" | "movers" | "closing";
 
 export interface ExploreOptions {
@@ -129,6 +129,13 @@ export interface ExploreOptions {
   tab?: TabId | undefined;
   /** `items` by volume (the default; the curated Predictions keep their own order), by the size of the 24-hour change, or by how soon they close */
   sort?: ExploreSort | undefined;
+  /** BY UNDERLYING (categories.ts classOf): only the rows whose asset, form and region are each one given, kept before anything is made of
+   * the rows — the curated events, the tabs, the movers, what closes soon, what trades most and the cut to `limit` — so a narrow class is
+   * never cut away by a busier one. With any of the three, `items` are in the order asked (volume by default), an event's move being the
+   * size of its 24-hour change in cents; with none, every answer is as without them */
+  asset?: AssetId | undefined;
+  form?: FormId | undefined;
+  region?: RegionId | undefined;
   /** at most this many rows in `items` (60) */
   limit?: number | undefined;
   /** how long each source has for all of its calls, in milliseconds (4000) */
@@ -173,10 +180,10 @@ export interface ExploreAt {
   bid?: number | undefined;
   ask?: number | undefined;
   /** which source this line's price, bid and ask came from, and how far behind the market it is, in the source's words (Market.quoteFrom:
-   * "Robinhood · real time", "Cboe · 15 min delayed"), where a line reads more than one source — the US stocks line, whose name says none */
+   * "Robinhood · real time", "Nasdaq · close"), where a line reads more than one source — the US stocks line, whose name says none */
   quoteFrom?: string | undefined;
-  /** the price's own time, ISO 8601, as its source stamps it (Market.quoteAt: Nasdaq's last trade, Robinhood's quote, Cboe's last trade
-   * fifteen minutes behind), where the line's market stamps one: "real time" is the source, not the price's age — a share not yet traded in
+  /** the price's own time, ISO 8601, as its source stamps it (Market.quoteAt: Nasdaq's last trade, Robinhood's quote, the instant of
+   * Nasdaq's last close), where the line's market stamps one: "real time" is the source, not the price's age — a share not yet traded in
    * pre-market carries yesterday's last trade */
   quoteAt?: string | undefined;
   /** the market takes orders now, as the venue says — except a Kalshi event past its close, which is closed whatever the listing says */
@@ -223,7 +230,7 @@ export interface ExploreItem {
   /** dollars; an event's is its first outcome's; an A share's (kind ashare) is in CNY, as `currency` says */
   price?: number | undefined;
   /** the currency `price` is in where it is not dollars: an A share's, CNY (china.ts) */
-  currency?: "CNY" | undefined;
+  currency?: "CNY" | "HKD" | "KRW" | "TWD" | undefined;
   /** which source `price` came from and how far behind the market it is, in its words (ExploreAt.quoteFrom), where the line that priced the
    * row says: a US stock's real-time or delayed quote */
   quoteFrom?: string | undefined;
@@ -237,6 +244,10 @@ export interface ExploreItem {
   volumeUsd24h?: number | undefined;
   /** an A share's turnover in the session, in yuan (china.ts): it carries no dollar volume */
   turnoverCny?: number | undefined;
+  /** a share's or index's session turnover in its own `currency` (HK, KR, TW rows); carries no dollar volume */
+  turnoverLocal?: number | undefined;
+  /** the source's own name for the thing where `name` is English (a Korean or Chinese company name) */
+  nameLocal?: string | undefined;
   /** the event contracts traded in 24 hours, where a venue counts contracts instead of dollars (Kalshi) */
   contracts24h?: number | undefined;
   /** an event market's whole event, all its markets together, in dollars over 24 hours, where the venue reports it (Polymarket): how hot the
@@ -244,6 +255,11 @@ export interface ExploreItem {
   eventVolumeUsd24h?: number | undefined;
   /** the venue's own words */
   category?: string | undefined;
+  /** what the row is (categories.ts classOf): the underlying it stands for, where the row says one; how it is held; and, for a share or an
+   * index, the market it is listed in */
+  asset?: AssetId | undefined;
+  form: FormId;
+  region?: RegionId | undefined;
   closeTime?: string | undefined;
   /** an event whose `closeTime` has passed (see the top of this file: a Polymarket market may still trade then) */
   pastEnd?: boolean | undefined;
@@ -275,6 +291,9 @@ export interface ExploreItem {
 }
 
 export type Mover = ExploreItem & { changePct24h: number; volumeUsd24h: number };
+
+/** a row as it is made, before it says what it is (classOf, where the rows are gathered) */
+type Unclassified = Omit<ExploreItem, "asset" | "form" | "region">;
 
 export interface ExploreMissing extends CompareMissing {
   /** the venue is one the owner connected (false: a public source) */
@@ -656,7 +675,7 @@ function atOf(r: Reader, m: Market, symbol = m.symbol, price = priceOf(m), open 
     ...(price !== undefined ? { price } : {}),
     ...(pos(m.bid) !== undefined ? { bid: m.bid } : {}),
     ...(pos(m.ask) !== undefined ? { ask: m.ask } : {}),
-    // the US stocks line's name says no source (a real-time quote or Cboe's delayed one): its price says which, with how far behind it is,
+    // the US stocks line's name says no source (a real-time quote or Nasdaq's last close): its price says which, with how far behind it is,
     // and its own time (the line's note, which would say a real-time last trade is yesterday's, is the listing's read-only words here)
     ...quoteOf(m),
     ...(typeof open === "boolean" ? { open } : {}),
@@ -676,7 +695,7 @@ const displayLabel = (label: string): string => (/^yes$/i.test(label) ? "Yes" : 
  * the median guard go to `aside`. A paper account's line is a place to rehearse, not a price: the row's price, change, volume, funding and
  * session come from the real venues; only a row no real venue lists takes its price from the paper line, says so (`paper`) and carries no
  * volume */
-function rowOf(key: string, kind: ExploreKind, venues: Map<string, Got[]>, aside: ExploreMissing[], now: number): ExploreItem | undefined {
+function rowOf(key: string, kind: ExploreKind, venues: Map<string, Got[]>, aside: ExploreMissing[], now: number): Unclassified | undefined {
   const rank = (l: Got[]): number => (l[0]!.r.connected ? (l[0]!.r.paper ? 1 : 2) : 0);
   const all = [...venues.values()].sort((a, b) => rank(b) - rank(a));
   if (kind === "event") return eventRow(key, all, now);
@@ -716,7 +735,7 @@ function rowOf(key: string, kind: ExploreKind, venues: Map<string, Got[]>, aside
   // a stock's session: its first connected venue's that says one (the order its lines are in)
   const sessioned = entries.find((e) => e.r.connected && sessionOf(e.m) !== undefined);
   const named = [...entries, ...papers].find((e) => e.m.name && !e.m.name.includes(" / ") && e.m.name.toUpperCase() !== e.m.symbol.toUpperCase());
-  const name = kind === "coin" ? base : kind === "perp" ? `${base} perpetual` : (named?.m.name ?? base);
+  const name = kind === "coin" ? base : kind === "perp" ? `${base} perp` : (named?.m.name ?? base);
   const category = [...entries, ...papers].map((e) => e.m.category).find((c): c is string => typeof c === "string" && c !== "");
   const underlying = kind === "perp" ? perpCategoryTab(category) : undefined;
   const issued = kind === "rwa" ? entries.find((e) => typeof e.m.issuer === "string" && e.m.issuer !== "") : undefined;
@@ -753,7 +772,7 @@ function impliedOf(m: Market): { usd: number; unit: string } | undefined {
 /** a pre-IPO company's row (see the top of this file): one line per venue, each with the venue's own contract price and the valuation it
  * implies in the venue's own unit; the median guard on the implied valuation; the row's `implied.usd` the median of the venues', its `price`
  * that median in the $1-per-$1,000,000,000 convention. The row is Pre-IPO, not Perps */
-function preIpoRow(key: string, every: Got[], aside: ExploreMissing[]): ExploreItem | undefined {
+function preIpoRow(key: string, every: Got[], aside: ExploreMissing[]): Unclassified | undefined {
   // a paper account's contract is a line to rehearse on, not a valuation: it joins a company the real venues price, and makes no row
   const papers = every.filter((e) => e.r.paper);
   let entries = every.filter((e) => !e.r.paper && (impliedOf(e.m) !== undefined || priceOf(e.m) === undefined));
@@ -806,7 +825,7 @@ function preIpoRow(key: string, every: Got[], aside: ExploreMissing[]): ExploreI
 /** an event's row: its legs at every venue folded into its outcomes, YES and NO first. A `pm:`, `kalshi:` or `pmus:` row is one market at
  * one exchange, so a venue the owner connected that lists it trades it already: the public listing of it is left out. Past its close the row
  * and its legs say so (`pastEnd`), and a Kalshi leg is closed (see the top of this file) */
-function eventRow(key: string, every: Got[][], now: number): ExploreItem | undefined {
+function eventRow(key: string, every: Got[][], now: number): Unclassified | undefined {
   const order = every.some((l) => l[0]!.r.connected) ? every.filter((l) => l[0]!.r.connected) : every;
   const outcomes = new Map<string, ExploreOutcome>();
   let changeFrom: { venue: string; venueName: string } | undefined;
@@ -874,12 +893,15 @@ function eventRow(key: string, every: Got[][], now: number): ExploreItem | undef
 }
 
 /** a row matches a query by its own words or by any of its markets' symbols and names at any venue */
-const matches = (i: ExploreItem, words: string[], q: string): boolean => [i.name, i.base, i.category, i.event?.title, ...words].some((f) => typeof f === "string" && f.toLowerCase().includes(q));
+const matches = (i: Unclassified, words: string[], q: string): boolean => [i.name, i.base, i.category, i.event?.title, ...words].some((f) => typeof f === "string" && f.toLowerCase().includes(q));
 
 /** the busier first; rows that trade the same (or report no volume) keep the order they came in, which is each source's own */
 const byVolume = (a: ExploreItem, b: ExploreItem): number => volumeOf(b) - volumeOf(a);
 const size = (i: ExploreItem): number => (fin(i.changePct24h) !== undefined ? Math.abs(i.changePct24h!) : -1);
 const byMove = (a: ExploreItem, b: ExploreItem): number => size(b) - size(a) || byVolume(a, b);
+/** by underlying (ExploreOptions.asset, form, region): an event's move is the size of its 24-hour change in cents, a dollar row's its percent */
+const moveOf = (i: ExploreItem): number => (i.kind !== "event" ? size(i) : fin(i.change24h) !== undefined ? Math.abs(i.change24h!) * 100 : -1);
+const byClassMove = (a: ExploreItem, b: ExploreItem): number => moveOf(b) - moveOf(a) || byVolume(a, b);
 function byClose(now: number): (a: ExploreItem, b: ExploreItem) => number {
   const at = (i: ExploreItem) => {
     const t = closeMs(i);
@@ -952,7 +974,7 @@ export async function exploreAcross(sources: ExploreSources, opts: ExploreOption
     row.words.push(g.m.symbol, g.m.name, String(g.m.base ?? ""));
     rows.set(key, row);
   }
-  const made: ExploreItem[] = [];
+  let made: ExploreItem[] = [];
   for (const [key, row] of rows) {
     // one row asked for by its key: no other is made, nor said to have a price set aside
     if (only && key !== only) continue;
@@ -962,9 +984,12 @@ export async function exploreAcross(sources: ExploreSources, opts: ExploreOption
     // its logo: an event's is the venue's own picture where a listing carried one (live/icons.ts)
     const image = row.kind === "event" ? [...row.venues.values()].flat().map((g) => (g.m as Listing).image).find((x): x is string => typeof x === "string" && x !== "") : undefined;
     const icon = iconOf(item, image);
-    made.push(icon ? { ...item, icon } : item);
+    made.push({ ...item, ...classOf(item), ...(icon ? { icon } : {}) });
     missing.push(...aside);
   }
+  // by underlying: only the rows of the class asked for, before anything is made of them
+  const byClass = opts.asset !== undefined || opts.form !== undefined || opts.region !== undefined;
+  if (byClass) made = made.filter((i) => (opts.asset === undefined || i.asset === opts.asset) && (opts.form === undefined || i.form === opts.form) && (opts.region === undefined || i.region === opts.region));
   // Predictions is a few of the busiest when nothing is searched for: the other event rows are not shown anywhere. An event under an
   // excluded category (sports, weather, entertainment, what someone says — categories.ts) is not one of the few, whatever venue lists it,
   // connected or not: the owner asked for a few hot markets, not every bet. A search still finds it, and a position in it is still a position.
@@ -989,9 +1014,9 @@ export async function exploreAcross(sources: ExploreSources, opts: ExploreOption
 
   // All holds every row (each row's tabs start with it), so every tab's count is the rows that carry it
   const tabs = TABS.map((t) => ({ id: t.id, label: t.label, count: all.filter((i) => i.tabs.includes(t.id)).length })).filter((t) => t.count > 0);
-  const sorter = opts.sort === "movers" ? byMove : opts.sort === "closing" ? byClose(now) : byVolume;
-  // the curated Predictions list keeps its own order (the venues in turn, then the IPO questions), unless a sort is asked for
-  const chosen = opts.tab === "predictions" && curated && !opts.sort ? curated : (opts.tab && opts.tab !== "all" ? all.filter((i) => i.tabs.includes(opts.tab!)) : all).sort(sorter);
+  const sorter = opts.sort === "movers" ? (byClass ? byClassMove : byMove) : opts.sort === "closing" ? byClose(now) : byVolume;
+  // the curated Predictions list keeps its own order (the venues in turn, then the IPO questions), unless a sort is asked for or a class is
+  const chosen = opts.tab === "predictions" && curated && !opts.sort && !byClass ? curated : (opts.tab && opts.tab !== "all" ? all.filter((i) => i.tabs.includes(opts.tab!)) : all).sort(sorter);
   // A search lists the rows that ARE what was typed first — whose base (a row with none: whose name) is the search, whole, without regard
   // to case — before the cut to `limit`, and the rest after them in the order asked for. The sources match a search by the start of a
   // name and this file by any part of one, so a short name is matched by every busier market that starts with it: Threshold's T would

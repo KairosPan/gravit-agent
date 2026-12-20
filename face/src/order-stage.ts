@@ -10,6 +10,7 @@
  */
 import { HttpError, fencedPost, isTrustedDataRequest } from "./http.ts";
 import type { RouteRegistrar } from "./static.ts";
+import { ACCOUNT_SEAT_NAME } from "./account-seat.ts";
 
 const STAGE_MS = 2_500;
 
@@ -32,14 +33,14 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /** Ask the Account to stage one live order. `undefined` when it cannot, in which case Gate 2 asks with no card. */
-export async function stageLiveOrder(accountUrl: string, args: unknown, signal?: AbortSignal): Promise<StagedPayload | undefined> {
+export async function stageLiveOrder(accountUrl: string, args: unknown, signal?: AbortSignal, seat = ACCOUNT_SEAT_NAME): Promise<StagedPayload | undefined> {
   if (!isRecord(args)) return undefined;
   let response: Response;
   try {
     response = await fetch(new URL("/api/account/stage-order", accountUrl), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ seat: "Gravit", order: args }),
+      body: JSON.stringify({ seat, order: args }),
       signal,
     });
   } catch {
@@ -66,8 +67,13 @@ export async function stageLiveOrder(accountUrl: string, args: unknown, signal?:
 
 /** The reason line Gate 2 keeps, with the staged payload in a fence the client strips before it titles the card. */
 export function reasonWithStaged(reason: string, staged: StagedPayload | undefined): string {
-  if (!staged) return reason;
+  if (staged?.wouldBe !== "card") return reason;
   return `${reason}\n<<<staged ${JSON.stringify(staged)}>>>`;
+}
+
+/** Only a staged Guard card can have been signed before Gate 2's answer arrives. */
+export function hasStagedCard(reason: unknown): boolean {
+  return typeof reason === "string" && reason.includes("\n<<<staged {") && reason.endsWith("}>>>");
 }
 
 async function postAccount(accountUrl: string, path: string, body: unknown): Promise<Record<string, unknown>> {

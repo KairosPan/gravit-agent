@@ -9,13 +9,15 @@ import { readFileSync } from 'node:fs';
 import { createStore } from '../../client/js/store.js';
 import { reducers } from '../../client/js/reducers/index.js';
 import { emptyState } from '../../client/js/data/empty.js';
-import { startMarkets, EXPLORE_MS, EXPLORE_TIMEOUT_MS, QUOTES_MS, QUOTE_PAIRS, WATCH_LIMIT, RANK_ROWS, BOOK_DEPTH, TRADES_LIMIT, FUNDING_LIMIT } from '../../client/js/host/markets.js';
+import { startMarkets, EXPLORE_MS, EXPLORE_TIMEOUT_MS, QUOTES_MS, QUOTE_PAIRS, WATCH_LIMIT, RANK_ROWS, BOOK_DEPTH, TRADES_LIMIT, FUNDING_LIMIT, CHAIN_MS, CHAIN_TIMEOUT_MS } from '../../client/js/host/markets.js';
 import { rowsOf, pageOf, tableOf, cnStateWord } from '../../client/js/host/market-view.js';
+import { renderMarketsScreen } from '../../client/js/render/markets.js';
 import { STORAGE_KEY, ACCOUNT_WATCH_KEY, readAccountWatch, saveAccountWatch } from '../../client/js/wire/market-model.js';
 import { setTable } from '../../client/js/i18n/words.js';
 import { EN } from '../../client/js/i18n/en.js';
 import { spoken } from './helpers/spoken.js';
 import { windowAsk, windowPath } from '../../client/js/host/event-window.js';
+import { cryptoOptionsList, usOptionsList, btcChain, aaplChain, chainAnswer, noOptionsBody, NO_OPTIONS } from './helpers/options.js';
 
 const tick = () => new Promise(r => setTimeout(r, 0));
 const settle = async () => { for (let i = 0; i < 8; i++) await tick(); };
@@ -34,9 +36,13 @@ const refused = (status, body) => Object.assign(new Error(`HTTP ${status}`), { s
 const query = path => Object.fromEntries(new URL(path, 'http://x').searchParams);
 const pairsIn = path => query(path).pairs.split(',');
 
+// the Watchlist's read (the unscoped one), a tab's on its main sources (market-view.js exploreQueryOf)
 const ALL = '/data/market/explore?limit=200';
-const PREDICTIONS = '/data/market/explore?tab=predictions&limit=200';
 const CONNECTED_ALL = '/data/account/connected/explore?limit=200';
+const CRYPTO = '/data/market/explore?asset=crypto&sort=volume&limit=200&source=hyperliquid';
+const CONNECTED_CRYPTO = '/data/account/connected/explore?asset=crypto&sort=volume&limit=200&source=hyperliquid';
+const MACRO = '/data/market/explore?asset=macro&sort=volume&limit=200&source=kalshi,polymarket';
+const STOCKS = '/data/market/explore?asset=stocks&sort=volume&limit=200&region=us&source=cboe';
 const IDLE = { status: 'idle', data: null, at: null };
 // a market page's four reads beside its price (plan 4a Task 4)
 const DEPTH_READ = /^\/data\/(account\/(asset|funding|connected\/book|connected\/trades)|market\/(book|trades))\?/;
@@ -75,14 +81,20 @@ const focused = (scope, coin = scope === 'xyz' ? 'xyz:NVDA' : 'BTC') => ({
       symbol: `${coin}-PERP`, connector: 'live:hyperliquid-trade', public: true, connected: false, price: 100 }] }],
   tabs: [{ id: 'all', label: 'All', count: 1 }, { id: 'perps', label: 'Perps', count: 1 }],
 });
-const isTwin = path => path.startsWith('/data/account/connected/explore?') || path === '/data/account/venues' || path === '/data/market/sources';
+// a search's option rows (explore?q=…&form=option) ride beside its explore read: a twin too (the options tests read allReads)
+const isOptionHits = path => path.startsWith('/data/market/explore?') && query(path).form === 'option' && query(path).q !== undefined;
+const isTwin = path => path.startsWith('/data/account/connected/explore?') || path === '/data/account/venues' || path === '/data/market/sources' || isOptionHits(path);
 
 // `reads` are the reads but each explore's connected twin and the venues read (`allReads` has them: the tests of the two
 // halves read those); the connected explore a test does not answer lists nothing
-function rig({ storage = memoryStorage(), answer = () => undefined, owner, afterAction, scope, clock = () => NOW } = {}) {
-  const initial = emptyState();
-  // Most of this file exercises the pre-scope all-market contract; scoped default and transitions are covered below.
-  if (scope === undefined) delete initial.markets.scope; else initial.markets.scope = scope;
+// a browser's storage with these Account keys starred: the Watchlist draws each the unscoped read lists, in the sort's order
+// (a tab's rows are its main sources' alone, and the fixtures' lines are at stand-in venues no tab lists)
+const starring = keys => { const storage = memoryStorage(); saveAccountWatch(storage, keys); storage.writes.length = 0; return storage; };
+const keysOf = body => body.items.map(i => i.key);
+
+// `tab` the tab Markets is on when the host starts (the Watchlist, as it opens, unless a test says another)
+function rig({ storage = memoryStorage(), answer = () => undefined, owner, afterAction, tab, clock = () => NOW } = {}) {
+  const initial = tab === undefined ? emptyState() : reducers.setMarketsTab(emptyState(), tab);
   const store = createStore({ initial, reducers });
   const reads = [];
   const allReads = [];
@@ -116,10 +128,12 @@ function rig({ storage = memoryStorage(), answer = () => undefined, owner, after
 
 test('show reads explore now and every 20 s; quotes for the pairs in view every 5 s, twelve a call; show(false) cancels', async () => {
   assert.deepEqual(emptyState().markets, {
-    scope: 'hyperliquid', source: '', sources: IDLE, tab: 'all', sort: 'volume', q: '',
+    tab: 'watchlist', region: 'us', form: '', source: 'main', open: null, sources: IDLE, sort: 'volume', q: '',
     explore: {}, located: {}, results: IDLE, accountQuotes: {}, candles: {}, compare: {}, watch: [], watchError: null, asked: {},
     watchlist: [], quotes: {}, providers: [], connection: 'idle', hitQuotes: {},
     rank: { status: 'idle', data: null, at: null, sort: 'volume', message: null }, depth: {}, event: {},
+    chain: { status: 'idle', query: null, data: null, at: null, message: null }, chainPick: null, optionHits: { q: '', crypto: null, stocks: null },
+    computeQuotes: {},
   }, 'the slice the host starts from');
   // two quiet stocks past the fixture's twelve rows: Most traded puts them last, so the first twelve rows leave them out
   const quiet = (symbol, usd) => ({
@@ -131,10 +145,11 @@ test('show reads explore now and every 20 s; quotes for the pairs in view every 
   let refuse = [];
   let held = null;
   const r = rig({
+    storage: starring(keysOf(all)),
     answer: path => {
       if (path === ALL) return all;
-      if (path === PREDICTIONS) return fx('explore-predictions');
-      if (path.startsWith('/data/market/explore?tab=')) return { ok: true, items: [] };
+      if (path === MACRO) return fx('explore-predictions');
+      if (path.startsWith('/data/market/explore?asset=')) return { ok: true, items: [] };
       if (path.startsWith('/data/market/quotes?')) return held ? held.promise : quoted(pairsIn(path), refuse);
       return undefined;
     },
@@ -143,16 +158,17 @@ test('show reads explore now and every 20 s; quotes for the pairs in view every 
   assert.deepEqual(r.due(), []);
 
   r.markets.show(true);
-  assert.deepEqual(r.reads, [ALL], 'explore at once');
-  assert.equal(r.m().explore.all.status, 'loading');
-  assert.deepEqual(r.due().map(t => t.ms).sort((a, b) => a - b), [QUOTES_MS, EXPLORE_TIMEOUT_MS, EXPLORE_TIMEOUT_MS, EXPLORE_TIMEOUT_MS, EXPLORE_MS]);
+  assert.deepEqual(r.reads, [ALL], "explore at once: the Watchlist's");
+  assert.equal(r.m().explore.watchlist.status, 'loading');
+  assert.deepEqual(r.due().map(t => t.ms).sort((a, b) => a - b), [QUOTES_MS, EXPLORE_TIMEOUT_MS, EXPLORE_TIMEOUT_MS, EXPLORE_MS]);
   assert.deepEqual([EXPLORE_MS, QUOTES_MS, QUOTE_PAIRS], [20_000, 5_000, 12]);
   r.markets.show(true);
-  assert.equal(r.due().length, 5, 'shown again: no second poll or duplicate request deadline');
+  assert.equal(r.due().length, 4, 'shown again: no second poll or duplicate request deadline');
   assert.equal(r.reads.length, 1);
   await settle();
-  assert.equal(r.m().explore.all.status, 'ready');
-  assert.equal(r.m().explore.all.at, NOW);
+  assert.equal(r.m().explore.watchlist.status, 'ready');
+  assert.equal(r.m().explore.watchlist.at, NOW);
+  assert.equal(r.m().explore.watchlist.query, 'limit=200', 'kept with the query it was asked with');
   assert.equal(rowsOf(r.m(), NOW).length, 14);
 
   // every 5 s, the first twelve rows' most traded connected lines
@@ -194,22 +210,22 @@ test('show reads explore now and every 20 s; quotes for the pairs in view every 
   r.fire(EXPLORE_MS);
   assert.equal(r.reads.at(-1), ALL);
   assert.equal(r.due(EXPLORE_MS).length, 1);
-  // a tab changed while shown reads its own at once, and its poll starts over from the change; All's rows are kept, and its
-  // read in the air when the tab changed lands nowhere
-  const allRows = r.m().explore.all.data.items.map(i => i.key);
-  r.store.dispatch('setMarketsTab', 'predictions');
-  assert.equal(r.reads.at(-1), PREDICTIONS, "a kind's tab reads its own");
+  // a tab changed while shown reads its own at once, and its poll starts over from the change; the Watchlist's rows are kept,
+  // and its read in the air when the tab changed lands nowhere
+  const cryptoRows = r.m().explore.watchlist.data.items.map(i => i.key);
+  r.store.dispatch('setMarketsTab', 'macro');
+  assert.equal(r.reads.at(-1), MACRO, 'a tab reads its own, on its main sources');
   assert.equal(r.due(EXPLORE_MS).length, 1, 'one explore poll');
   await settle();
-  assert.equal(r.m().explore.predictions.status, 'ready');
-  assert.equal(r.m().explore.all.status, 'loading', "All's read left lands nowhere");
-  assert.deepEqual(r.m().explore.all.data.items.map(i => i.key), allRows);
-  assert.deepEqual(allRows, all.items.map(i => i.key), "the join over a connected half listing nothing is the market's rows");
+  assert.equal(r.m().explore.macro.status, 'ready');
+  assert.equal(r.m().explore.watchlist.status, 'loading', "the Watchlist's read left lands nowhere");
+  assert.deepEqual(r.m().explore.watchlist.data.items.map(i => i.key), cryptoRows);
+  assert.deepEqual(cryptoRows, all.items.map(i => i.key), "the join over a connected half listing nothing is the market's rows");
   r.fire(EXPLORE_MS);
-  assert.equal(r.reads.at(-1), PREDICTIONS, 'the poll reads the tab on screen');
+  assert.equal(r.reads.at(-1), MACRO, 'the poll reads the tab on screen');
   await settle();
-  r.store.dispatch('setMarketsTab', 'watching');
-  assert.equal(r.reads.at(-1), ALL, "Watching reads All's");
+  r.store.dispatch('setMarketsTab', 'watchlist');
+  assert.equal(r.reads.at(-1), ALL, 'the Watchlist reads the unscoped list');
 
   r.markets.show(false);
   assert.deepEqual(r.due(EXPLORE_MS), [], 'explore poll cancelled');
@@ -222,7 +238,7 @@ test('show reads explore now and every 20 s; quotes for the pairs in view every 
   r.store.dispatch('setMarketsTab', 'crypto');
   assert.equal(r.reads.length, hidden, 'a tab changed while hidden reads nothing');
   r.markets.show(true);
-  assert.equal(r.reads.at(-1), '/data/market/explore?tab=crypto&limit=200', 'shown again: the tab on screen at once');
+  assert.equal(r.reads.at(-1), CRYPTO, 'shown again: the tab on screen at once');
   r.markets.close();
   assert.deepEqual(r.due(), [], 'close leaves no timer');
   assert.deepEqual(r.follows.at(-1), [], 'close lets every follow go');
@@ -244,6 +260,7 @@ test('an explore refusal of both halves keeps the last rows and the market messa
   // the connected half fails beside each of the market's failures: only both failed is a failed read
   const twins = [NO_CONNECTED(), new Error('HTTP 503'), new Error('HTTP 503'), new Error('HTTP 503'), new Error('HTTP 503'), NO_CONNECTED()];
   const r = rig({
+    storage: starring(keysOf(fx('explore-all'))),
     answer: path => (path === ALL ? (later ? later.promise : answers.shift())
       : path === CONNECTED_ALL ? (later ? new Error('HTTP 503') : twins.shift()) : undefined),
   });
@@ -254,44 +271,44 @@ test('an explore refusal of both halves keeps the last rows and the market messa
 
   r.fire(EXPLORE_MS);
   await settle();
-  assert.equal(r.m().explore.all.status, 'error');
-  assert.equal(r.m().explore.all.message, busy, "a 409 carries the Account's sentence");
-  assert.equal(r.m().explore.all.at, NOW);
+  assert.equal(r.m().explore.watchlist.status, 'error');
+  assert.equal(r.m().explore.watchlist.message, busy, "a 409 carries the Account's sentence");
+  assert.equal(r.m().explore.watchlist.at, NOW);
   assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), rows, 'the last rows stay');
   r.fire(EXPLORE_MS);
-  assert.equal(r.m().explore.all.status, 'loading');
-  assert.equal(r.m().explore.all.message, busy, 'and its sentence, while the next read is out');
+  assert.equal(r.m().explore.watchlist.status, 'loading');
+  assert.equal(r.m().explore.watchlist.message, busy, 'and its sentence, while the next read is out');
   await settle();
-  assert.equal(r.m().explore.all.status, 'error', 'a body that is not explore is never its rows');
-  assert.equal(r.m().explore.all.message, null);
+  assert.equal(r.m().explore.watchlist.status, 'error', 'a body that is not explore is never its rows');
+  assert.equal(r.m().explore.watchlist.message, null);
   assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), rows);
   r.fire(EXPLORE_MS);
   await settle();
-  assert.equal(r.m().explore.all.status, 'error', 'an unreachable Account: no sentence of its own');
-  assert.equal(r.m().explore.all.message, null);
+  assert.equal(r.m().explore.watchlist.status, 'error', 'an unreachable Account: no sentence of its own');
+  assert.equal(r.m().explore.watchlist.message, null);
   assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), rows);
   r.fire(EXPLORE_MS);
   await settle();
-  assert.equal(r.m().explore.all.message, 'explore is not ready', "a 200 that says ok: false is the Account's refusal too");
+  assert.equal(r.m().explore.watchlist.message, 'explore is not ready', "a 200 that says ok: false is the Account's refusal too");
   assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), rows);
   r.fire(EXPLORE_MS);
   await settle();
-  assert.equal(r.m().explore.all.status, 'ready');
-  assert.equal(r.m().explore.all.message, null, 'the next answer clears it');
+  assert.equal(r.m().explore.watchlist.status, 'ready');
+  assert.equal(r.m().explore.watchlist.message, null, 'the next answer clears it');
 
-  // one flight: a tick while the read is out joins it, and its answer lands once; a tab left drops its read, so All's back on
-  // screen is asked again
+  // one flight: a tick while the read is out joins it, and its answer lands once; a tab left drops its read, so the
+  // Watchlist's back on screen is asked again
   later = deferred();
   r.fire(EXPLORE_MS);
   const out = r.reads.length;
   r.fire(EXPLORE_MS);
   assert.equal(r.reads.length, out, 'a tick while the read is out joins it');
   r.store.dispatch('setMarketsTab', 'stocks');
-  r.store.dispatch('setMarketsTab', 'all');
-  assert.equal(r.reads.length, out + 2, "the tab's own read went; All's, dropped on leaving, is asked again");
+  r.store.dispatch('setMarketsTab', 'watchlist');
+  assert.equal(r.reads.length, out + 2, "the tab's own read went; the Watchlist's, dropped on leaving, is asked again");
   later.resolve({ ok: false, refusal: { message: busy } });
   await settle();
-  assert.equal(r.m().explore.all.message, busy);
+  assert.equal(r.m().explore.watchlist.message, busy);
   assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), rows);
   // a read that answers after close lands nowhere
   later = deferred();
@@ -328,17 +345,17 @@ test('search reads explore?q alone; results land in results', async () => {
   assert.equal(r.m().sort, 'movers', 'a sort by its id');
   r.markets.search('eth');
   assert.equal(r.m().q, 'eth');
-  assert.equal(r.m().tab, 'results', 'a query from nothing opens All results');
-  assert.equal(r.m().sort, 'volume', 'from Most traded, as any tab');
-  assert.equal(r.reads.at(-1), '/data/market/explore?q=eth&limit=200');
+  assert.equal(r.m().tab, 'watchlist', 'the tab stays under the search, for Back to it');
+  assert.equal(r.m().sort, 'movers');
+  assert.equal(r.reads.at(-1), '/data/market/explore?q=eth&limit=200', 'every market: no tab, no filter');
   assert.equal(r.m().results.status, 'loading');
   r.markets.search('eth');
   assert.equal(r.reads.filter(p => query(p).q === 'eth').length, 1, 'the same search in the air is one read');
   await settle();
   assert.equal(r.m().results.status, 'ready');
   assert.equal(r.m().results.at, NOW);
-  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), ['perp:ETH', 'coin:ETH']);
-  assert.equal(r.reads.filter(p => p === ALL).length, 1, 'All results while searching reads no explore of its own');
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id).sort(), ['coin:ETH', 'perp:ETH']);
+  r.store.dispatch('setMarketsSort', 'volume');
 
   // a later search wins: the one it overtook is dropped when it answers
   r.markets.search('btc');
@@ -347,7 +364,7 @@ test('search reads explore?q alone; results land in results', async () => {
   btc.resolve(only('BTC'));
   await settle();
   assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), ['perp:SOL', 'coin:SOL']);
-  assert.equal(r.m().tab, 'results', 'the tab stays while the query changes');
+  assert.equal(r.m().tab, 'watchlist', 'the tab stays while the query changes');
   // a refusal keeps the last results with the Account's sentence; the text is trimmed and encoded
   r.markets.search('none');
   await settle();
@@ -357,11 +374,11 @@ test('search reads explore?q alone; results land in results', async () => {
   r.markets.search(' S&P 500 ');
   assert.equal(r.reads.at(-1), '/data/market/explore?q=S%26P%20500&limit=200');
 
-  // a blank query: back to All, the results idle, and a read still out dropped
+  // a blank query: back to the tab, the results idle, and a read still out dropped
   r.markets.search('late');
   r.markets.search('');
   assert.equal(r.m().q, '');
-  assert.equal(r.m().tab, 'all', 'cleared on All results: back to All');
+  assert.equal(r.m().tab, 'watchlist', 'Back to the tab it was searched from');
   assert.deepEqual(r.m().results, IDLE);
   late.resolve(only('ETH'));
   await settle();
@@ -369,24 +386,24 @@ test('search reads explore?q alone; results land in results', async () => {
   const n = r.reads.length;
   r.markets.search('   ');
   assert.equal(r.reads.length, n, 'a blank query reads nothing');
-  // a query typed on a kind's tab opens All results too; Watching, cleared, stays where it is
+  // a query typed on a tab keeps that tab and its filters; another tab pressed ends the search there
   r.store.dispatch('setMarketsTab', 'crypto');
+  r.store.dispatch('setMarketsForm', 'perp');
   r.markets.search('do');
-  assert.equal(r.m().tab, 'results');
-  r.store.dispatch('setMarketsTab', 'watching');
-  r.markets.search('');
-  assert.equal(r.m().tab, 'watching');
+  assert.deepEqual([r.m().tab, r.m().form], ['crypto', 'perp']);
+  assert.equal(r.reads.filter(p => query(p).q === 'do').length, 1);
+  assert.equal(query(r.reads.filter(p => query(p).q === 'do')[0]).form, undefined, 'the search carries no filter');
+  r.store.dispatch('setMarketsTab', 'watchlist');
+  assert.deepEqual([r.m().tab, r.m().q, r.m().results], ['watchlist', '', IDLE]);
   await settle();
-  // All results with no query, chosen as a tab, reads All's; any tab starts from Most traded; a tab the Account does not draw is
-  // nothing
+  // any tab starts from Most traded; a tab Markets does not draw is nothing
   r.store.dispatch('setMarketsSort', 'movers');
   const before = r.reads.length;
-  r.store.dispatch('setMarketsTab', 'results');
-  assert.equal(r.m().tab, 'results');
+  r.store.dispatch('setMarketsTab', 'crypto');
   assert.equal(r.m().sort, 'volume');
-  assert.deepEqual(r.reads.slice(before), [ALL]);
-  r.store.dispatch('setMarketsTab', 'venues');
-  assert.equal(r.m().tab, 'results');
+  assert.deepEqual(r.reads.slice(before), [CRYPTO]);
+  for (const tab of ['results', 'venues', 'all', 'watching', 'china']) r.store.dispatch('setMarketsTab', tab);
+  assert.equal(r.m().tab, 'crypto');
   r.markets.close();
 });
 
@@ -475,7 +492,7 @@ test('page: candles for the range, compare for a coin, the stream follow; leavin
       const q = query(path);
       if (path === ALL) return fx('explore-all');
       // an event that names a base all the same: only its kind keeps it from compare
-      if (path === PREDICTIONS) { const body = fx('explore-predictions'); itemOf(body, 'event:predict:SI-FEDCUT-DEC').base = 'FED'; return body; }
+      if (q.key === 'event:predict:SI-FEDCUT-DEC') { const body = fx('explore-predictions'); itemOf(body, 'event:predict:SI-FEDCUT-DEC').base = 'FED'; return body; }
       if (path.startsWith('/data/account/connected/candles?') && q.range === '1Y') return refused(409, { ok: false, refusal: { message: 'No history at this range.' } });
       if (path.startsWith('/data/account/connected/candles?') && q.range === '6M') return moved.promise;
       if (path.startsWith('/data/account/connected/candles?')) return q.range === '1M' ? late.promise : { ...fx('candles'), venue: q.venue, symbol: q.symbol, range: q.range };
@@ -485,13 +502,14 @@ test('page: candles for the range, compare for a coin, the stream follow; leavin
   });
   // the reads this test is about: the page's four beside its price are the next test's
   const older = () => r.reads.filter(p => !DEPTH_READ.test(p));
-  // a deep link: All's read has not answered, so the page's reads wait for the read that lists its market
+  // a deep link: the Watchlist's read has not answered, so the page's reads wait for the read that lists its market
   r.markets.page('coin:ETH');
-  assert.deepEqual(older(), []);
+  const locateEth = '/data/market/explore?q=ETH&key=coin%3AETH&limit=12';
+  assert.deepEqual(older(), [locateEth], 'looked for by its key meanwhile');
   assert.deepEqual(r.follows, []);
   r.markets.show(true);
   await settle();
-  assert.deepEqual(older(), [ALL, '/data/account/connected/candles?venue=ex&symbol=ETH%2FUSDT&range=1D', '/data/account/compare?base=ETH&side=buy']);
+  assert.deepEqual(older(), [locateEth, ALL, '/data/account/connected/candles?venue=ex&symbol=ETH%2FUSDT&range=1D', '/data/account/compare?base=ETH&side=buy']);
   assert.deepEqual(r.follows.at(-1), ['ex:ETH/USDT'], 'its first connected line, venue:symbol');
   await settle();
   assert.equal(r.m().candles['coin:ETH'].status, 'ready');
@@ -550,11 +568,13 @@ test('page: candles for the range, compare for a coin, the stream follow; leavin
   assert.deepEqual(older().slice(rwa), ['/data/market/candles?venue=standin-stock-tokens&symbol=NVDA&range=1D'], "a mover is listed too; an RWA is not compared; a public line's history is the market's");
   assert.deepEqual(r.marketFollows.at(-1), ['standin-stock-tokens:NVDA'], "no connected line: its first public listing, on the market's stream");
   assert.deepEqual(r.follows.at(-1), [], "and the Account's stream follows nothing");
-  r.store.dispatch('setMarketsTab', 'predictions');
-  await settle();
   const before = older().length;
   r.markets.page('event:predict:SI-FEDCUT-DEC');
-  assert.deepEqual(older().slice(before), ['/data/account/connected/candles?venue=predict&symbol=SI-FEDCUT-DEC%3AYES&range=1D'], 'an event is not compared');
+  await settle();
+  assert.deepEqual(older().slice(before), [
+    '/data/market/explore?q=predict%3ASI-FEDCUT-DEC&key=event%3Apredict%3ASI-FEDCUT-DEC&limit=12',
+    '/data/account/connected/candles?venue=predict&symbol=SI-FEDCUT-DEC%3AYES&range=1D',
+  ], 'a market no read on screen lists is found by its key; an event is not compared');
   assert.deepEqual(r.follows.at(-1), ['predict:SI-FEDCUT-DEC:YES']);
   await settle();
   const quiet = older().length;
@@ -563,7 +583,7 @@ test('page: candles for the range, compare for a coin, the stream follow; leavin
   assert.deepEqual(r.follows.at(-1), [], 'and follows nothing on the stream');
   assert.deepEqual(r.marketFollows.at(-1), [], 'nor on the market\'s');
   // back to a page: its kept range
-  r.store.dispatch('setMarketsTab', 'all');
+  r.store.dispatch('setMarketsTab', 'watchlist');
   r.markets.page('coin:ETH');
   assert.equal(older().filter(p => p.startsWith('/data/account/connected/candles?')).at(-1), '/data/account/connected/candles?venue=ex&symbol=ETH%2FUSDT&range=3M');
   assert.deepEqual(r.follows.at(-1), ['ex:ETH/USDT']);
@@ -580,10 +600,10 @@ test('page: candles for the range, compare for a coin, the stream follow; leavin
   r.markets.range('coin:ETH', '3M');
   await settle();
   assert.deepEqual([r.m().candles['coin:ETH'].status, r.m().candles['coin:ETH'].message], ['ready', null]);
-  // a page whose market no read lists: nothing is read, and the page it left lets its follow go
+  // a page whose market no read lists: it is looked for by its key alone, and the page it left lets its follow go
   const unlisted = older().length;
   r.markets.page('coin:NOPE');
-  assert.equal(older().length, unlisted);
+  assert.deepEqual(older().slice(unlisted), ['/data/market/explore?q=NOPE&key=coin%3ANOPE&limit=12']);
   assert.deepEqual(r.follows.at(-1), []);
   r.markets.close();
   const closedReads = older().length;
@@ -670,7 +690,7 @@ test('old us: and crypto: stars are asked of the Account once; a hit moves the s
   full.markets.unwatch('stock:AAPL');
   assert.deepEqual(full.m().watchlist, []);
   assert.equal(Object.hasOwn(full.m().asked, 'us:AAPL'), false);
-  assert.equal(rowsOf(full.m(), NOW).find(x => x.id === 'stock:AAPL').watched, false);
+  assert.equal(rowsOf(full.m(), NOW).some(x => x.id === 'stock:AAPL'), false, 'off the Watchlist');
 
   // closed while an ask is out: its answer moves nothing
   const out = deferred();
@@ -775,7 +795,6 @@ test('a stream quote updates the followed market', async () => {
 // screen, and the quotes poll asks for its pair all the same, from the page's own view (spec §6.1)
 test('a page whose market is not a row of the tab still polls its pair', async () => {
   const all = fx('explore-all');
-  const STOCKS = '/data/market/explore?tab=stocks&limit=200';
   const r = rig({
     answer: path => {
       if (path === ALL) return all;
@@ -786,8 +805,9 @@ test('a page whose market is not a row of the tab still polls its pair', async (
   });
   r.markets.show(true);
   await settle();
-  // a deep link to a market only the movers list carries (AVAX): no row of All, its page's own most traded connected line asked
-  assert.equal(rowsOf(r.m(), NOW).some(row => row.id === 'coin:AVAX'), false, 'no row of All');
+  // a deep link to a market only the movers list carries (AVAX): no row of the Watchlist, its page's own most traded connected
+  // line asked
+  assert.equal(rowsOf(r.m(), NOW).some(row => row.id === 'coin:AVAX'), false, 'no row of the Watchlist');
   r.markets.rowsInView(['coin:AVAX']);
   r.fire(QUOTES_MS);
   assert.deepEqual(pairsIn(r.reads.at(-1)), ['paper-momentum|AVAX/USD']);
@@ -922,10 +942,11 @@ test("a refused setWatch is the Account's sentence in the watchlist's words; the
 
 // ── China (spec 2026-10-31, plan 2026-11-01): the ranking, an A share's history, its quotes and its search, all the Account's ──
 
-const CHINA = sort => `/data/market/explore?tab=china&sort=${sort}&limit=20`;
-// the Account's china tab answer for a sort: the stand-in's, read for that sort
+// Stocks › China A's ranking read (market-view.js rankQueryOf)
+const CHINA = sort => `/data/market/explore?asset=stocks&form=spot&region=cn&sort=${sort}&limit=20`;
+// the market's China A answer for a sort: the stand-in's, read for that sort
 const ranked = sort => { const body = fx('explore-china'); body.china.sort = sort; return body; };
-const isChina = path => path.startsWith('/data/market/explore?tab=china&');
+const isChina = path => path.startsWith('/data/market/explore?asset=stocks&form=spot&region=cn&');
 const chinaAnswer = path => (isChina(path) ? ranked(query(path).sort) : undefined);
 // the face's own wire, which nothing reads any more
 const faceWire = path => /^\/data\/(quotes|symbols|cn)\b/.test(path);
@@ -943,9 +964,10 @@ const cnQuoted = (path, refuse = []) => {
   };
 };
 
-test('China reads the Account: explore tab=china now, every 20 s, and again on a new sort', async () => {
+test('China A reads the ranking: explore asset=stocks&region=cn now, every 20 s, and again on a new sort', async () => {
   const r = rig({ answer: chinaAnswer });
-  r.store.dispatch('setMarketsTab', 'china');
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'cn');
   assert.equal(RANK_ROWS, 20);
   r.markets.show(true);
   assert.deepEqual(r.reads, [CHINA('volume')], 'at once, nothing else');
@@ -972,7 +994,8 @@ test('a sort chosen on China reads that sort; the answer for the old sort lands 
   let refuse = false;
   const r = rig({ answer: path => (refuse && isChina(path) ? refused(409, { ok: false, refusal: { message: 'China is not read on this account' } })
     : path === CHINA('volume') ? slow.promise : chinaAnswer(path)) });
-  r.store.dispatch('setMarketsTab', 'china');
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'cn');
   r.markets.show(true);
   r.store.dispatch('setMarketsSort', 'movers');
   await settle();
@@ -983,7 +1006,8 @@ test('a sort chosen on China reads that sort; the answer for the old sort lands 
   assert.equal(r.m().rank.data.sort, 'movers');
   // an answer for another sort than the one asked is no ranking
   const wrong = rig({ answer: path => (isChina(path) ? ranked('movers') : undefined) });
-  wrong.store.dispatch('setMarketsTab', 'china');
+  wrong.store.dispatch('setMarketsTab', 'stocks');
+  wrong.store.dispatch('setMarketsRegion', 'cn');
   wrong.markets.show(true);
   await settle();
   assert.equal(wrong.m().rank.status, 'error');
@@ -1001,7 +1025,8 @@ test('a sort chosen on China reads that sort; the answer for the old sort lands 
 test('the Account down while China is on screen: the kept ranking re-served stale lands marked stale, never bare', async () => {
   let stale = false;
   const r = rig({ answer: path => (isChina(path) ? { ...ranked(query(path).sort), ...(stale ? { stale: true } : {}) } : undefined) });
-  r.store.dispatch('setMarketsTab', 'china');
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'cn');
   r.markets.show(true);
   await settle();
   assert.equal(r.m().rank.data.stale, false);
@@ -1021,7 +1046,8 @@ test('the Account down while China is on screen: the kept ranking re-served stal
 
 test('off screen, or on another tab, nothing reads the ranking', async () => {
   const r = rig({ answer: chinaAnswer });
-  r.store.dispatch('setMarketsTab', 'china');
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'cn');
   await settle();
   assert.equal(r.reads.some(isChina), false, 'not shown');
   r.store.dispatch('setMarketsTab', 'crypto');
@@ -1180,7 +1206,8 @@ test('China said not answering under another table is read again once the market
   const ranks = () => r.reads.filter(isChina).length;
   setTable({ 'markets.cn.notAnswering': 'Le marché ne répond pas' });
   try {
-    r.store.dispatch('setMarketsTab', 'china');
+    r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'cn');
     r.markets.show(true);
     await settle();
     assert.equal(spoken(r.m().providers[0]?.said), 'Le marché ne répond pas', 'said in the table that stood');
@@ -1222,16 +1249,17 @@ test('search is one explore?q read; its A shares are hits with their prices', as
   r.markets.close();
 });
 
-test("a star on a China row is its Account key, the row filled; under All and Watching it keeps the share's name", async () => {
+test("a star on a China A row is its Account key, the row filled; on the Watchlist it keeps the share's name", async () => {
   const storage = memoryStorage();
   const r = rig({ storage, answer: chinaAnswer });
-  r.store.dispatch('setMarketsTab', 'china');
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'cn');
   r.markets.show(true);
   await settle();
   r.markets.watch('cn:688981');
   assert.deepEqual(JSON.parse(storage.getItem(ACCOUNT_WATCH_KEY)).items, ['cn:688981']);
   assert.equal(rowsOf(r.m(), NOW).find(x => x.id === 'cn:688981').watched, true, 'on China the starred row is filled');
-  for (const tab of ['all', 'watching']) {
+  for (const tab of ['watchlist']) {
     r.store.dispatch('setMarketsTab', tab);
     const row = rowsOf(r.m(), NOW).find(x => x.id === 'cn:688981');
     assert.deepEqual([row.source, row.watched, row.name, row.asset.currency], ['face', true, '中芯国际', 'CNY'], tab);
@@ -1559,10 +1587,10 @@ test('explore reads both halves and lands their join', async () => {
   assert.deepEqual(r.allReads.filter(p => p.includes('/explore?')), [ALL, CONNECTED_ALL], 'both halves, the same query');
   assert.ok(r.allReads.includes('/data/account/venues'), 'and the venues read, once');
   await settle();
-  assert.deepEqual(r.m().explore.all.data.items.map(i => i.key), ['coin:BTC'], "the market's half lands at once");
+  assert.deepEqual(r.m().explore.watchlist.data.items.map(i => i.key), ['coin:BTC'], "the market's half lands at once");
   halfOf.resolve(connected);
   await settle();
-  const data = r.m().explore.all.data;
+  const data = r.m().explore.watchlist.data;
   assert.deepEqual(data.items.map(i => i.key), ['coin:BTC', 'stock:NVDA'], "the market's row, then the one only the account lists");
   assert.deepEqual(data.items[0].at.map(l => l.venue), ['my-okx', 'kraken'], 'the connected line first, then the public');
   assert.equal(data.tabs[0].count, 2, "the account's own row counted");
@@ -1579,11 +1607,11 @@ test('the venues read joins again: a public line where its connection does not s
   const r = rig({ answer: path => (path === ALL ? market : path === '/data/account/venues' ? venues.promise : undefined) });
   r.markets.show(true);
   await settle();
-  assert.deepEqual(r.m().explore.all.data.items[0].at.map(l => l.venue), ['kraken', 'okx']);
+  assert.deepEqual(r.m().explore.watchlist.data.items[0].at.map(l => l.venue), ['kraken', 'okx']);
   venues.resolve({ ok: true, venues: [{ connector: 'live:exchange:okx', verdict: 'not-served' }] });
   await settle();
   assert.equal(r.store.get().account.venuesHere.status, 'ready');
-  assert.deepEqual(r.m().explore.all.data.items[0].at.map(l => l.venue), ['kraken']);
+  assert.deepEqual(r.m().explore.watchlist.data.items[0].at.map(l => l.venue), ['kraken']);
   r.markets.close();
 });
 
@@ -1592,8 +1620,8 @@ test('the market down: the connected rows alone, with the market not answering i
   const r = rig({ answer: path => (path === ALL ? UNREACHABLE() : path === CONNECTED_ALL ? connected : undefined) });
   r.markets.show(true);
   await settle();
-  const data = r.m().explore.all.data;
-  assert.equal(r.m().explore.all.status, 'ready');
+  const data = r.m().explore.watchlist.data;
+  assert.equal(r.m().explore.watchlist.status, 'ready');
   assert.deepEqual(data.items.map(i => i.key), ['coin:BTC']);
   assert.deepEqual(spoken(data.missing), [{ venue: 'market', venueName: 'the market', why: 'The market is not answering: public markets are not listed' }]);
   r.markets.close();
@@ -1604,9 +1632,9 @@ test('an explore half for a tab left lands nowhere', async () => {
   const cryptoConnected = deferred();
   const r = rig({
     answer: path => {
-      if (path === '/data/market/explore?tab=crypto&limit=200') return crypto.promise;
-      if (path === '/data/account/connected/explore?tab=crypto&limit=200') return cryptoConnected.promise;
-      if (path.startsWith('/data/market/explore?tab=stocks')) return exploreBody([]);
+      if (path === CRYPTO) return crypto.promise;
+      if (path === CONNECTED_CRYPTO) return cryptoConnected.promise;
+      if (path.startsWith('/data/market/explore?asset=stocks')) return exploreBody([]);
       return undefined;
     },
   });
@@ -1614,12 +1642,12 @@ test('an explore half for a tab left lands nowhere', async () => {
   r.markets.show(true);
   assert.equal(r.m().explore.crypto.status, 'loading');
   // the market's half lands while crypto is on screen; the connected half is still out when the tab changes
-  crypto.resolve(exploreBody([coinRow('BTC', [line('kraken', 'BTC/USD', { public: true })])]));
+  crypto.resolve(exploreBody([coinRow('BTC', [line('hyperliquid', 'BTC-PERP', { public: true })])]));
   await settle();
   const landed = r.m().explore.crypto.data;
   assert.deepEqual(landed.items.map(i => i.key), ['coin:BTC']);
   r.store.dispatch('setMarketsTab', 'stocks');
-  cryptoConnected.resolve(exploreBody([coinRow('ETH', [line('my-okx', 'ETH/USDT', { connected: true })])]));
+  cryptoConnected.resolve(exploreBody([coinRow('ETH', [line('my-wallet', 'ETH/USDC:USDC', { connected: true, publicSource: 'hyperliquid' })])]));
   await settle();
   assert.equal(r.m().explore.crypto.data, landed, "the late half for crypto lands nowhere");
   assert.equal(r.m().explore.stocks.status, 'ready');
@@ -1756,7 +1784,8 @@ test("China's ranking, search and history are the market's", async () => {
       return undefined;
     },
   });
-  r.store.dispatch('setMarketsTab', 'china');
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'cn');
   r.markets.show(true);
   assert.ok(r.reads.includes(CHINA('volume')), 'the ranking is asked of the market');
   assert.equal(r.allReads.some(p => p.startsWith('/data/account/connected/explore?tab=china')), false, 'and of nothing else');
@@ -1770,39 +1799,123 @@ test("China's ranking, search and history are the market's", async () => {
   r.markets.close();
 });
 
-test('default entry and search read only their scope; switching discards late old lists and searches', async () => {
-  const late = deferred(), lateSearch = deferred();
-  const r = rig({ scope: emptyState().markets.scope, answer: path => {
-    const p = query(path);
-    if (!path.startsWith('/data/market/explore?')) return undefined;
-    if (p.scope === 'hyperliquid') return p.q ? lateSearch.promise : late.promise;
-    if (p.scope === 'xyz') return focused('xyz');
-    return fx('explore-all');
+test("a visit to Markets asks one explore read, the Watchlist's", async () => {
+  const r = rig({ answer: path => (path === ALL ? fx('explore-all') : undefined) });
+  r.markets.show(true);
+  await settle();
+  assert.deepEqual(r.allReads.filter(p => p.includes('/explore?')), [ALL, CONNECTED_ALL], 'both halves of the unscoped read');
+  assert.equal(r.allReads.includes('/data/market/sources'), false, 'no registry read until a tab is opened');
+  r.fire(EXPLORE_MS);
+  await settle();
+  assert.equal(r.allReads.includes('/data/market/sources'), false, 'nor on the poll');
+  r.markets.close();
+});
+
+test('opening a tab asks its main-source query of both halves, and the registry once', async () => {
+  const r = rig({ answer: path => (path === '/data/market/sources' ? { ok: true, value: [{ id: 'hyperliquid', name: 'Hyperliquid' }] } : undefined) });
+  r.markets.show(true);
+  await settle();
+  r.store.dispatch('setMarketsTab', 'crypto');
+  await settle();
+  assert.deepEqual(r.allReads.filter(p => p.includes('asset=crypto')), [CRYPTO, CONNECTED_CRYPTO]);
+  assert.equal(r.allReads.filter(p => p === '/data/market/sources').length, 1);
+  assert.equal(r.m().sources.status, 'ready');
+  r.store.dispatch('setMarketsTab', 'stocks');
+  await settle();
+  assert.equal(r.reads.at(-1), STOCKS);
+  r.store.dispatch('setMarketsTab', 'preipo');
+  await settle();
+  assert.equal(query(r.reads.at(-1)).source, 'hyperliquid-preipo,trade-xyz');
+  assert.equal(r.allReads.filter(p => p === '/data/market/sources').length, 1, 'the registry kept for the page');
+  r.markets.close();
+});
+
+test('Stocks › China A asks the rank, the market alone', async () => {
+  const r = rig({ answer: chinaAnswer });
+  r.markets.show(true);
+  await settle();
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsSort', 'closing');
+  r.store.dispatch('setMarketsRegion', 'cn');
+  await settle();
+  assert.equal(r.reads.at(-1), CHINA('volume'), 'never sorted by closing: China refuses it');
+  assert.equal(r.allReads.some(p => p.startsWith('/data/account/connected/explore?') && query(p).region === 'cn'), false, 'no connected half');
+  assert.equal(r.allReads.some(p => query(p).sort === 'closing' && query(p).region === 'cn'), false);
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), ['cn:600519', 'cn:688981', 'cn:300750']);
+  r.store.dispatch('setMarketsSort', 'movers');
+  assert.equal(r.reads.at(-1), CHINA('movers'));
+  // back to US: the explore again
+  r.store.dispatch('setMarketsRegion', 'us');
+  assert.equal(query(r.reads.at(-1)).region, 'us');
+  r.markets.close();
+});
+
+test('All sources asks the connected half by class alone and keeps its lines; Main asks it the list and drops them', async () => {
+  const market = { ...NO_CONNECTED(), items: [{ key: 'perp:BTC', kind: 'perp', base: 'BTC', name: 'BTC perp', price: 100, volumeUsd24h: 1e8, tabs: ['all'],
+    at: [{ venue: 'hyperliquid', venueName: 'Hyperliquid', symbol: 'BTC-PERP', public: true, connected: false, price: 100 }] }] };
+  const connected = { ...NO_CONNECTED(), items: [{ key: 'coin:BTC', kind: 'coin', base: 'BTC', name: 'BTC', price: 100, volumeUsd24h: 1e6, tabs: ['all'],
+    at: [{ venue: 'my-broker', venueName: 'My broker', symbol: 'BTC/USD', public: false, connected: true, canTrade: true, price: 100 }] }] };
+  const r = rig({ tab: 'crypto', answer: path => (path.startsWith('/data/market/explore?asset=') ? market
+    : path.startsWith('/data/account/connected/explore?asset=') ? connected : undefined) });
+  r.markets.show(true);
+  await settle();
+  assert.ok(r.allReads.includes(CONNECTED_CRYPTO), 'Main: the connected half asked the main list');
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), ['perp:BTC'], "Main: a connected line outside the list goes");
+  r.store.dispatch('setMarketsSource', 'all');
+  await settle();
+  const asked = r.allReads.filter(p => p.startsWith('/data/account/connected/explore?') && query(p).source === undefined);
+  assert.deepEqual(asked, ['/data/account/connected/explore?asset=crypto&sort=volume&limit=200'], 'All: no source for the connected half');
+  assert.equal(query(r.reads.at(-1)).source, 'hyperliquid,coinbase,kraken,okx,binance,bybit,kalshi,polymarket', 'the market half the full list');
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id).sort(), ['coin:BTC', 'perp:BTC'], 'All: the connected line kept, venue and publicSource outside the list');
+  // the Watchlist's read is one query for both halves, as before
+  r.store.dispatch('setMarketsTab', 'watchlist');
+  assert.deepEqual(r.allReads.slice(-2), [ALL, CONNECTED_ALL]);
+  r.markets.close();
+});
+
+test('a search asks q with no tab and no filter', async () => {
+  const r = rig({ tab: 'indices' });
+  r.store.dispatch('setMarketsForm', 'perp');
+  r.markets.show(true);
+  await settle();
+  r.markets.search('600519');
+  assert.deepEqual(r.allReads.filter(p => query(p).q === '600519'), ['/data/market/explore?asset=crypto&form=option&q=600519&limit=20', '/data/market/explore?asset=stocks&region=us&form=option&q=600519&limit=20', '/data/market/explore?q=600519&limit=200', '/data/account/connected/explore?q=600519&limit=200'],
+    "the search's option rows, then the search on both halves");
+  assert.deepEqual([r.m().tab, r.m().form], ['indices', 'perp']);
+  r.markets.close();
+});
+
+test('a filter change re-reads; the old answer lands under its own query', async () => {
+  const late = deferred(), requests = [];
+  const r = rig({ tab: 'crypto', answer: (path, init) => {
+    if (!path.includes('/explore?')) return undefined;
+    requests.push({ form: query(path).form, signal: init?.signal });
+    if (!query(path).form) return path.startsWith('/data/market/') ? late.promise : NO_CONNECTED();
+    return path.startsWith('/data/market/') ? focused('hyperliquid', 'ETH') : NO_CONNECTED();
   } });
   r.markets.show(true);
-  assert.ok(r.allReads.includes('/data/market/explore?limit=200&scope=hyperliquid'));
-  assert.ok(r.allReads.includes('/data/account/connected/explore?limit=200&scope=hyperliquid'));
-  r.markets.search('BTC');
-  assert.ok(r.reads.includes('/data/market/explore?q=BTC&limit=200&scope=hyperliquid'));
-  r.store.dispatch('setMarketsScope', 'xyz');
+  r.store.dispatch('setMarketsForm', 'perp');
+  assert.equal(query(r.reads.at(-1)).form, 'perp', 'read again at once');
+  assert.ok(requests.filter(x => !x.form).every(x => x.signal.aborted), "the old filters' reads are let go");
+  assert.ok(requests.filter(x => x.form === 'perp').every(x => !x.signal.aborted));
+  late.resolve(focused('hyperliquid', 'BTC'));
   await settle();
-  assert.equal(r.m().q, '');
-  assert.deepEqual(rowsOf(r.m(), NOW).map(row => row.id), ['perp:xyz:NVDA']);
-  late.resolve(focused('hyperliquid'));
-  lateSearch.resolve(focused('hyperliquid'));
-  await settle();
-  assert.deepEqual(rowsOf(r.m(), NOW).map(row => row.id), ['perp:xyz:NVDA'], 'old scope cannot overwrite the new list');
-  assert.equal(r.m().results.data, null, 'old search cannot leak after switching');
-  r.store.dispatch('setMarketsScope', 'more');
-  await settle();
-  assert.ok(r.reads.includes('/data/market/explore?limit=200&scope=more'));
+  assert.deepEqual(rowsOf(r.m(), NOW).map(row => row.id), ['perp:ETH'], 'never the old filters’ rows');
+  assert.equal(r.m().explore.crypto.query, CRYPTO.slice(CRYPTO.indexOf('?') + 1).replace('&source=', '&form=perp&source='));
+  // the poll reads the filters on screen; a pick back reads again
+  r.fire(EXPLORE_MS);
+  assert.equal(query(r.reads.at(-1)).form, 'perp');
+  r.store.dispatch('clearMarketsChip', 'form');
+  assert.equal(query(r.reads.at(-1)).form, undefined);
+  assert.deepEqual(tableOf(r.m(), NOW).read, { status: 'loading', answered: false, message: null }, 'the perp rows are not drawn under Form all');
   r.markets.close();
+  assert.equal(r.due().length, 0);
 });
 
 test('provider catalog reads independently, times out, retries at the next visible beat, and stays cached', async () => {
   let clock = NOW, requests = 0, signal;
   const late = deferred();
-  const r = rig({ scope: 'hyperliquid', clock: () => clock, answer: (path, init) => {
+  const r = rig({ tab: 'crypto', clock: () => clock, answer: (path, init) => {
     if (path === '/data/market/sources') {
       requests += 1;
       signal = init?.signal;
@@ -1835,44 +1948,13 @@ test('provider catalog reads independently, times out, retries at the next visib
   r.markets.close();
 });
 
-test('More provider changes isolate lists and searches while Watching stays global', async () => {
-  const old = deferred();
-  const catalog = { ok: true, value: [{ id: 'okx', name: 'OKX' }, { id: 'robinhood-stock-tokens', name: 'Robinhood Stock Tokens', kind: 'tokens' }] };
-  const token = { ...NO_CONNECTED(), items: [{ key: 'rwa:NVDA', kind: 'rwa', base: 'NVDA', name: 'NVIDIA', tabs: ['all', 'rwas'],
-    at: [{ venue: 'robinhood-stock-tokens', symbol: 'NVDA', public: true, connected: false, price: 10 }] }] };
-  const r = rig({ scope: 'hyperliquid', answer: path => {
-    if (path === '/data/market/sources') return catalog;
-    if (!path.startsWith('/data/market/explore?')) return undefined;
-    const p = query(path);
-    return p.source === 'okx' ? old.promise : p.source === 'robinhood-stock-tokens' ? token : focused('hyperliquid');
-  } });
-  r.markets.show(true);
-  await settle();
-  r.store.dispatch('setMarketsLocation', { scope: 'more', source: 'okx' });
-  assert.ok(r.allReads.includes('/data/market/explore?limit=200&scope=more&source=okx'));
-  assert.ok(r.allReads.includes('/data/account/connected/explore?limit=200&scope=more&source=okx'));
-  r.markets.search('BTC');
-  assert.ok(r.reads.includes('/data/market/explore?q=BTC&limit=200&scope=more&source=okx'));
-  r.store.dispatch('setMarketsLocation', { scope: 'more', source: 'robinhood-stock-tokens', tab: 'rwas' });
-  await settle();
-  assert.deepEqual(r.reads.filter(path => path.includes('source=robinhood-stock-tokens')), ['/data/market/explore?tab=rwas&limit=200&scope=more&source=robinhood-stock-tokens']);
-  assert.deepEqual(rowsOf(r.m(), NOW).map(item => item.id), ['rwa:NVDA']);
-  old.resolve(focused('hyperliquid'));
-  await settle();
-  assert.deepEqual(rowsOf(r.m(), NOW).map(item => item.id), ['rwa:NVDA']);
-  assert.equal(r.m().results.data, null);
-  r.store.dispatch('setMarketsTab', 'watching');
-  assert.equal(r.reads.at(-1), ALL, 'Watching asks every source');
-  r.markets.close();
-});
-
-test('a cold xyz deep link resolves its exact market without changing the Hyperliquid entry', async () => {
-  const r = rig({ scope: 'hyperliquid', answer: path => path.startsWith('/data/market/explore?') && query(path).key ? focused('xyz') : undefined });
+test('a cold xyz deep link resolves its exact market without changing the tab', async () => {
+  const r = rig({ answer: path => path.startsWith('/data/market/explore?') && query(path).key ? focused('xyz') : undefined });
   r.markets.page('perp:xyz:NVDA');
   await settle();
   assert.ok(r.reads.includes('/data/market/explore?q=xyz%3ANVDA&key=perp%3Axyz%3ANVDA&limit=12&scope=xyz'));
-  assert.equal(r.m().scope, 'hyperliquid');
-  assert.equal(r.m().explore.all, undefined);
+  assert.equal(r.m().tab, 'watchlist');
+  assert.equal(r.m().explore.watchlist, undefined);
   assert.equal(pageOf(r.m(), r.store.get().account, 'perp:xyz:NVDA', NOW)?.item.key, 'perp:xyz:NVDA');
   assert.deepEqual(r.marketFollows.at(-1), ['trade-xyz:xyz:NVDA-PERP']);
   assert.ok(r.reads.some(path => path.startsWith('/data/market/candles?venue=trade-xyz&symbol=xyz%3ANVDA-PERP')));
@@ -1881,7 +1963,7 @@ test('a cold xyz deep link resolves its exact market without changing the Hyperl
 
 test('a missing xyz deep link retries after a transient failure on a later poll', async () => {
   let clock = NOW, available = false;
-  const r = rig({ scope: 'hyperliquid', clock: () => clock, answer: path => {
+  const r = rig({ tab: 'crypto', clock: () => clock, answer: path => {
     if (!path.startsWith('/data/market/explore?')) return undefined;
     return query(path).key ? available ? focused('xyz') : undefined : focused('hyperliquid');
   } });
@@ -1901,21 +1983,21 @@ test('a missing xyz deep link retries after a transient failure on a later poll'
 test('a hung explore expires, the next poll recovers, and its late answer cannot overwrite the retry', async () => {
   const latePublic = deferred(), lateAccount = deferred();
   let hung = true;
-  const r = rig({ scope: 'hyperliquid', answer: path => {
+  const r = rig({ tab: 'crypto', answer: path => {
     if (path.startsWith('/data/market/explore?')) return hung ? latePublic.promise : focused('hyperliquid', 'ETH');
     if (path.startsWith('/data/account/connected/explore?')) return hung ? lateAccount.promise : NO_CONNECTED();
   } });
   r.markets.show(true);
   await settle();
-  assert.equal(r.m().explore.all.status, 'loading');
+  assert.equal(r.m().explore.crypto.status, 'loading');
   r.fire(EXPLORE_TIMEOUT_MS);
   await settle();
-  assert.equal(r.m().explore.all.status, 'error', 'a request that never settles must leave Loading');
+  assert.equal(r.m().explore.crypto.status, 'error', 'a request that never settles must leave Loading');
   assert.equal(tableOf(r.m(), NOW).read.message, 'The market request timed out.');
   hung = false;
   r.fire(EXPLORE_MS);
   await settle();
-  assert.equal(r.m().explore.all.status, 'ready');
+  assert.equal(r.m().explore.crypto.status, 'ready');
   assert.deepEqual(rowsOf(r.m(), NOW).map(row => row.id), ['perp:ETH']);
   latePublic.resolve(focused('hyperliquid', 'BTC'));
   lateAccount.resolve(NO_CONNECTED());
@@ -1926,7 +2008,7 @@ test('a hung explore expires, the next poll recovers, and its late answer cannot
 
 test('one requested market read loads while polling is paused and deduplicates its in-flight halves', async () => {
   const late = deferred();
-  const r = rig({ scope: 'hyperliquid', answer: path => path.startsWith('/data/market/explore?') ? late.promise : undefined });
+  const r = rig({ tab: 'crypto', answer: path => path.startsWith('/data/market/explore?') ? late.promise : undefined });
   r.markets.readOnce();
   r.markets.readOnce();
   assert.equal(r.reads.length, 1);
@@ -1934,12 +2016,12 @@ test('one requested market read loads while polling is paused and deduplicates i
   assert.equal(r.due(QUOTES_MS).length, 0);
   late.resolve(focused('hyperliquid'));
   await settle();
-  assert.equal(r.m().explore.all.status, 'ready');
+  assert.equal(r.m().explore.crypto.status, 'ready');
   assert.equal(r.due().length, 0, 'a completed one-shot read leaves no timer');
-  r.store.dispatch('setMarketsScope', 'xyz');
+  r.store.dispatch('setMarketsTab', 'indices');
   r.markets.readOnce();
   await settle();
-  assert.ok(r.reads.some(path => query(path).scope === 'xyz'));
+  assert.ok(r.reads.some(path => query(path).asset === 'indices'));
   assert.equal(r.due(EXPLORE_MS).length, 0, 'switching while paused starts no recurring poll');
   r.markets.close();
   r.markets.readOnce();
@@ -1948,35 +2030,35 @@ test('one requested market read loads while polling is paused and deduplicates i
 
 test('a hung connected half cannot hold public markets in Loading or erase them when it expires', async () => {
   const stuck = deferred();
-  const r = rig({ scope: 'xyz', answer: path => {
+  const r = rig({ tab: 'indices', answer: path => {
     if (path.startsWith('/data/market/explore?')) return focused('xyz');
     if (path.startsWith('/data/account/connected/explore?')) return stuck.promise;
   } });
   r.markets.readOnce();
   await settle();
-  assert.equal(r.m().explore.all.status, 'ready');
+  assert.equal(r.m().explore.indices.status, 'ready');
   r.fire(EXPLORE_TIMEOUT_MS);
   await settle();
-  assert.equal(r.m().explore.all.status, 'ready');
+  assert.equal(r.m().explore.indices.status, 'ready');
   assert.deepEqual(rowsOf(r.m(), NOW).map(row => row.id), ['perp:xyz:NVDA']);
-  assert.ok(r.m().explore.all.data.missing.some(row => row.venue === 'account'));
+  assert.ok(r.m().explore.indices.data.missing.some(row => row.venue === 'account'));
   assert.equal(r.due().length, 0);
   r.markets.close();
 });
 
-test('changing scope aborts old explore requests and their deadlines without aborting the new scope', async () => {
+test('changing tab aborts old explore requests and their deadlines without aborting the new tab', async () => {
   const late = deferred(), requests = [];
-  const r = rig({ scope: 'hyperliquid', answer: (path, init) => {
+  const r = rig({ tab: 'crypto', answer: (path, init) => {
     if (!path.includes('/explore?')) return undefined;
-    requests.push({ scope: query(path).scope, signal: init?.signal });
-    if (query(path).scope === 'hyperliquid') return late.promise;
+    requests.push({ asset: query(path).asset, signal: init?.signal });
+    if (query(path).asset === 'crypto') return late.promise;
     return path.startsWith('/data/market/') ? focused('xyz') : NO_CONNECTED();
   } });
   r.markets.show(true);
-  r.store.dispatch('setMarketsScope', 'xyz');
+  r.store.dispatch('setMarketsTab', 'indices');
   await settle();
-  assert.ok(requests.filter(r => r.scope === 'hyperliquid').every(r => r.signal.aborted));
-  assert.ok(requests.filter(r => r.scope === 'xyz').every(r => !r.signal.aborted));
+  assert.ok(requests.filter(r => r.asset === 'crypto').every(r => r.signal.aborted));
+  assert.ok(requests.filter(r => r.asset === 'indices').every(r => !r.signal.aborted));
   assert.equal(r.due(EXPLORE_TIMEOUT_MS).length, 0);
   late.resolve(focused('hyperliquid'));
   await settle();
@@ -2017,6 +2099,24 @@ test("a stock page at an event reads its window once from the US stocks line, be
   r.markets.close();
 });
 
+test('a stock page at an event past 60 sessions reads a window of its own, its ask grown to cover it (event analog redesign Task 10)', async () => {
+  const path = windowPath('SPLB', windowAsk('2019-05-10', NOW, 250));
+  assert.match(path, /&limit=390$/);
+  const r = rig({ answer: p => (p === path ? { ok: true, candles: [], source: 'Nasdaq', more: false } : undefined) });
+  const route = { screen: 'markets', id: 'stock:SPLB', event: { at: '2019-05-10', view: 'an-20261124-0000beef', case: 'ev-SPLB-2019-05-10', after: 250 } };
+  r.store.dispatch('nav', route);
+  await settle();
+  assert.deepEqual(r.reads.filter(p => p.includes('since=')), [path]);
+  assert.equal(r.m().event['stock:SPLB@2019-05-10@250'].status, 'ready');
+  assert.equal(Object.hasOwn(r.m().event, 'stock:SPLB@2019-05-10'), false, 'never under the key of 60');
+  // the same day at 60 is today's window, read under today's key and ask
+  r.store.dispatch('nav', { ...route, event: { at: '2019-05-10' } });
+  await settle();
+  assert.equal(r.reads.filter(p => p.includes('since=')).at(-1), windowPath('SPLB', windowAsk('2019-05-10', NOW)));
+  assert.ok(Object.hasOwn(r.m().event, 'stock:SPLB@2019-05-10'));
+  r.markets.close();
+});
+
 test("an event window's refusal lands failed with the market's words; read once more each time the page is entered again (ruling 6)", async () => {
   const r = rig({ answer: p => (p.includes('since=') ? refused(400, { ok: false, error: 'since must be before before' }) : undefined) });
   const route = { screen: 'markets', id: 'stock:WYNN', event: { at: '2018-01-26' } };
@@ -2038,4 +2138,460 @@ test("an event window's refusal lands failed with the market's words; read once 
   await settle();
   assert.equal(r.reads.filter(p => p.includes('since=')).length, 2);
   r.markets.close();
+});
+
+// Indices › China A on Spot is the market's cash-index read (rankQueryOf, `ix`): the host asks no explore for it until
+// the region-keyed ranking path routes it (Task 11); Perp there is the generic read with trade.xyz as its source
+test('Indices › China A asks no explore on Spot, the cash indices alone; its Perp asks region cn with trade.xyz', async () => {
+  const r = rig({ tab: 'indices', answer: path => (path.startsWith('/data/market/explore?') && query(path).region === 'cn' ? NO_CONNECTED() : undefined) });
+  r.store.dispatch('setMarketsRegion', 'cn');
+  r.markets.show(true);
+  await settle();
+  assert.deepEqual(r.allReads.filter(p => p.includes('/explore?') && query(p).region === 'cn'), ['/data/market/explore?asset=indices&form=spot&region=cn&sort=volume&limit=20'],
+    'Spot: the cash indices ranking (the local path), no explore read');
+  const spot = r.allReads.length;
+  r.store.dispatch('setMarketsForm', 'perp');
+  await settle();
+  const cn = r.allReads.slice(spot).filter(p => p.includes('/explore?') && query(p).region === 'cn');
+  assert.ok(cn.length >= 1);
+  for (const p of cn) assert.deepEqual([query(p).form, query(p).source], ['perp', 'trade-xyz'], p);
+  r.markets.close();
+});
+
+// ── the local path (spec 2026-11-20 §5.6): Hong Kong, Korea, Taiwan and the cash indices read as China A's ranking is ──
+
+const LOCAL_RANK = (asset, region, sort = 'volume') => `/data/market/explore?asset=${asset}&form=spot&region=${region}&sort=${sort}&limit=20`;
+const localRead = (venue, region, sort) => ({
+  venue, region, sort, total: 2, asOf: '2026-11-21T02:30:00.000Z', session: { phase: 'trading', lastSession: '2026-11-20' },
+  status: { state: 'live', said: `${venue} answering`, at: '2026-11-21T02:30:00.000Z' }, note: '',
+});
+const shareItem = (venue, code) => ({
+  key: `${venue}:${code}`, kind: 'share', name: `Co ${code}`, base: code, currency: { hk: 'HKD', kr: 'KRW', tw: 'TWD' }[venue], asset: 'stocks',
+  form: 'spot', region: venue, price: 100, changePct24h: 1.5, turnoverLocal: 2e9, quoteFrom: 'Src', tabs: [], at: [],
+});
+const indexItem = (region, id) => ({ key: `ix:${region}:${id}`, kind: 'index', name: id.toUpperCase(), base: id, asset: 'indices', form: 'spot', region, price: 18000, change24h: 12, changePct24h: 0.07, quoteFrom: 'Naver · 15 min delayed', tabs: [], at: [] });
+// the market's answer to a local ranking query: the venue's rows, for the query's sort
+function localAnswer(path) {
+  const p = query(path);
+  if (p.form !== 'spot' || !p.region || !p.sort) return undefined;
+  const venue = p.asset === 'indices' ? 'ix' : p.region;
+  const items = venue === 'ix' ? [indexItem(p.region, 'dax'), indexItem(p.region, 'cac')] : venue === 'kr' ? [shareItem('kr', '005930'), shareItem('kr', '000660')] : [shareItem(venue, venue === 'hk' ? '00700' : '2330')];
+  return { ok: true, asOf: '2026-11-21T02:30:00.000Z', tabs: [], items, movers: [], closing: [], mostTraded: [], missing: [], notes: [], local: localRead(venue, p.region, p.sort) };
+}
+const isExplore = path => path.startsWith('/data/market/explore?') && !query(path).form?.startsWith('spot');
+
+test('Stocks › Korea reads the kr ranking, Indices › Europe the ix one: never an explore read there', async () => {
+  const r = rig({ answer: localAnswer });
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'kr');
+  r.markets.show(true);
+  assert.deepEqual(r.reads, [LOCAL_RANK('stocks', 'kr')], 'at once, nothing else');
+  assert.equal(r.m().rank.query, 'asset=stocks&form=spot&region=kr&sort=volume&limit=20');
+  await settle();
+  assert.equal(r.m().rank.status, 'ready');
+  assert.equal(r.m().rank.data.venue, 'kr');
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), ['kr:005930', 'kr:000660']);
+  assert.deepEqual(r.m().providers, [{ id: 'naver', market: 'kr', status: 'connected', said: 'kr answering' }], "Korea's state, the market's");
+  r.fire(EXPLORE_MS);
+  assert.equal(r.reads.at(-1), LOCAL_RANK('stocks', 'kr'), 'every 20 s');
+  await settle();
+  r.store.dispatch('setMarketsSort', 'movers');
+  assert.equal(r.reads.at(-1), LOCAL_RANK('stocks', 'kr', 'movers'), 'again on a new sort');
+  await settle();
+  r.store.dispatch('setMarketsTab', 'indices');
+  r.store.dispatch('setMarketsRegion', 'eu');
+  assert.equal(r.reads.at(-1), LOCAL_RANK('indices', 'eu'), 'Indices › Europe: the cash indices at once');
+  await settle();
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), ['ix:eu:dax', 'ix:eu:cac']);
+  assert.deepEqual(r.m().providers.map(p => [p.id, p.market]), [['naver', 'kr'], ['indices', 'ix']], 'one provider a venue');
+  assert.deepEqual(r.reads.filter(p => isExplore(p) && ['kr', 'eu'].includes(query(p).region)), [], 'never an explore read on a local view (Indices › US, passed through, has its own)');
+  r.markets.close();
+});
+
+test('switching region fast: the ranking of the region left behind, landing late, is never drawn (Review Focus 5)', async () => {
+  const slow = deferred();
+  const r = rig({ answer: path => (path === LOCAL_RANK('stocks', 'hk') ? slow.promise : localAnswer(path)) });
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'hk');
+  r.markets.show(true);
+  r.store.dispatch('setMarketsRegion', 'tw');
+  assert.equal(r.reads.at(-1), LOCAL_RANK('stocks', 'tw'), 'the new region read at once');
+  await settle();
+  slow.resolve(localAnswer(LOCAL_RANK('stocks', 'hk')));
+  await settle();
+  assert.equal(r.m().rank.data.venue, 'tw');
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), ['tw:2330']);
+  // a ranking kept for one region is drawn under no other: back on Hong Kong, nothing until its own read lands
+  const held = deferred();
+  const r2 = rig({ answer: path => (path === LOCAL_RANK('stocks', 'kr') ? held.promise : localAnswer(path)) });
+  r2.store.dispatch('setMarketsTab', 'stocks');
+  r2.store.dispatch('setMarketsRegion', 'hk');
+  r2.markets.show(true);
+  await settle();
+  assert.deepEqual(rowsOf(r2.m(), NOW).map(x => x.id), ['hk:00700']);
+  r2.store.dispatch('setMarketsRegion', 'kr');
+  assert.deepEqual(rowsOf(r2.m(), NOW), [], "Hong Kong's rows are not Korea's");
+  held.resolve(localAnswer(LOCAL_RANK('stocks', 'kr')));
+  await settle();
+  assert.deepEqual(rowsOf(r2.m(), NOW).map(x => x.id), ['kr:005930', 'kr:000660']);
+  for (const x of [r, r2]) x.markets.close();
+});
+
+test('local quotes: the page first, then the local rows in view, twelve pairs a call, into the quotes the A shares use', async () => {
+  const facts = { prevClose: 99, open: 99, high: 101, low: 98, volume: 1e6, turnover: 1e8, lastSession: '2026-11-20', phase: 'trading', quoteStatus: 'delayed' };
+  const asked = [];
+  const r = rig({
+    answer: path => {
+      if (!path.startsWith('/data/market/quotes?')) return localAnswer(path);
+      asked.push(path);
+      return { ok: true, quotes: pairsIn(path).map(p => {
+        const [venue, symbol] = [p.slice(0, p.indexOf('|')), p.slice(p.indexOf('|') + 1)];
+        if (symbol === '000660') return { venue, symbol, refusal: { code: 'E_MARKET_UNAVAILABLE', message: 'Naver is not answering' } };
+        return { venue, symbol, market: { symbol, name: `Co ${symbol}`, price: 101, change24h: 2, changePct24h: 2, quoteAt: '2026-11-21T02:30:00Z', quoteFrom: 'Naver · 15 min delayed', currency: 'KRW', local: facts } };
+      }) };
+    },
+  });
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'kr');
+  r.markets.show(true);
+  await settle();
+  r.markets.rowsInView(['kr:005930']);
+  r.markets.page('hk:00700');
+  assert.deepEqual(pairsIn(asked.at(-1)), ['hk|00700'], "at once: the page alone (a Korean row is priced from Korea's ranking)");
+  await settle();
+  assert.equal(r.m().quotes['hk:00700'].price, 101);
+  assert.equal(r.m().connection, 'polling');
+  r.markets.page('kr:005930');
+  assert.deepEqual(pairsIn(asked.at(-1)), ['kr|005930']);
+  await settle();
+  assert.equal(r.m().quotes['kr:005930'].currency, 'KRW');
+  r.markets.page('kr:000660');
+  await settle();
+  assert.equal(Object.hasOwn(r.m().quotes, 'kr:000660'), false, 'a refused pair is not quoted');
+  assert.deepEqual(r.m().providers.find(p => p.market === 'kr'), { id: 'naver', market: 'kr', status: 'error', said: 'Naver is not answering' });
+  // off a page, the Korean rows in view are not polled: their prices are the ranking's
+  r.markets.page(null);
+  r.markets.rowsInView(null);
+  const polled = asked.length;
+  r.fire(QUOTES_MS);
+  await settle();
+  assert.equal(asked.length, polled, 'no quotes asked for Korean rows');
+  // nor the cash indices
+  r.store.dispatch('setMarketsTab', 'indices');
+  r.store.dispatch('setMarketsRegion', 'eu');
+  await settle();
+  r.fire(QUOTES_MS);
+  await settle();
+  assert.equal(asked.length, polled, 'no quotes asked for index rows');
+  r.markets.close();
+});
+
+test("a local page said not answering (a stale quotes answer) is said answering again by the next fresh priced answer", async () => {
+  const facts = { prevClose: 99, open: 99, high: 101, low: 98, volume: 1e6, turnover: 1e8, lastSession: '2026-11-20', phase: 'trading', quoteStatus: 'unsaid' };
+  let stale = true;
+  const r = rig({
+    answer: path => {
+      if (!path.startsWith('/data/market/quotes?')) return localAnswer(path);
+      return { ok: true, ...(stale ? { stale: true } : {}), quotes: pairsIn(path).map(p => {
+        const [venue, symbol] = [p.slice(0, p.indexOf('|')), p.slice(p.indexOf('|') + 1)];
+        return { venue, symbol, market: { symbol, name: 'Tencent', price: 400, change24h: 2, changePct24h: 0.5, quoteAt: '2026-11-21T02:30:00Z', quoteFrom: 'Tencent', currency: 'HKD', local: facts } };
+      }) };
+    },
+  });
+  r.markets.show(true);
+  r.markets.page('hk:00700');
+  await settle();
+  assert.equal(r.m().providers.find(p => p.market === 'hk')?.notAnswering, true, 'the stale answer says the market not answering');
+  stale = false;
+  r.fire(QUOTES_MS);
+  await settle();
+  const hk = r.m().providers.find(p => p.market === 'hk');
+  assert.equal(hk.notAnswering, undefined, 'the flag goes with the fresh answer');
+  assert.equal(hk.status, 'connected');
+  assert.equal(r.m().quotes['hk:00700'].quote_status === 'stale', false);
+  r.markets.close();
+});
+
+test("China said not answering while Korea is on screen: China's state read again, Korea's ranking left as it is", async () => {
+  const r = rig({ answer: path => (isChina(path) ? ranked(query(path).sort) : localAnswer(path)) });
+  r.store.dispatch('setMarketsTab', 'stocks');
+  r.store.dispatch('setMarketsRegion', 'kr');
+  r.markets.show(true);
+  await settle();
+  r.store.dispatch('chinaStatusUpdated', { status: { state: 'unavailable', said: 'The market is not answering · China as last read', notAnswering: true } });
+  r.markets.accountAnswered({ ok: true });
+  await settle();
+  assert.equal(r.reads.filter(isChina).length, 1, "China's ranking read once, for its state");
+  assert.deepEqual(r.m().providers.map(p => [p.market, p.status]), [['cn', 'connected'], ['kr', 'connected']]);
+  assert.equal(r.m().rank.data.venue, 'kr', "Korea's ranking stays the one drawn");
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), ['kr:005930', 'kr:000660']);
+  r.markets.close();
+});
+
+test("a Hong Kong share's page reads its history at venue hk; an index's at venue ix; a refusal lands with its sentence", async () => {
+  const r = rig({
+    answer: path => {
+      if (!path.startsWith('/data/market/candles?')) return path.startsWith('/data/market/quotes?') ? { ok: true, quotes: [] } : undefined;
+      const q = query(path);
+      if (q.range === '1D') return { ok: false, refusal: { code: 'E_MARKET_UNAVAILABLE', message: 'Tencent has no minute chart for this share' } };
+      return { ok: true, venue: q.venue, symbol: q.symbol, range: q.range, candles: [{ t: Date.parse('2026-11-19T07:00:00Z'), o: 1, h: 1, l: 1, c: 390 }, { t: Date.parse('2026-11-20T07:00:00Z'), o: 1, h: 1, l: 1, c: 395 }] };
+    },
+  });
+  r.markets.page('hk:00700');
+  assert.deepEqual(r.reads.slice(0, 2), ['/data/market/candles?venue=hk&symbol=00700&range=1D', '/data/market/quotes?pairs=hk%7C00700']);
+  await settle();
+  assert.deepEqual([r.m().candles['hk:00700'].status, r.m().candles['hk:00700'].message], ['error', 'Tencent has no minute chart for this share']);
+  r.markets.range('hk:00700', '1M');
+  assert.equal(r.reads.at(-1), '/data/market/candles?venue=hk&symbol=00700&range=1M');
+  await settle();
+  assert.equal(r.m().candles['hk:00700'].data.candles.length, 2);
+  r.markets.page('ix:eu:dax');
+  assert.equal(r.reads.find(p => p.includes('venue=ix')), '/data/market/candles?venue=ix&symbol=eu%3Adax&range=3M', 'a cold index page asks 3M, a range the market reads');
+  const before = r.reads.length;
+  r.markets.range('ix:eu:dax', '1D');
+  assert.equal(r.reads.length, before, 'a range the market refuses for an index is not asked');
+  r.markets.page('tw:2330');
+  assert.equal(r.reads.find(p => p.includes('venue=tw')), '/data/market/candles?venue=tw&symbol=2330&range=3M');
+  assert.deepEqual(r.follows, [], 'a local share follows nothing on the stream');
+  r.markets.close();
+});
+
+
+// ---- the option chains (spec 2026-11-22 §5.4)
+
+const CRYPTO_OPTIONS = '/data/market/explore?asset=crypto&form=option&sort=volume&limit=200';
+const optionsAt = path => (path.startsWith('/data/market/options?') ? query(path) : null);
+
+test('an options view asks the market alone: no connected venue lists a chain', async () => {
+  const r = rig({ tab: 'crypto', answer: path => (path === CRYPTO_OPTIONS ? cryptoOptionsList() : path.startsWith('/data/market/explore?') ? { ok: true, items: [] } : undefined) });
+  r.store.dispatch('setMarketsForm', 'option');
+  r.markets.show(true);
+  await settle();
+  const asked = r.allReads.filter(p => p.includes('form=option'));
+  assert.deepEqual(asked, [CRYPTO_OPTIONS], 'the market half alone');
+  assert.equal(r.allReads.some(p => p.startsWith('/data/account/connected/explore?') && p.includes('form=option')), false);
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.id), ['opt:BTC', 'opt:ETH', 'opt:HYPE']);
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => x.legs.length), [0, 0, 0], 'no line to quote');
+  // the market down: the read failed, said in its sentence, no wait for a connected half
+  const down = rig({ tab: 'crypto', answer: path => (path === CRYPTO_OPTIONS ? refused(409, { ok: false, refusal: { message: 'Crypto options are not read by this market' } }) : undefined) });
+  down.store.dispatch('setMarketsForm', 'option');
+  down.markets.show(true);
+  await settle();
+  assert.deepEqual([down.m().explore.crypto.status, down.m().explore.crypto.message], ['error', 'Crypto options are not read by this market']);
+  r.markets.close();
+  down.markets.close();
+});
+
+test("a chain's page reads its chain at once and every 15 s while on screen; leaving it drops what it read", async () => {
+  const r = rig({ answer: path => (optionsAt(path) ? chainAnswer(btcChain()) : undefined) });
+  r.markets.show(true);
+  await settle();
+  r.store.dispatch('nav', { screen: 'markets', id: 'opt:BTC' });
+  r.markets.page('opt:BTC');
+  const chains = () => r.reads.filter(optionsAt);
+  assert.deepEqual(chains(), ['/data/market/options?underlying=BTC&venue=deribit'], 'Deribit, the nearest expiry');
+  assert.equal(r.m().chain.status, 'loading');
+  await settle();
+  assert.deepEqual([r.m().chain.status, r.m().chain.data.atmStrike, r.m().chain.query], ['ready', 60000, 'underlying=BTC&venue=deribit']);
+  assert.equal(CHAIN_MS, 15_000);
+  r.fire(CHAIN_MS);
+  assert.equal(chains().length, 2, 'read again on its keep');
+  await settle();
+  // hidden: no beat
+  r.markets.show(false);
+  r.fire(CHAIN_MS);
+  assert.equal(chains().length, 2);
+  r.markets.show(true);
+  assert.equal(chains().length, 3, 'back on screen: read at once');
+  await settle();
+  r.fire(CHAIN_MS);
+  assert.equal(chains().length, 4);
+  await settle();
+  // left: the chain and the picks go, and no beat reads it
+  r.markets.page(null);
+  assert.deepEqual([r.m().chain.status, r.m().chain.query, r.m().chainPick], ['idle', null, null]);
+  r.fire(CHAIN_MS);
+  assert.equal(chains().length, 4);
+  r.markets.close();
+});
+
+test("a chain's read waits past the options proxy's 25 s bound, not the explore reads' 15 s", async () => {
+  const r = rig({ answer: path => (optionsAt(path) ? new Promise(() => {}) : undefined) });
+  r.markets.show(true);
+  await settle();
+  r.markets.page('opt:AAPL');
+  assert.ok(CHAIN_TIMEOUT_MS > 25_000);
+  r.fire(EXPLORE_TIMEOUT_MS);
+  await settle();
+  assert.equal(r.m().chain.status, 'loading', 'still waited for at 15 s');
+  r.fire(CHAIN_TIMEOUT_MS);
+  await settle();
+  assert.equal(r.m().chain.status, 'error', 'given up at its own bound');
+  r.markets.close();
+});
+
+test('an expiry picked asks that chain; the answer for the expiry left behind, landing late, is not drawn', async () => {
+  const held = new Map();
+  const r = rig({ answer: path => {
+    const q = optionsAt(path);
+    if (!q) return undefined;
+    const d = deferred();
+    held.set(`${q.venue}|${q.expiry ?? ''}`, d);
+    return d.promise;
+  } });
+  r.markets.show(true);
+  await settle();
+  r.store.dispatch('nav', { screen: 'markets', id: 'opt:BTC' });
+  r.markets.page('opt:BTC');
+  r.store.dispatch('chainPicked', { underlying: 'BTC', expiry: '2026-11-28' });
+  assert.equal(r.reads.filter(optionsAt).at(-1), '/data/market/options?underlying=BTC&venue=deribit&expiry=2026-11-28', 'asked at once');
+  held.get('deribit|2026-11-28').resolve(chainAnswer(btcChain('2026-11-28')));
+  await settle();
+  held.get('deribit|').resolve(chainAnswer(btcChain('2026-11-23')));
+  await settle();
+  assert.equal(r.m().chain.data.expiry, '2026-11-28', "Nov 23's late answer lands nowhere");
+  assert.equal(r.m().chain.query, 'underlying=BTC&venue=deribit&expiry=2026-11-28');
+  // OKX picked: its nearest expiry
+  r.store.dispatch('chainPicked', { underlying: 'BTC', venue: 'okx' });
+  assert.equal(r.reads.filter(optionsAt).at(-1), '/data/market/options?underlying=BTC&venue=okx');
+  held.get('okx|').resolve(chainAnswer(btcChain('2026-11-23', 'okx')));
+  await settle();
+  assert.deepEqual([r.m().chain.data.venue, r.m().chain.data.expiry], ['okx', '2026-11-23']);
+  r.markets.close();
+});
+
+test("a US ticker's chain is Nasdaq's; a ticker it lists no options for lands the market's sentence", async () => {
+  const r = rig({ answer: path => {
+    const q = optionsAt(path);
+    if (!q) return undefined;
+    return q.underlying === 'AAPL' ? chainAnswer(aaplChain()) : refused(409, noOptionsBody());
+  } });
+  r.markets.show(true);
+  await settle();
+  r.markets.page('opt:AAPL');
+  assert.equal(r.reads.filter(optionsAt).at(-1), '/data/market/options?underlying=AAPL&venue=nasdaq');
+  await settle();
+  assert.equal(r.m().chain.data.lastTrade, 'LAST TRADE: $342.56 (AS OF NOV 20, 2026)');
+  r.markets.page('opt:BRK.A');
+  assert.equal(r.reads.filter(optionsAt).at(-1), '/data/market/options?underlying=BRK.A&venue=nasdaq');
+  await settle();
+  assert.deepEqual([r.m().chain.status, r.m().chain.message, r.m().chain.data], ['error', NO_OPTIONS, null]);
+  r.store.dispatch('nav', { screen: 'markets', id: 'opt:BRK.A' });
+  assert.match(renderMarketsScreen(r.store.get(), NOW), new RegExp(`<p class="mk-empty">${NO_OPTIONS.replace('.', '\\.')}</p>`));
+  r.markets.close();
+});
+
+test('a search asks the market for its option rows too, and lists "NVDA options"', async () => {
+  const r = rig({ tab: 'stocks', answer: path => {
+    const q = query(path);
+    if (q.q === 'nvda' && q.form === 'option' && q.asset === 'stocks' && q.region === 'us') return { ...usOptionsList(), items: usOptionsList().items.filter(i => i.base === 'NVDA') };
+    if (q.q === 'nvda' && q.form === 'option' && q.asset === 'crypto') return { ...cryptoOptionsList(), items: [] };
+    if (q.form === 'option' && q.q !== undefined) throw new Error(`an option search with no asset: ${path}`);
+    if (q.q === 'nvda') return { ...fx('explore-all'), items: [] };
+    return path.startsWith('/data/market/explore?') ? { ok: true, items: [] } : undefined;
+  } });
+  r.markets.show(true);
+  await settle();
+  r.markets.search('nvda');
+  assert.deepEqual(r.allReads.filter(p => p.includes('form=option')), ['/data/market/explore?asset=crypto&form=option&q=nvda&limit=20', '/data/market/explore?asset=stocks&region=us&form=option&q=nvda&limit=20'],
+    'one read an asset (Ruling R7), the market alone');
+  assert.equal(r.allReads.some(p => p.startsWith('/data/account/connected/explore?') && p.includes('form=option')), false);
+  await settle();
+  assert.deepEqual(rowsOf(r.m(), NOW).map(x => [x.id, x.name]), [['opt:NVDA', 'NVDA options']]);
+  // the search ended: its option rows go with it
+  r.markets.search('');
+  assert.deepEqual(r.m().optionHits, { q: '', crypto: null, stocks: null });
+  r.markets.close();
+});
+
+
+// ---- Compute (spec 2026-11-22-markets-compute §5): Ornn's indices, and a page per index
+
+const { computeSpot, h100Quote, h100History } = await import('./helpers/compute.js');
+const { COMPUTE_QUOTE_MS } = await import('../../client/js/host/markets.js');
+const COMPUTE_SPOT = '/data/market/explore?asset=compute&sort=volume&limit=200&form=spot';
+const H100_CANDLES = range => `/data/market/candles?venue=ornn&symbol=h100&range=${range}`;
+const H100_QUOTE = '/data/market/quotes?pairs=ornn%7Ch100';
+function computeAnswer(path) {
+  if (path === COMPUTE_SPOT) return computeSpot();
+  if (path.startsWith('/data/market/candles?venue=ornn')) { const q = query(path); return { ...h100History(q.range), symbol: q.symbol }; }
+  if (path.startsWith('/data/market/quotes?pairs=ornn')) return { ok: true, quotes: [h100Quote()] };
+  return undefined;
+}
+
+test('Compute › Spot asks the market alone, no source: no connected venue lists an index', async () => {
+  const r = rig({ tab: 'compute', answer: computeAnswer });
+  r.store.dispatch('setMarketsForm', 'spot');
+  r.markets.show(true);
+  await settle();
+  assert.deepEqual(r.allReads.filter(p => p.includes('asset=compute')), [COMPUTE_SPOT]);
+  assert.equal(rowsOf(r.m(), NOW).find(x => x.id === 'cmp:h100').price, 2.89);
+  r.fire(QUOTES_MS);
+  assert.equal(r.reads.some(p => p.includes('quotes') && p.includes('ornn')), false, 'the list is priced by its read: no quote asked for its rows');
+  r.markets.close();
+});
+
+test("an index's page asks its 3M settles at venue ornn and its quote, and the quote again every minute while on screen", async () => {
+  const r = rig({ answer: computeAnswer });
+  r.markets.show(true);
+  await settle();
+  r.store.dispatch('nav', { screen: 'markets', id: 'cmp:h100' });
+  r.markets.page('cmp:h100');
+  assert.deepEqual(r.reads.filter(p => p.includes('ornn')), [H100_CANDLES('3M'), H100_QUOTE]);
+  await settle();
+  assert.equal(r.m().candles['cmp:h100'].data.candles.length, 3);
+  assert.deepEqual([r.m().computeQuotes['cmp:h100'].status, r.m().computeQuotes['cmp:h100'].data.price, r.m().computeQuotes['cmp:h100'].data.current.value], ['ready', 2.89, 2.69]);
+  const html = renderMarketsScreen(r.store.get(), NOW);
+  assert.match(html, /<dt>Previous settle<\/dt><dd>\$2\.92<\/dd>/);
+  assert.equal(COMPUTE_QUOTE_MS, 60_000, 'the settle is read hourly at the market, the current value kept 5 min: never faster than a minute');
+  const quotes = () => r.reads.filter(p => p === H100_QUOTE).length;
+  r.fire(QUOTES_MS);
+  assert.equal(quotes(), 1, 'not on the 5 s beat');
+  r.fire(COMPUTE_QUOTE_MS);
+  assert.equal(quotes(), 2, 'again after a minute');
+  await settle();
+  r.markets.show(false);
+  r.fire(COMPUTE_QUOTE_MS);
+  assert.equal(quotes(), 2, 'hidden: no beat');
+  r.markets.show(true);
+  assert.equal(quotes(), 3, 'back on screen: at once');
+  await settle();
+  // a range Ornn gives; one it does not is never asked
+  r.markets.range('cmp:h100', '1M');
+  assert.equal(r.reads.at(-1), H100_CANDLES('1M'));
+  const before = r.reads.length;
+  r.markets.range('cmp:h100', '1Y');
+  r.markets.range('cmp:h100', '1D');
+  assert.equal(r.reads.length, before);
+  await settle();
+  r.markets.page(null);
+  r.fire(COMPUTE_QUOTE_MS);
+  assert.equal(quotes(), 3, 'left: no beat');
+  assert.deepEqual(r.follows.filter(f => f.length), [], 'an index follows nothing on the stream');
+  r.markets.close();
+});
+
+test("an answer for an index or a range left behind, landing late, is dropped", async () => {
+  const slow = { candles: deferred(), quote: deferred() };
+  const r = rig({
+    answer: path => (path === H100_CANDLES('3M') ? slow.candles.promise : path === H100_QUOTE ? slow.quote.promise : computeAnswer(path)),
+  });
+  r.markets.page('cmp:h100');
+  r.markets.page('cmp:b200');
+  slow.candles.resolve(h100History('3M'));
+  slow.quote.resolve({ ok: true, quotes: [h100Quote()] });
+  await settle();
+  assert.equal(r.m().candles['cmp:h100']?.data ?? null, null, "H100's settles, landing on B200's page, are not kept");
+  assert.equal(r.m().computeQuotes['cmp:h100']?.data ?? null, null);
+  // a range left behind: the 3M answer after 1M was picked lands nowhere
+  const late = deferred();
+  const r2 = rig({ answer: path => (path === H100_CANDLES('3M') ? late.promise : computeAnswer(path)) });
+  r2.markets.page('cmp:h100');
+  r2.markets.range('cmp:h100', '1M');
+  await settle();
+  late.resolve(h100History('3M'));
+  await settle();
+  assert.equal(r2.m().candles['cmp:h100'].range, '1M');
+  assert.equal(r2.m().candles['cmp:h100'].data.range, '1M');
+  for (const x of [r, r2]) x.markets.close();
 });

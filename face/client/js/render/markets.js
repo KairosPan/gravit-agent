@@ -10,13 +10,13 @@
 // among its keys (plan 4a Task 3). An Account market's page draws, from the Account's four reads beside its price (plan 4a
 // Task 4; host/market-depth-view.js): You here — the asset sheet's holding, positions with their cost, open orders with who
 // placed them, and what agents do here — its order book, its latest trades, and a perpetual's funding; each as far as its own
-// read has got. An A share's page reads none of the four. The last tab is the Desk (plan 2026-11-01-desk-p3-watch Task 11:
-// render/desk.js over the desk's status), and a market the watch holds a level for carries its mark (host/desk-view.js markOf)
-// after its name on its row, and with its plan and file under its price on its page.
+// read has got. An A share's page reads none of the four. A market the watch holds a level for carries its mark (plan
+// 2026-11-01-desk-p3-watch Task 11, host/desk-view.js markOf) after its name on its row, and with its plan and file under its
+// price on its page; the desk's own status is the Desk screen's (render/desk-page.js).
 import { esc, attrs, cls } from '../html.js';
 import { icon } from '../icons.js';
 import { maskExcerpt } from '../mask.js';
-import { chgHtml } from '../market-fmt.js';
+import { chgHtml, localPrice, localAmount, computePrice } from '../market-fmt.js';
 import { fmtClock, fmtDate, rowTime, sameDay } from '../time.js';
 import { price, number } from '../wire/market-model.js';
 import { money, signedMoney, sign } from '../wire/account-model.js';
@@ -27,17 +27,20 @@ import { orderWords, marketKeysOn, marketKey, changeKey, positionKeys, positionS
 import { marketLeverageSeedOf } from '../host/sheet-market.js';
 import { assetKeyOf, hereOf, costOf, bookOf, tradesOf, fundingOf, fundingMissingOf } from '../host/market-depth-view.js';
 import {
-  candleRanges, isAccountKey, tableOf, pageOf, faceAssetOf, mentionsOf, volumeWordOf, followOf,
+  candleRanges, localCandleRanges, isAccountKey, tableOf, pageOf, faceAssetOf, mentionsOf, volumeWordOf, followOf,
   connectionWord, watchWord, basisWord, watchedOf,
-  chinaWord, cnStateWord, notAnsweringWord, cnPageOf, cnTileOf, cnBoardOf,
-  marketNavigationOf, marketOriginOf, marketSourceOf, moreSourcesOf,
+  chinaWord, cnStateWord, notAnsweringWord, cnPageOf, cnTileOf, cnBoardOf, marketOriginOf, noSpotSourceWord,
+  localPageOf, localWord, localDownWord, localRefreshWord, localStateWord, regionWord, optionPageOf, compactNumber, DOLLAR_UNITS,
+  computePageOf, computeCandleRanges,
 } from '../host/market-view.js';
-import { yuan, fix2 } from './lunhui/block.js';
-import { intradaySvg } from './lunhui/intraday.js';
+import { yuan, fix2 } from './cn-numbers.js';
+import { intradaySvg } from './intraday.js';
 import { tradeableOf } from '../host/trade-view.js';
 import { isCnKey } from '../wire/china.js';
-import { DESK_TAB, deskViewOf, markOf } from '../host/desk-view.js';
-import { renderDeskTab } from './desk.js';
+import { isLocalKey } from '../wire/local.js';
+import { isOptionKey, OPTION_COINS } from '../wire/options.js';
+import { isComputeKey, ORNN } from '../wire/compute.js';
+import { markOf } from '../host/desk-view.js';
 import { t, th, thn, sayOf } from '../i18n/words.js';
 
 const EM = '—';
@@ -70,9 +73,16 @@ export function sourceBadge(origin, decorative = false) {
 }
 const badgeFor = legs => sourceBadge(marketOriginOf(legs.find(l => l.connected) ?? legs.find(l => l.public)));
 
-/** A price in its unit's words: an event's in cents (62¢, 62.5¢), an A share's in yuan, anything else in dollars; none is —. */
+const LOCAL_UNITS = new Set(['hkd', 'krw', 'twd']);
+/** A price in its unit's words: an event's in cents (62¢, 62.5¢), an A share's in yuan, a local share's in its currency (HK$400.00,
+ *  ₩71,500, NT$1,025.00), an index's level bare, anything else in dollars; none is —. */
 export function priceWord(v, unit) {
   if (v === null || v === undefined) return EM;
+  // a cash index's level: a number, no currency; a local share's price in its own currency (Hong Kong, Korea, Taiwan)
+  if (unit === 'level') return localPrice(v, null);
+  // a compute index's settle: in dollars, three significant digits under $1
+  if (unit === 'compute') return computePrice(v);
+  if (LOCAL_UNITS.has(unit)) return localPrice(v, unit.toUpperCase());
   return unit === 'cents' ? `${Number(v.toFixed(1))}¢` : price(v, unit === 'cny' ? 'CNY' : 'USD');
 }
 
@@ -90,48 +100,121 @@ function moveHtml(p) {
 
 // ---- the table
 
-// the star, and under it Watched at the Account for a market on the Account's own list alone; an old star the Account could not
-// find takes Remove in its place
+// the star, and under it Watched at the Account for a market on the Account's own list alone; a Watchlist row (`noStar`, G6)
+// has none: it is un-starred from its own tab or a search result
 function starCell(r) {
-  if (r.notListed) return `<button type="button" class="mk-clear" data-action="removeAsked" data-id="${esc(r.id)}" aria-label="${th('markets.star.removeName', { name: r.name })}">${th('markets.star.remove')}</button>`;
   return `<button type="button" class="mk-star" data-action="toggleWatch" data-id="${esc(r.id)}" aria-pressed="${r.watched === true}" aria-label="${r.watched ? th('markets.star.stop', { name: r.name }) : th('markets.star.watch', { name: r.name })}">${icon('star', 18, 2)}</button>` +
     (r.watched === true && r.atAccount === true ? `<span class="mk-at">${th('markets.star.atAccount')}</span>` : '');
 }
 
-// the tile, the name and under it the sub, Closed past its end, Paper where only a paper account trades it first; a market no
-// read lists, and a star the Account could not find, have no page to open
+// a Watchlist row no tab or search can reach to un-star — an old star the Account could not find, a star no read lists — keeps
+// Remove after its name (the old star's taken off, the other un-starred)
+function removeKey(r) {
+  if (r.notListed) return `<button type="button" class="mk-clear" data-action="removeAsked" data-id="${esc(r.id)}" aria-label="${th('markets.star.removeName', { name: r.name })}">${th('markets.star.remove')}</button>`;
+  if (r.placeholder) return `<button type="button" class="mk-clear" data-action="toggleWatch" data-id="${esc(r.id)}" aria-label="${th('markets.star.removeName', { name: r.name })}">${th('markets.star.remove')}</button>`;
+  return '';
+}
+
+// the tile, the name and under it a search result's class, the sub, Closed past its end, Paper where only a paper account trades
+// it first; a market no read lists, and a star the Account could not find, have no page to open
 function nameCell(r, mark = null) {
   const tags = [r.pastEnd ? t('markets.tag.closed') : '', r.paper ? t('markets.tag.paper') : ''].filter(Boolean).map(tag).join(' ');
   const badge = badgeFor(r.legs ?? []);
-  const inner = `${mkAv(r.tile)}<span class="mk-nm"><b>${esc(r.name)}</b>${mark ? levelMark(mark) : ''}<span class="mk-sub">${badge ? `${badge} ` : ''}${esc(r.sub)}${tags ? ` ${tags}` : ''}</span></span>`;
-  return r.placeholder || r.notListed ? `<span class="mk-who">${inner}</span>`
+  const kind = r.className ? `${tag(r.className)} ` : '';
+  const inner = `${mkAv(r.tile)}<span class="mk-nm"><b>${esc(r.name)}</b>${mark ? levelMark(mark) : ''}<span class="mk-sub">${kind}${badge ? `${badge} ` : ''}${esc(r.sub)}${tags ? ` ${tags}` : ''}</span></span>`;
+  return r.placeholder || r.notListed ? `<span class="mk-who">${inner}${removeKey(r)}</span>`
     : `<button type="button" class="mk-name" data-action="openMarket" data-id="${esc(r.id)}">${inner}</button>`;
 }
 
 // a row's volume: an A share's turnover in yuan (China's rows), else the view's word in its unit
 const volumeCell = p => (p.volumeUnit === 'yuan' ? yuan(p.volume) : volumeWordOf(p));
 
-function row(r, markFor) {
-  return `<tr data-id="${esc(r.id)}"><td>${starCell(r)}</td><td class="mk-c-name">${nameCell(r, markFor(r.id))}</td>` +
-    `<td class="r">${esc(priceWord(r.price, r.priced.unit))}</td><td class="r mk-c-chg">${moveHtml(r.priced)}</td>` +
-    `<td class="r mk-c-vol">${esc(volumeCell(r.priced))}</td><td class="r mk-c-st"><span class="mk-st">${esc(r.sourceWord)}</span></td></tr>`;
+// a cash index's change in points, signed; nothing given is —
+const pointsWord = v => (v === null || v === undefined ? EM : `${v > 0 ? '+' : ''}${localPrice(v, null)}`);
+
+// a row: its price, its move and its volume; a cash index's (on its region's own table) its level, its change in points and its
+// change in percent
+// an index's unit after its price (/GPU·hr, /M tokens)
+const perUnitHtml = r => (r.perUnit ? ` <span class="mk-unit">${esc(r.perUnit)}</span>` : ''); // words-order: a price, then its unit
+function row(r, markFor, starred, levels = false, settleHead = false) {
+  const index = levels && r.kind === 'index';
+  // an index's change is from the previous settle: said by its column's head on Compute's own table, else beside it
+  const basis = r.kind === 'computeIndex' && !settleHead ? ` <span class="mk-basis">${th('markets.compute.change')}</span>` : ''; // words-order: a change, then what it is against
+  const move = index ? `<span class="${tone(r.priced.change24h)}">${esc(pointsWord(r.priced.change24h))}</span>` : moveHtml(r.priced) + basis;
+  const third = index ? moveHtml(r.priced) : esc(volumeCell(r.priced));
+  return `<tr data-id="${esc(r.id)}">${starred ? `<td>${r.noStar ? '' : starCell(r)}</td>` : ''}<td class="mk-c-name">${nameCell(r, markFor(r.id))}</td>` +
+    `<td class="r">${esc(priceWord(r.price, r.priced.unit))}${perUnitHtml(r)}</td><td class="r mk-c-chg">${move}</td>` +
+    `<td class="r mk-c-vol">${third}</td><td class="r mk-c-st"><span class="mk-st">${esc(r.sourceWord)}</span></td></tr>`;
 }
 
-// China's table says Today and Turnover where the Account's say 24h and Volume (spec 2026-10-31 §4)
-function table(rows, { china = false, markFor = () => null } = {}) {
-  const head = `<tr><th scope="col"><span class="sr-only">${th('markets.head.watch')}</span></th><th scope="col" class="mk-c-name">${th('markets.head.market')}</th><th scope="col" class="r">${th('markets.head.price')}</th>` +
-    `<th scope="col" class="r mk-c-chg">${china ? th('markets.head.today') : '24h'}</th><th scope="col" class="r mk-c-vol">${china ? th('markets.head.turnover') : th('markets.head.volume')}</th><th scope="col" class="r mk-c-st">${th('markets.head.source')}</th></tr>`;
-  return `<section class="cardbox mk-tcard" aria-label="${th('nav.markets')}"><div class="mk-wrap"><table class="mk-t"><thead>${head}</thead><tbody>${rows.map(r => row(r, markFor)).join('')}</tbody></table></div></section>`;
+// the table's heads after Market: China's table says Today and Turnover where the Account's say 24h and Volume (spec 2026-10-31
+// §4); a region's own share table Change and Turnover; its cash indices' Level, Change and Change % (spec 2026-11-20 §5.6)
+function heads(local, compute = false) {
+  // Compute's own table (Spot): its indices' change from the previous settle
+  if (compute) return [th('markets.head.price'), th('markets.compute.change'), th('markets.head.volume')];
+  if (local?.venue === 'ix') return [th('markets.head.level'), th('markets.head.change'), th('markets.head.changePct')];
+  if (local?.venue === 'china') return [th('markets.head.price'), th('markets.head.today'), th('markets.head.turnover')];
+  if (local) return [th('markets.head.price'), th('markets.head.change'), th('markets.head.turnover')];
+  return [th('markets.head.price'), '24h', th('markets.head.volume')];
 }
 
-// where the rows would be when there are none, from the read they are from: nothing starred; an answer with nothing in it; a
-// read still on its way; or one that failed before it answered
-function emptyWord(read, tab, searching) {
-  if (tab === 'watching' && !searching) return t('markets.empty.watching');
-  if (tab === 'china' && !searching) return read.status === 'error' ? t('markets.empty.china') : read.answered && read.status === 'ready' ? t('markets.none') : t('common.loading');
-  if (read.answered) return t('markets.none');
-  if (read.status !== 'error') return searching ? t('markets.search.searching') : t('common.loading');
-  return searching ? t('markets.search.unavailable') : t('markets.unavailable');
+// a table of Watchlist rows alone draws no star column (G6), and no table draws a region's
+function table(rows, { local = null, markFor = () => null, compute = false } = {}) {
+  const starred = rows.some(r => !r.noStar);
+  // Compute's head says what an index's change is against when every row is an index
+  const settleHead = compute && rows.every(r => r.kind === 'computeIndex');
+  const [price, move, third] = heads(local, settleHead);
+  const head = `<tr>${starred ? `<th scope="col"><span class="sr-only">${th('markets.head.watch')}</span></th>` : ''}<th scope="col" class="mk-c-name">${th('markets.head.market')}</th><th scope="col" class="r">${price}</th>` +
+    `<th scope="col" class="r mk-c-chg">${move}</th><th scope="col" class="r mk-c-vol">${third}</th><th scope="col" class="r mk-c-st">${th('markets.head.source')}</th></tr>`;
+  const levels = local?.venue === 'ix';
+  return `<section class="cardbox mk-tcard" aria-label="${th('nav.markets')}"><div class="mk-wrap"><table class="mk-t"><thead>${head}</thead><tbody>${rows.map(r => row(r, markFor, starred, levels, settleHead)).join('')}</tbody></table></div></section>`;
+}
+
+// an options view's table (spec 2026-11-22 §5.4): a row an underlying — its price with its day change, its nearest expiry, its volume,
+// its open interest, the ATM IV, where its figures are from; no star (a chain is not a market to watch)
+function optionRow(r) {
+  const o = r.option;
+  return `<tr data-id="${esc(r.id)}"><td class="mk-c-name">${nameCell(r)}</td>` +
+    `<td class="r">${esc(priceWord(r.price, 'usd'))} <span class="mk-opt-chg">${moveHtml(r.priced)}</span></td>` + // words-order: a price, then its move
+    `<td class="r">${esc(o.expiry || EM)}</td><td class="r mk-c-vol">${esc(o.volume)}</td><td class="r mk-c-vol">${esc(o.openInterest || EM)}</td>` +
+    `<td class="r mk-c-chg">${esc(o.atmIv || EM)}</td><td class="r mk-c-st"><span class="mk-st">${esc(r.sourceWord)}</span></td></tr>`;
+}
+function optionTable(rows) {
+  const head = `<tr><th scope="col" class="mk-c-name">${th('markets.head.underlying')}</th><th scope="col" class="r">${th('markets.head.price')}</th>` +
+    `<th scope="col" class="r">${th('markets.head.nearestExpiry')}</th><th scope="col" class="r mk-c-vol">${th('markets.head.volume')}</th>` +
+    `<th scope="col" class="r mk-c-vol">${th('markets.head.openInterest')}</th><th scope="col" class="r mk-c-chg">${th('markets.head.atmIv')}</th>` +
+    `<th scope="col" class="r mk-c-st">${th('markets.head.source')}</th></tr>`;
+  return `<section class="cardbox mk-tcard" aria-label="${th('nav.markets')}"><div class="mk-wrap"><table class="mk-t"><thead>${head}</thead><tbody>${rows.map(optionRow).join('')}</tbody></table></div></section>`;
+}
+// under an options view's rows: the sources that did not answer, then the market's notes (each source's figures, a list read in part),
+// and As of the last read for a list it re-served
+function optionNotes(view) {
+  const down = view.missing.map(x => note(t('markets.empty.missing', { source: x.name })) + note(x.why)).join(''); // words-order: the sentence, then the market's words
+  return down + view.notes.map(note).join('') + (view.stale ? note(t('markets.asOfLast')) : '');
+}
+
+// where the rows would be when there are none (tableOf's `empty`, else the read they are from): the Watchlist with nothing
+// starred (G6); a tab whose read answered with nothing under its filters, with Back to the main sources where a Form or a Source
+// is set (§5.3); Stocks › Japan or India on Spot, which no free source lists; China A's ranking; a search's answer with nothing in it; a read still on its way, or one that failed before it
+// answered
+function emptyHtml(view, m) {
+  const { read, searching, china, local, empty: kind, filters } = view;
+  if (kind === 'watchlist') return empty(t('markets.empty.watchlist'));
+  // Stocks › Japan or India on Spot: no free source lists those shares
+  if (kind === 'noSpot') return empty(noSpotSourceWord(m) ?? '');
+  if (china) return empty(read.status === 'error' ? t('markets.empty.china') : read.answered && read.status === 'ready' ? t('markets.none') : t('common.loading'));
+  // a region's own read (Hong Kong, Korea, Taiwan, the indices): its source named when it failed; no main sources to go back to
+  if (local) return empty(read.status === 'error' && !read.answered ? localDownWord(local.venue) : read.answered ? t('markets.none') : t('common.loading'));
+  if (kind === 'filters') {
+    const back = filters?.chips?.length ? ` <button type="button" class="mk-clear" data-action="mkMain">${th('markets.empty.back')}</button>` : '';
+    // a source that did not answer is the likelier reason than the filters: named first, the market's own words under it
+    const down = (view.missing ?? []).map(x => `<p class="mk-empty">${esc(t('markets.empty.missing', { source: x.name }))}</p>` + // words-order: the sentence, then the market's words
+      (x.why ? `<p class="mk-note">${esc(x.why)}</p>` : '')).join('');
+    return `${down}<p class="mk-empty">${th('markets.empty.filters')}${back}</p>`; // words-order: the sentence, then its key
+  }
+  if (read.answered) return empty(t('markets.none'));
+  if (read.status !== 'error') return empty(searching ? t('markets.search.searching') : t('common.loading'));
+  return empty(searching ? t('markets.search.unavailable') : t('markets.unavailable'));
 }
 
 // the search's A shares, while a query is active: the Account answered without China's hits (its `missing` names china) —
@@ -152,6 +235,52 @@ function chinaLines(read, data, session) {
   return note(chinaWord(session)) + note(why);
 }
 
+// a region's own muted lines, as China's: its session's (Closed and the last session's day, the lunch break), then the market's
+// words when it says the read is stale, else the market not answering, else a refresh that failed over the rows kept, its source named
+function localLines(local, read, data, session) {
+  const why = data?.status?.state === 'stale' ? sayOf(data.status.said).trim()
+    : data?.stale === true ? t('markets.local.notAnswering')
+    : read.status === 'error' && read.answered ? localRefreshWord(local.venue) : '';
+  return note(localWord(session)) + note(why);
+}
+
+// the tab row (G1): the Watchlist first, a star with its word for a screen reader alone, filled while open; then a word a tab,
+// no counts
+function tabsHtml(tabs, current) {
+  return `<div class="mk-tabs" role="group" aria-label="${th('nav.markets')}">${tabs.map(tab => {
+    const pressed = `aria-pressed="${tab.id === current}"`;
+    return tab.id === 'watchlist'
+      ? `<button type="button" class="mk-tab mk-tab-star" data-action="mkTab" data-value="watchlist" ${pressed} title="${esc(tab.label)}">${icon('star', 20, 2)}<span class="sr-only">${esc(tab.label)}</span></button>`
+      : `<button type="button" class="mk-tab" data-action="mkTab" data-value="${esc(tab.id)}" ${pressed}>${esc(tab.label)}</button>`;
+  }).join('')}</div>`;
+}
+
+// a filter's pill and, while open, its popover: each option a choice, one the view greys disabled with its note, a main source
+// marked main
+function pillHtml(name, label, word, set, open, options, action, value) {
+  const opts = options.map(o => {
+    const aside = o.note ?? (o.main ? t('markets.source.mainMark') : null);
+    return `<button type="button" role="option" class="mk-opt" data-action="${action}"${attrs({ 'data-value': o.id })} aria-selected="${o.id === value}"${o.disabled ? ' disabled' : ''}>` +
+      `<span>${esc(o.label)}</span>${aside ? `<span class="mk-opt-note">${esc(aside)}</span>` : ''}</button>`;
+  }).join('');
+  return `<div class="mk-filter"><button type="button" class="${cls('mk-pill', set && 'mk-pill-set')}" data-action="mkFilter" data-value="${name}" aria-expanded="${open}" aria-haspopup="listbox">` +
+    `<span class="mk-pill-k">${label}</span><span class="mk-pill-v">${esc(word)}</span>${icon('chevDown', 14, 2)}</button>` + // words-order: a filter's name, then its value
+    (open ? `<div class="mk-pop" role="listbox" aria-label="${label}">${opts}</div>` : '') + '</div>';
+}
+
+// the filters (G2–G4): Region on Stocks and Indices, Form, Source, each with its popover; a chip for a Form set and a Source
+// other than Main, each removed by its key
+function filtersHtml(f, open) {
+  if (!f) return '';
+  const region = f.region
+    ? pillHtml('region', th('markets.filter.region'), f.region.options.find(o => o.id === f.region.value)?.label ?? f.region.value, false, open === 'region', f.region.options, 'mkRegion', f.region.value)
+    : '';
+  const form = pillHtml('form', th('markets.filter.form'), f.form.label, f.form.value !== '', open === 'form', f.form.options, 'mkForm', f.form.value);
+  const source = pillHtml('source', th('markets.filter.source'), f.source.label, f.source.value !== 'main', open === 'source', f.source.options, 'mkSource', f.source.value);
+  const chips = f.chips.map(c => `<button type="button" class="mk-chip" data-action="mkChip" data-value="${c.kind}" aria-label="${th('markets.chip.remove', { what: c.label })}"><span>${esc(c.label)}</span>${icon('x', 14, 2)}</button>`).join('');
+  return `<div class="mk-filters">${region}${form}${source}${chips}</div>`;
+}
+
 export function renderMarketsScreen(state, now) {
   const id = state.route?.screen === 'markets' ? state.route.id : null;
   if (id) {
@@ -160,47 +289,37 @@ export function renderMarketsScreen(state, now) {
   }
   const m = state.markets;
   const q = String(m.q ?? '').trim();
-  const searching = q !== '';
-  const { rows, tabs, sorts, sort, read, china, session } = tableOf(m, now, state.account?.data);
-  const source = marketSourceOf(m);
-  const categoriesHtml = scope => `<div class="mk-categories" role="group" aria-label="${esc(scope.label)}">${scope.categories.map(category => `<button type="button" class="mk-category" data-action="mkCategory" data-scope="${scope.id}" data-value="${category.id}"${scope.id === 'more' && source ? attrs({ 'data-source': source }) : ''} aria-pressed="${scope.active && category.id === m.tab}">${esc(category.count === null ? category.label : `${category.label} · ${category.count.toLocaleString('en-US')}`)}</button>`).join('')}</div>`;
-  const providers = [{ id: '', label: t('markets.tab.all') }, ...moreSourcesOf(m)];
-  const providersHtml = active => `<div class="mk-providers" role="group" aria-label="${th('markets.scope.more')}">${providers.map(provider => `<button type="button" class="mk-category mk-provider" data-action="mkSource" data-value="${esc(provider.id)}" aria-pressed="${active && provider.id === source}">${esc(provider.label)}</button>`).join('')}` +
-    `${m.sources?.status === 'loading' ? `<span class="mk-source-status">${th('common.loading')}</span>` : m.sources?.status === 'error' ? `<span class="mk-source-status">${th('markets.sources.unavailable')}</span>` : ''}</div>`;
-  const scopesHtml = `<div class="mk-scopes" role="group" aria-label="${th('markets.scope.label')}">${marketNavigationOf(m).map(scope =>
-    `<div class="mk-scope-row"><button type="button" class="mk-scope" data-action="mkScope" data-value="${scope.id}" aria-pressed="${scope.active}">${scope.id === 'more' ? icon('layers', 18, 2) : sourceBadge(scope.id, true)}<span>${esc(scope.label)}</span></button>` +
-    (scope.id === 'more' ? `<div class="mk-more">${providersHtml(scope.active)}${scope.active ? categoriesHtml(scope) : ''}</div>` : categoriesHtml(scope)) + '</div>').join('')}</div>`;
-  const globalTabs = [
-    ...tabs.filter(tab => tab.id === 'results'),
-    { id: 'watching', label: t('markets.tab.watching') }, { id: DESK_TAB, label: t('markets.tab.desk') },
-  ];
-  const tabsHtml = scopesHtml + `<div class="mk-tabs" role="group" aria-label="${th('nav.markets')}">${globalTabs.map(tab => `<button type="button" class="mk-tab" data-action="mkTab" data-value="${esc(tab.id)}" aria-pressed="${tab.id === m.tab}">${esc(tab.label)}</button>`).join('')}</div>`;
+  const view = tableOf(m, now, state.account?.data);
+  const { rows, tabs, sorts, sort, read, china, local, session, searching, filters } = view;
+  const tabWord = tabs.find(tab => tab.id === m.tab)?.label ?? '';
+  // while searching (G5) the filters are set aside: the search's count and Back to <tab>, which ends it
   const left = searching
-    ? `<p class="mk-q">${thn('markets.search.count', rows.length, { q })} <button type="button" class="mk-clear" data-action="mkClear">${th('markets.search.clear')}</button></p>`
-    : '<span></span>';
+    ? `<p class="mk-q">${thn('markets.search.count', rows.length, { q })} <button type="button" class="mk-clear" data-action="mkBack">${th('markets.search.back', { tab: tabWord })}</button></p>`
+    : filtersHtml(filters, m.open) || '<span></span>';
   const bar = `<div class="mk-bar">${left}${rows.length > 1 ? seg(sorts.map(s => [s.label, s.id]), sort, 'mkSort') : ''}</div>`;
-  // the Desk tab (plan 2026-11-01-desk-p3-watch Task 11): the desk's view in place of the table
-  if (m.tab === DESK_TAB && !searching) {
-    const desk = isRecord(state.desk) ? state.desk : {};
-    return screenHtml(m, tabsHtml, renderDeskTab(deskViewOf(desk.data, new Date(now).toISOString()), desk));
-  }
   // the muted lines: the Account's own sentence when the read the rows are from refused, the A-share search's when it failed or
   // answered in part (said once: not again under a table that already says it), the face's wire's state where an A share is
   // drawn, the watchlist's
-  const emptyText = rows.length ? '' : emptyWord(read, m.tab, searching);
+  const emptyBody = rows.length ? '' : emptyHtml(view, m);
   const cnSearch = cnSearchWord(m, searching);
   const cnDrawn = rows.some(r => r.source === 'face' && !r.notListed);
-  const chinaWords = china ? chinaLines(read, m.rank?.data, session) : '';
+  const chinaWords = china ? chinaLines(read, m.rank?.data, session) : local ? localLines(local, read, m.rank?.data, session) : '';
   // China's failure is said once, in the face's words: the route's own error text is not a sentence of the Account's
-  const words = chinaWords + note(china ? '' : read.message) + note(cnSearch !== emptyText ? cnSearch : '') + (cnDrawn ? note(connectionWord(m.connection)) : '') + note(watchWord(m.watchError));
-  const body = rows.length ? table(rows, { china, markFor: id => markOf(state.desk?.data, id) }) : empty(emptyText);
-  return screenHtml(m, tabsHtml, `${bar}${words}${body}`);
+  const cnLine = cnSearch && !emptyBody.includes(`>${esc(cnSearch)}<`) ? cnSearch : '';
+  const words = chinaWords + note(local ? '' : read.message) + note(cnLine) + (cnDrawn ? note(connectionWord(m.connection)) : '') + note(watchWord(m.watchError));
+  const body = rows.length
+    ? view.options ? optionTable(rows) + optionNotes(view)
+      // Compute: its rows, then the market's notes under them (what its indices are, a source read in part), as an options view's
+      : table(rows, { local, markFor: id => markOf(state.desk?.data, id), compute: view.compute }) + (view.compute ? optionNotes(view) : '')
+    // an options view or Compute with no rows still says the market's notes (a list read in part, each source's figures)
+    : emptyBody + (view.options || view.compute ? view.notes.map(note).join('') + (view.stale ? note(t('markets.asOfLast')) : '') : '');
+  return screenHtml(m, tabsHtml(tabs, m.tab), `${bar}${words}${body}`);
 }
 
 // the screen: its head with the search, the tabs, and what the tab draws
-const screenHtml = (m, tabsHtml, inner) => `<main class="main mkts"><div class="mk-head"><h1 class="head-title">${th('nav.markets')}</h1>` +
+const screenHtml = (m, tabs, inner) => `<main class="main mkts"><div class="mk-head"><h1 class="head-title">${th('nav.markets')}</h1>` +
   `<div class="search"><label for="mq" class="sr-only">${th('markets.search.label')}</label>${icon('search', 18, 2)}<input id="mq" type="search" autocomplete="off" placeholder="${th('markets.search.label')}" data-action="mkQuery"${attrs({ value: m.q })}></div></div>` +
-  `<div class="mk">${tabsHtml}${inner}</div></main>`;
+  `<div class="mk">${tabs}${inner}</div></main>`;
 
 // a level's mark (host/desk-view.js markOf): after a row's name, and on a market's page under its price with its plan and file
 const levelMark = mark => `<span class="mk-level">${esc(mark.label)}</span>`;
@@ -221,9 +340,13 @@ const pageHtml = (who, keys, top, left, right) => {
 // a key opening the Trade ticket on the market, at a side
 const ticketKey = (id, side, word) => `<button type="button" class="btn" data-action="openTicket" data-id="${esc(id)}" data-side="${side}">${word}</button>`;
 // the page's keys: Buy, and Sell where it is held, when `trade` is given (an Account market on a page that signs); Hand to
-// Gravit; Watch — and a perpetual's Leverage… (`leverage`, its seed) where it is given
+// gravit; Watch — and a perpetual's Leverage… (`leverage`, its seed) where it is given
+// a US share's page leads to its option chain (any ticker: the chain's page says when Nasdaq lists none) — but a ticker spelled as a
+// coin the market reads options on (stock:BTC, a fund's) would open the coin's chain, so it has none
+const US_TICKER = /^stock:([A-Z.]{1,6})$/;
+const optionsKey = id => { const m = US_TICKER.exec(id); return m && !OPTION_COINS.includes(m[1]) ? `<a class="btn" href="#/markets/opt:${esc(m[1])}">${th('markets.form.option')}</a>` : ''; };
 const keysHtml = (id, watched, trade = null, leverage = null) => `<div class="mk-d-acts">${trade ? ticketKey(id, 'buy', th('trade.buy')) + (trade.held ? ticketKey(id, 'sell', th('trade.sell')) : '') : ''}` +
-  `${leverage ? marketKey('leverage', leverage, t('account.key.leverage'), 'btn') : ''}` +
+  `${leverage ? marketKey('leverage', leverage, t('account.key.leverage'), 'btn') : ''}${optionsKey(id)}` +
   `<button type="button" class="btn" data-action="handToGravit" data-id="${esc(id)}">${icon('agent', 16, 2)}${th('markets.hand')}</button>` + // words-order: an icon, then its word
   `<button type="button" class="${cls('btn', watched && 'mk-on')}" data-action="toggleWatch" data-id="${esc(id)}" aria-pressed="${watched}">${icon('star', 16, 2)}${watched ? th('markets.tab.watching') : th('markets.head.watch')}</button></div>`; // words-order: an icon, then its word
 const aboutHtml = (conversations, asset, now) => mentionsOf(conversations, asset).map(c => `<a class="mk-line" href="#/messages/${esc(c.id)}"><span class="mk-mark">→</span>` +
@@ -241,10 +364,16 @@ function partBody(r, lines, none, unavailable) {
 /** A market's page, or '' for an id no read lists (the screen then draws the table): an A share's (a cn: id) its own, from its
  *  quote and history, reached cold or not; another Account key's from its reads. */
 export function marketPage(id, state, now) {
+  // an option chain's page: its strikes at the venue and expiry picked
+  if (isOptionKey(id)) return optionPage(id, state);
+  // an index's page: its settles and its quote at the market
+  if (isComputeKey(id)) return computePage(id, state, now);
   if (!isCnKey(id) && isAccountKey(id)) {
     const view = pageOf(state.markets, state.account, id, now);
     return view ? accountPage(id, view, state, now) : '';
   }
+  // a Hong Kong, Korean or Taiwanese share's page, a cash index's: the A share's kind of page, from its quote and its history
+  if (isLocalKey(id) && !isCnKey(id)) return localPage(id, state, now);
   const asset = faceAssetOf(state.markets, id);
   return asset?.market === 'cn' ? cnPage(asset, state, now) : '';
 }
@@ -481,4 +610,152 @@ function cnPage(asset, state, now) {
   const left = [section(th('markets.history.title'), cnHistory(view), seg(candleRanges(), view.range, 'setRange', { 'data-id': asset.id }))];
   const about = aboutHtml(state.conversations, asset, now);
   return pageHtml(who, keysHtml(asset.id, watched), top, left, about.length ? [section(th('markets.about'), feed(about))] : []);
+}
+
+// ---- a local market's page (spec 2026-11-20 §5.6): a Hong Kong, Korean or Taiwanese share's, a cash index's — the A share's kind of
+// page: its price in its currency (an index's level bare), its facts, its price history, Hand to gravit; no star, no ticket
+
+// a session's minutes on the chart's grid, by venue: HKEX 09:30–12:00 and 13:00–16:00, KRX 09:00–15:30, TWSE 09:00–13:30; an index
+// its longest session's points
+const SESSION_MINUTES = { hk: 331, kr: 391, tw: 271, ix: 0 };
+
+// a fact in its unit's words: a price in the market's currency (an index's level bare), a volume in shares, an amount in its currency,
+// a word as it is; none is —
+function localFactWord({ value: v, unit }, currency) {
+  if (v === null || v === undefined || v === '') return EM;
+  if (unit === 'price') return localPrice(v, currency);
+  if (unit === 'amount') return localAmount(v, currency);
+  if (unit === 'shares') return volumeWordOf({ volume: v, volumeUnit: 'shares' });
+  return String(v);
+}
+
+// its price history at its range: 1D and 5D the sessions on its session's grid, longer the closes on their dates, in its currency; a
+// refusal's sentence where the chart would be. Every source stamps a daily bar so that its Beijing date is the session's own date —
+// Tencent's and Eastmoney's at 15:00 Beijing, Naver's at 15:30 UTC+9 (market/src/live/eastmoney.ts parseEmKline, index-parse.ts
+// parseNaverIndexChart) — so a New York or European session's close is drawn on its own date, never the next day
+function localHistory(view) {
+  const h = view.history;
+  const fmt = v => localPrice(v, view.asset.currency);
+  const svg = !h.current ? ''
+    : view.range === '1D' || view.range === '5D' ? sessionsSvg(view.range === '1D' ? (h.sessions ?? []).slice(-1) : h.sessions, { minutes: SESSION_MINUTES[view.asset.venue] ?? 0, fmt })
+      : candlesSvg(h.candles, { zone: 'Asia/Shanghai', range: view.range, fmt });
+  const failed = h.status === 'error' ? note(h.message || t('markets.history.unavailable')) : '';
+  const drawnNow = h.current ? (svg || note(t('markets.history.none'))) : h.status === 'loading' ? note(t('common.loading')) : '';
+  return failed + drawnNow;
+}
+
+function localPage(id, state, now) {
+  const view = localPageOf(state.markets, id);
+  if (!view) return '';
+  const { asset, quote } = view;
+  const share = asset.kind === 'share';
+  const sub = (share ? [regionWord(asset.region), asset.symbol, asset.nameLocal] : [t('markets.local.index'), regionWord(asset.region)])
+    .filter(Boolean).join(' · '); // words-order: a market's facts under the visual separator
+  const who = `<div class="mk-who">${mkAv(Array.from(asset.name)[0] ?? asset.symbol, 'lg')}<div><h1 class="head-title">${esc(asset.name)}</h1><span class="mk-sub">${esc(sub)}</span></div></div>`;
+  const priced = number(quote?.price) !== null;
+  const stateWord = localStateWord(asset.venue, state.markets.connection, state.markets.providers);
+  const top = `<div class="mk-d-px"><span class="mk-big">${esc(localPrice(number(quote?.price), asset.currency))}</span>` +
+    `${priced ? `${chgHtml(number(quote.change_pct))}<span class="mk-basis">${esc(basisWord(quote))}</span>` : ''}</div>` +
+    `${stateWord ? `<p class="mk-asof">${esc(stateWord)}</p>` : ''}${planHtml(markOf(state.desk?.data, id))}` +
+    `<dl class="mk-facts">${view.facts.map(f => `<div><dt>${esc(f.label)}</dt><dd>${esc(localFactWord(f, asset.currency))}</dd></div>`).join('')}</dl>`;
+  const left = [section(th('markets.history.title'), localHistory(view), seg(localCandleRanges(id), view.range, 'setRange', { 'data-id': id }))];
+  const keys = `<div class="mk-d-acts"><button type="button" class="btn" data-action="handToGravit" data-id="${esc(id)}">${icon('agent', 16, 2)}${th('markets.hand')}</button></div>`; // words-order: an icon, then its word
+  const about = aboutHtml(state.conversations, { symbol: asset.symbol, name: asset.name }, now);
+  return pageHtml(who, keys, top, left, about.length ? [section(th('markets.about'), feed(about))] : []);
+}
+
+// ---- an option chain's page (spec 2026-11-22 §5.4): the underlying's price, the venue switch (a coin at Deribit or OKX), the expiry tabs,
+// then the strikes — calls | strike | puts, each side's bid, ask, last, change, volume, open interest and IV, the at-the-money strike
+// marked, the cells in the money shaded — with the source, the last trade and a partial read's note under the price. A crypto leg's
+// prices are in the coin, its dollars under each (spec: the source's own figures; the dollars the market's, coin × the underlying). A
+// refusal is the page's sentence in place of the table.
+
+// a leg's price: in dollars (a US leg's, a USDC or USDT leg's) with its mark, in the coin as a bare number (the note says the unit);
+// none is —
+const legPrice = (v, unit) => (v === null ? EM : DOLLAR_UNITS.has(unit) ? price(v, 'USD') : Number(v).toLocaleString('en-US', { maximumFractionDigits: 4 }));
+const dollars = v => (v === null || v === undefined ? '' : price(v, 'USD'));
+// a leg's change: its percent where the source gives one, else its change in the leg's unit, signed; none is —
+function legChange(l) {
+  const v = l.changePct ?? l.change;
+  if (v === null || v === undefined) return `<span class="flat">${EM}</span>`;
+  const word = l.changePct !== null ? `${v > 0 ? '+' : ''}${v.toFixed(2)}%` : `${v > 0 ? '+' : ''}${legPrice(v, l.unit)}`;
+  return `<span class="${tone(v)}">${esc(word)}</span>`;
+}
+const compactCount = v => (v === null || v === undefined ? EM : compactNumber(v));
+// one side's seven cells: a crypto leg's bid, ask and last with their dollars under them; in the money shaded
+function legCells(l, itm, coin) {
+  const c = cls('r', itm && 'mk-itm');
+  if (!l) return Array.from({ length: 7 }, () => `<td class="${c}"></td>`).join('');
+  // a dollar-priced leg (USD, USDC, USDT) has no second dollar line
+  const under = coin && !DOLLAR_UNITS.has(l.unit);
+  const px = (v, usd) => `<td class="${c}">${esc(legPrice(v, l.unit))}${under && usd ? `<span class="mk-usd">${esc(usd)}</span>` : ''}</td>`;
+  return px(l.bid, dollars(l.usd?.bid)) + px(l.ask, dollars(l.usd?.ask)) + px(l.last, dollars(l.usd?.last)) +
+    `<td class="${c}">${legChange(l)}</td><td class="${c}">${esc(compactCount(l.volume))}</td><td class="${c}">${esc(compactCount(l.openInterest))}</td>` +
+    `<td class="${c}">${esc(l.iv === null ? EM : `${l.iv.toFixed(1)}%`)}</td>`;
+}
+function chainTable(view) {
+  const side = () => [th('markets.book.bid'), th('markets.book.ask'), th('markets.option.last'), th('markets.head.change'), th('markets.head.volume'), th('markets.option.oi'), th('markets.option.iv')]
+    .map(w => `<th scope="col" class="r">${w}</th>`).join('');
+  const head = `<tr><th scope="colgroup" colspan="7" class="mk-chain-side">${th('markets.option.calls')}</th><th scope="col" class="mk-strike">${th('markets.option.strike')}</th><th scope="colgroup" colspan="7" class="mk-chain-side">${th('markets.option.puts')}</th></tr>` +
+    `<tr>${side()}<th scope="col" class="mk-strike"><span class="sr-only">${th('markets.option.strike')}</span></th>${side()}</tr>`;
+  const k = v => esc(Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }));
+  const strike = r => `<th scope="row" class="mk-strike">${r.atm ? `<span aria-hidden="true">▸ </span>${k(r.strike)}<span aria-hidden="true"> ◂</span><span class="sr-only"> ${th('markets.option.atm')}</span>` : k(r.strike)}</th>`; // words-order: the strike, then its mark
+  const body = view.rows.map(r => `<tr${r.atm ? ' class="mk-atm"' : ''}>${legCells(r.call, r.callItm, view.coinPriced)}${strike(r)}${legCells(r.put, r.putItm, view.coinPriced)}</tr>`).join('');
+  return `<div class="mk-wrap"><table class="mk-t mk-chain"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+}
+
+function optionPage(id, state) {
+  const view = optionPageOf(state.markets, id);
+  const who = `<div class="mk-who">${mkAv(view.underlying, 'lg')}<div><h1 class="head-title">${esc(view.name)}</h1>` +
+    `<span class="mk-sub">${esc(view.venues.map(v => v.label).join(' · '))}</span></div></div>`; // words-order: the venues' names under the visual separator
+  const moved = view.changePct !== null;
+  const under = [view.quoteFrom, view.lastTrade].filter(Boolean).join(' · '); // words-order: the source, then its last trade, under the visual separator
+  const top = `<div class="mk-d-px"><span class="mk-big">${esc(priceWord(view.price, 'usd'))}</span>${moved ? `${moveHtml({ unit: 'usd', changePct: view.changePct })}<span class="mk-basis">24h</span>` : ''}</div>` +
+    `${under ? `<p class="mk-asof">${esc(under)}</p>` : ''}${note(view.note)}`;
+  const venue = view.switchable ? seg(view.venues.map(v => [v.label, v.id]), view.venue, 'optVenue', { 'data-id': id }) : '';
+  const tabs = view.expiries.length ? seg(view.expiries.map(e => [e.label, e.id]), view.expiry, 'optExpiry', { 'data-id': id }) : '';
+  // the strikes once the chain asked has answered; else how far its read has got, a refusal in the market's sentence
+  const body = view.chain
+    ? `${view.failedOver ? note(view.message) : ''}${view.chain.stale ? note(t('markets.asOfLast')) : ''}${view.coinPriced ? note(t('markets.option.pricesIn', { unit: view.unit })) : ''}${view.rows.length ? chainTable(view) : empty(t('markets.none'))}`
+    : view.status === 'error' ? empty(view.message || t('markets.option.unavailable')) : empty(t('common.loading'));
+  const keys = `<div class="mk-d-acts"><button type="button" class="btn" data-action="handToGravit" data-id="${esc(id)}">${icon('agent', 16, 2)}${th('markets.hand')}</button></div>`; // words-order: an icon, then its word
+  return `<main class="main mkts mk-page"><a id="page-back" class="back-link page-back" href="#/markets">${th('markets.back')}</a><div class="mk-pg">` +
+    `<header class="mk-pg-head">${who}${keys}</header><div class="mk-pg-top">${top}</div>` +
+    section(th('markets.option.chain'), `<div class="mk-chain-picks">${venue}${tabs}</div>${body}`) + '</div></main>';
+}
+
+// ---- an index's page (spec 2026-11-22-markets-compute §5): Ornn's GPU rental or token price index — the latest settle with its unit and the
+// change from the previous settle, the source line, the facts (the settle and its date, the previous settle, the 30-day high and low, a
+// GPU's current value and its time), the market's notes, the daily settles over 1M or 3M; Hand to gravit, no star, no ticket
+
+// a fact in its words: a price in dollars, with its settle's date or its value's time after it; none is —
+function computeFactWord(f, now) {
+  if (f.value === null || f.value === undefined) return EM;
+  const at = f.at ? when(f.at, now) : '';
+  return [computePrice(f.value), f.date ?? '', at].filter(Boolean).join(' · '); // words-order: a price, then its date or time, under the visual separator
+}
+function computeHistory(view) {
+  const h = view.history;
+  // a daily settle's date as Ornn stamps it (UTC), never the operator's clock
+  const svg = h.current ? candlesSvg(h.candles, { zone: 'UTC', range: view.range, fmt: computePrice }) : '';
+  const failed = h.status === 'error' ? note(h.message || t('markets.history.unavailable')) : '';
+  const drawnNow = h.current ? (svg ? svg + note(h.note) : note(t('markets.history.none'))) : h.status === 'loading' ? note(t('common.loading')) : '';
+  return failed + drawnNow;
+}
+function computePage(id, state, now) {
+  const view = computePageOf(state.markets, id);
+  if (!view) return '';
+  const sub = [view.kind, ORNN].join(' · '); // words-order: an index's kind and its source under the visual separator
+  const who = `<div class="mk-who">${mkAv(view.name.split(' ')[0], 'lg')}<div><h1 class="head-title">${esc(view.name)}</h1><span class="mk-sub">${esc(sub)}</span></div></div>`;
+  const moved = view.changePct !== null && view.changePct !== undefined;
+  // the quote read failed (any error status, an earlier answer kept or not): the market's sentence, else the face's word; nothing while loading
+  const down = view.quote.status === 'error' ? note(view.quote.message || t('markets.compute.unavailable')) : '';
+  const top = `<div class="mk-d-px"><span class="mk-big">${esc(computePrice(view.price))}</span><span class="mk-unit">${esc(view.perUnit)}</span>` +
+    `${moved ? `${chgHtml(view.changePct)}<span class="mk-basis">${th('markets.compute.change')}</span>` : ''}</div>` +
+    `${view.sourceLine ? `<p class="mk-asof">${esc(view.sourceLine)}</p>` : ''}${down}${view.notes.map(note).join('')}${planHtml(markOf(state.desk?.data, id))}` +
+    (view.facts.length ? `<dl class="mk-facts">${view.facts.map(f => `<div><dt>${esc(f.label)}</dt><dd>${esc(computeFactWord(f, now))}</dd></div>`).join('')}</dl>` : '');
+  const left = [section(th('markets.history.title'), computeHistory(view), seg(computeCandleRanges(), view.range, 'setRange', { 'data-id': id }))];
+  const keys = `<div class="mk-d-acts"><button type="button" class="btn" data-action="handToGravit" data-id="${esc(id)}">${icon('agent', 16, 2)}${th('markets.hand')}</button></div>`; // words-order: an icon, then its word
+  const about = aboutHtml(state.conversations, { name: view.name }, now);
+  return pageHtml(who, keys, top, left, about.length ? [section(th('markets.about'), feed(about))] : []);
 }

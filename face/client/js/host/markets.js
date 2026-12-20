@@ -1,8 +1,9 @@
 // face/client/js/host/markets.js — the Markets screen's impure half (spec 2026-10-22 §6.1): the markets through the face's
-// proxy into the store — explore for the tab on screen at once and every 20 s (China's: its ranking by the sort in
-// effect), the quotes of the rows in view (on a market's page, its own market's) every 5 s (twelve a call) and beside them the
-// A shares' (the cn page's first, then the cn rows in view), a market page's candles for its range (an A share's at venue
-// china) and its base's compare rows, and the page's market followed on its stream; one explore?q read for a search,
+// proxy into the store — explore for the tab on screen by its filters at once and every 20 s (Stocks › China A's: its ranking by
+// the sort in effect), the quotes of the rows in view (on a market's page, its own market's) every 5 s (twelve a call) and beside them the
+// A shares' (the cn page's first, then the cn rows in view), a market page's candles for its range (a local market's at its
+// venue: an A share's at china, a Hong Kong, Korean or Taiwanese share's at hk, kr or tw, a cash index's at ix, a compute index's at ornn
+// with its quote every minute) and its base's compare rows, and the page's market followed on its stream; one explore?q read for a search,
 // its A shares the hits; the stars in this browser's two stores (the Account's keys under their own key, the A shares under the
 // face's) and, on a page that signs, an Account market's star as the Account's own signed setWatch (plan 2 Task 12); each old
 // us:/crypto: star asked of the Account once; and beside a market page's candles (an Account key's, never an A share's) its
@@ -21,27 +22,40 @@
 import {
   readWatchlist, saveWatchlist, STORAGE_KEY, readAccountWatch, saveAccountWatch, ACCOUNT_WATCH_KEY,
 } from '../wire/market-model.js';
-import { CHINA_VENUE, isCnKey, chinaPairOf, rankOf, cnQuoteOf, cnHitsOf } from '../wire/china.js';
-import { ACCOUNT_TAB_IDS, CHINA_TAB, notAnsweringWord, canonicalId, isAccountKey, marketSourceOf, rowsOf, matchKey, pairsOf, pageOf, followOf, legsOf, watchedOf, setWatchOf } from './market-view.js';
+import { CHINA_VENUE, isCnKey } from '../wire/china.js';
+import { localKeyOf, isLocalKey, localPairOf, localRankOf, localQuoteOf, localHitsOf, venueOfMarket } from '../wire/local.js';
+import { optionKeyOf, optionChainOf } from '../wire/options.js';
+import { computeKeyOf, computePairOf, computeQuoteOf, computeRangeOf, COMPUTE_RANGES } from '../wire/compute.js';
+import { canonicalId, isAccountKey, rowsOf, matchKey, pairsOf, pageOf, followOf, legsOf, watchedOf, setWatchOf, exploreQueryOf, connectedQueryOf, chinaRankQueryOf, rankQueryOf, onLocal, onChinaA, localRangeOf, localRangesOf, chainQueryOf } from './market-view.js';
 import { refusedAt, refusalOf } from './owner-view.js';
 import { assetKeyOf } from './market-depth-view.js';
 import { venuesOf } from './account-view.js';
 import { joinExplore } from './explore-join.js';
 import { exploreHalves, joinOptsOf, orderOf, MARKET_EXPLORE as EXPLORE, CONNECTED_EXPLORE } from './explore-halves.js';
 import { said, isSaid } from '../i18n/words.js';
-import { windowAsk, windowPath, EVENT_RANGE } from './event-window.js';
+import { afterOf, windowAsk, windowKey, windowPath, EVENT_RANGE } from './event-window.js';
 import { toHash } from '../router.js';
 
-// China's state while the proxy re-serves the market's last read: the market is not answering — flagged, so recheckChina knows it
-// by the flag, never by the table's words for it
-const notAnswering = () => ({ state: 'unavailable', said: said('markets.cn.notAnswering'), notAnswering: true });
+// a venue's state while the proxy re-serves the market's last read: the market is not answering — flagged, so recheckChina knows
+// it by the flag, never by the table's words for it (China's words name China, the other venues' the read alone)
+const notAnswering = (venue = CHINA_VENUE) => ({ state: 'unavailable', said: venue === CHINA_VENUE ? said('markets.cn.notAnswering') : said('markets.local.notAnswering'), notAnswering: true });
 
 export const EXPLORE_MS = 20_000, QUOTES_MS = 5_000, QUOTE_PAIRS = 12;
+// an option chain's page reads its chain again on the face's keep of it (the proxy's 15 s), while the page is on screen
+export const CHAIN_MS = 15_000;
+// an index's page (spec 2026-11-22-markets-compute §5) reads its quote again every minute while on screen: the market reads the settles
+// hourly and keeps a GPU's current value five minutes, so no faster
+export const COMPUTE_QUOTE_MS = 60_000;
+// the option rows a search asks the market for (explore?q=…&form=option): one row an underlying
+export const OPTION_HITS = 20;
+const OPTION_HIT_ASKS = [['crypto', 'asset=crypto'], ['stocks', 'asset=stocks&region=us']];
 // Longer than the explore proxies' 10 s bound, but shorter than the next poll. A browser request can otherwise stay
 // pending before reaching the proxy and hold the host's same-path deduplication lock forever.
 export const EXPLORE_TIMEOUT_MS = 15_000;
+// an option chain's read: longer than the options proxy's 25 s bound (the market pages a Nasdaq expiry for up to 20 s of it)
+export const CHAIN_TIMEOUT_MS = 30_000;
 export const WATCH_LIMIT = 100;   // either list's: the cn list's, the Account keys' cap
-// the China tab's rows one ranking read asks for
+// a region's own rows one ranking read asks for (market-view.js rankQueryOf's limit)
 export const RANK_ROWS = 20;
 // a market page's book, the levels a side; its latest trades; a perpetual's funding lines
 export const BOOK_DEPTH = 10, TRADES_LIMIT = 20, FUNDING_LIMIT = 100;
@@ -49,14 +63,14 @@ export const BOOK_DEPTH = 10, TRADES_LIMIT = 20, FUNDING_LIMIT = 100;
 const DEPTH_KINDS = ['asset', 'book', 'trades', 'funding'];
 
 const QUOTES = '/data/market/quotes';
+const OPTIONS = '/data/market/options';
 const CONNECTED_QUOTES = '/data/account/connected/quotes';
 const VENUES = '/data/account/venues';
 const SOURCES = '/data/market/sources';
 // a connected line's part, the account not answering and no public line of the same connection to read instead
 export const accountDownWord = () => said('markets.accountDown');
-const ROWS = 200;                 // the explore rows a tab's read and a search ask for
+const ROWS = 200;                 // the explore rows a search asks for (a tab's: market-view.js exploreQueryOf)
 const ASKED_ROWS = 12;            // the rows an old star's ask reads
-const KINDS = new Set(ACCOUNT_TAB_IDS.filter(id => id !== 'all'));
 // the kinds the Account compares across venues: not an event, not an RWA
 const COMPARED = new Set(['coin', 'perp', 'stock']);
 
@@ -67,16 +81,16 @@ const words = v => (typeof v === 'string' && v.trim() !== '' ? v : null);
 const messageOf = body => words(body?.refusal?.message) ?? (isSaid(body?.error) ? body.error : words(body?.error));
 // an answer (`ok: true`) carrying the list the views read: a body of any other shape is never data
 const answered = (body, list) => body?.ok === true && Array.isArray(body[list]);
-// An older state without a scope keeps the all-market contract; fresh states start on Hyperliquid.
-const scopeQuery = m => ['hyperliquid', 'xyz', 'more'].includes(m.scope) ? `&scope=${m.scope}${marketSourceOf(m) ? `&source=${encodeURIComponent(marketSourceOf(m))}` : ''}` : '';
-
-// the explore read the tab on screen takes: All, Watching, and All results with no query read All's; a kind's tab its own; All
-// results while searching is the search's read, not this — its query, asked of both halves
+// the explore read the tab on screen takes, by its filters (market-view.js exploreQueryOf: the Watchlist's the unscoped read),
+// asked of both halves; none on a region's own view (onLocal's), whose read is its ranking (rankQueryOf). A search is its own read
+// beside it.
 function exploreOf(m) {
-  if (KINDS.has(m.tab)) return { tab: m.tab, query: `tab=${m.tab}&limit=${ROWS}${scopeQuery(m)}` };
-  if (m.tab === 'all' || m.tab === 'watching' || (m.tab === 'results' && blank(m.q))) return { tab: 'all', query: `limit=${ROWS}${m.tab === 'watching' ? '' : scopeQuery(m)}` };
-  return null;
+  const query = exploreQueryOf(m);
+  return query === null ? null : { tab: m.tab, query };
 }
+// what the screen reads now: the tab's explore query, or a region's own ranking (China A, Hong Kong, Korea, Taiwan, the cash
+// indices); a change of it — a region switched — reads again at once
+const shownOf = m => (onLocal(m) ? `rank:${rankQueryOf(m)}` : `explore:${m.tab}:${exploreQueryOf(m)}`);
 // a rejection the proxy answered for an upstream not answering: its 503 `{unreachable}`, or no body at all — never a refusal
 const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const unreachable = body => body === undefined || body === null || (isRecord(body) && typeof body.unreachable === 'string');
@@ -90,15 +104,20 @@ export function startMarkets({
   let shown = false;
   let exploreTimer = null;
   let quotesTimer = null;
-  let readTab = null;        // the tab the explore poll reads for while shown
-  let readSelection = scopeQuery(store.get().markets);
-  let readSort = null;       // the sort the China ranking was last asked for while shown
+  let readShownOf = null;    // what the explore poll reads for while shown (shownOf's)
+  let wasSearching = false;  // a query was typed when the store last changed
   let inView = null;         // the row ids rowsInView last named; null: every row
   let waiting = null;        // a page asked for whose market no read lists yet: its reads wait for the read that does
   let followed = false;      // a stream follows a page's market
   let venuesAsked = false;   // the venues read asked, once, when Markets is first shown
   let sourcesAskedAt = null; // an unsuccessful catalog retries no faster than the visible explore beat
   let depthId = null;        // the Account market page whose four reads are read, from entering it to leaving it
+  let localPage = null;      // a local market's page (Hong Kong, Korea, Taiwan, an index) on screen: its quote asked first
+  let chainPage = null;      // an option chain's page on screen (`opt:<U>`): its chain read, and read again every CHAIN_MS
+  let chainAsked = null;     // the options read that page last asked (chainQueryOf's): a pick that changes it reads at once
+  let chainTimer = null;
+  let computePage = null;    // an index's page on screen (`cmp:<id>`): its settles and its quote, the quote again every COMPUTE_QUOTE_MS
+  let computeTimer = null;
   const kinds = new Map();   // a kind of read → { flight, path, seq, cancel }
   const signing = new Set(); // the Account keys whose setWatch is in the air
   const located = new Map(); // last exact-key lookup, independently of the selected scope; failures retry on a later poll
@@ -113,7 +132,7 @@ export function startMarkets({
     if (k.flight !== null && k.path === path) return;
     k.cancel?.();
     const mine = ++k.seq;
-    const bounded = path === SOURCES || path.startsWith(`${EXPLORE}?`) || path.startsWith(`${CONNECTED_EXPLORE}?`);
+    const bounded = path === SOURCES || path.startsWith(`${EXPLORE}?`) || path.startsWith(`${CONNECTED_EXPLORE}?`) || path.startsWith(`${OPTIONS}?`);
     const controller = bounded && typeof AbortController === 'function' ? new AbortController() : null;
     let deadline = null, settled = false;
     const clear = () => { if (deadline !== null) { cancelTimer(deadline); deadline = null; } };
@@ -133,7 +152,7 @@ export function startMarkets({
     if (bounded) deadline = schedule(() => {
       finish({ unreachable: 'timeout', error: said('markets.loadTimedOut') }, true);
       controller?.abort();
-    }, EXPLORE_TIMEOUT_MS);
+    }, path.startsWith(`${OPTIONS}?`) ? CHAIN_TIMEOUT_MS : EXPLORE_TIMEOUT_MS);
     if (loading) store.dispatch(...loading);
   }
   const inAir = kind => (kinds.get(kind)?.flight ?? null) !== null;
@@ -147,9 +166,12 @@ export function startMarkets({
     const read = exploreOf(store.get().markets);
     if (!read) return;
     const { tab, query } = read;
+    // All sources: the connected half by class alone, every connected line of it kept (spec §5.2)
+    const connectedQuery = connectedQueryOf(store.get().markets);
     halves.read(`explore:${tab}`, query, {
-      land: data => store.dispatch('exploreLoaded', { tab, data, at: now() }),
-      failed: message => store.dispatch('exploreFailed', { tab, at: now(), message }),
+      connectedQuery, join: connectedQuery !== null && connectedQuery !== query ? { allSources: true } : {},
+      land: data => { store.dispatch('exploreLoaded', { tab, data, at: now(), query }); if (tab === 'watchlist') locateMissing(); },
+      failed: message => store.dispatch('exploreFailed', { tab, at: now(), message, query }),
       loading: ['exploreLoading', { tab }],
     });
   }
@@ -164,9 +186,9 @@ export function startMarkets({
   }
   // the venues read landed: every explore kept is joined again over its verdicts
   function rejoin() {
-    for (const [kind, data] of halves.rejoin()) {
+    for (const [kind, data, query] of halves.rejoin()) {
       const m = /^explore:(.+)$/.exec(kind);
-      if (m && data) store.dispatch('exploreLoaded', { tab: m[1], data, at: now() });
+      if (m && data) store.dispatch('exploreLoaded', { tab: m[1], data, at: now(), query });
     }
   }
   // the venues read — where each connection serves — asked once when Markets is first shown
@@ -181,10 +203,12 @@ export function startMarkets({
     });
   }
 
-  // Provider discovery is independent of the selected market read: a slow registry never blocks Hyperliquid's list.
-  // Keep one successful catalog for this page; a failure retries on a later visible beat or explicit one-shot entry.
+  // The registry names the Source dropdown's families; the tabs read their main sources without it. Asked on the first tab
+  // other than the Watchlist (a visit to Markets costs the Watchlist's read alone); one successful catalog kept for this
+  // page; a failure retries on a later visible beat or explicit one-shot entry.
   function readSources() {
-    if (store.get().markets.sources?.status === 'ready' || inAir('sources')) return;
+    const m = store.get().markets;
+    if (m.tab === 'watchlist' || m.sources?.status === 'ready' || inAir('sources')) return;
     if (sourcesAskedAt !== null && now() - sourcesAskedAt < EXPLORE_MS) return;
     sourcesAskedAt = now();
     fly('sources', SOURCES, (body, refused) => {
@@ -193,39 +217,64 @@ export function startMarkets({
     }, ['marketSourcesLoading']);
   }
 
-  // China's ranking for the sort in effect, the market's china tab: the answer for a sort the screen has left lands nowhere (one
-  // flight, the newer path's); an answer kept and re-served stale by the proxy lands as the ranking it was, marked stale (rankOf)
+  // A region's own ranking for the sort in effect (onLocal's view, rankQueryOf's: never Closing soonest) — off any such view, China
+  // A's (recheckChina's) — with the venue's state it carries: the answer for a sort or a region the screen has left lands nowhere
+  // (one flight, the newer path's; and the store drops a query not last asked); an answer kept and re-served stale by the proxy
+  // lands as the ranking it was, marked stale (localRankOf)
   function readRank() {
-    const sort = store.get().markets.sort === 'movers' ? 'movers' : 'volume';
-    readSort = sort;
-    fly('rank', `${EXPLORE}?tab=${CHINA_TAB}&sort=${sort}&limit=${RANK_ROWS}`, (body, refused) => {
-      const data = refused ? null : rankOf(body, sort);
-      if (!data) { store.dispatch('rankFailed', { sort, at: now(), message: messageOf(body) }); return; }
-      store.dispatch('rankLoaded', { sort, data, at: now() });
+    const m = store.get().markets;
+    const sort = m.sort === 'movers' ? 'movers' : 'volume';
+    const query = rankQueryOf(m) ?? chinaRankQueryOf(m);
+    const venue = onLocal(m)?.venue ?? CHINA_VENUE;
+    fly('rank', `${EXPLORE}?${query}`, (body, refused) => {
+      const data = refused ? null : localRankOf(body, query);
+      if (!data) { store.dispatch('rankFailed', { sort, query, at: now(), message: messageOf(body) }); return; }
+      store.dispatch('rankLoaded', { sort, query, data, at: now() });
       // a ranking the proxy re-served stale is the market not answering: its last sentence is no state of now
-      store.dispatch('chinaStatusUpdated', { status: body.stale === true ? notAnswering() : body.china.status });
-    }, ['rankLoading', { sort }]);
+      store.dispatch('localStatusUpdated', { venue, status: body.stale === true ? notAnswering(venue) : rawStatus(body) });
+    }, ['rankLoading', { sort, query }]);
+  }
+  // the state a ranking's read says, as it came: its `local` read's, else (China's) its `china` read's
+  const rawStatus = body => (isRecord(body.local) ? body.local.status : body.china?.status);
+  // China's state alone, off China A's ranking, while another region's own view is on screen (its ranking is that view's, never
+  // overtaken by China's): the ranking itself lands nowhere
+  function readChinaState() {
+    const query = chinaRankQueryOf(store.get().markets);
+    fly('chinaState', `${EXPLORE}?${query}`, (body, refused) => {
+      if (refused || !localRankOf(body, query)) return;
+      store.dispatch('chinaStatusUpdated', { status: body.stale === true ? notAnswering() : rawStatus(body) });
+    });
   }
   // China's state last said as the market not answering, and the market answering afresh: its state read again, off the China
   // ranking that carries it — else that sentence would stay on Venues and Markets until a reload
   function recheckChina() {
     const providers = store.get().markets.providers;
     if (!Array.isArray(providers) || !providers.some(p => p?.market === 'cn' && p.notAnswering === true)) return;
+    const m = store.get().markets;
+    if (onLocal(m) && !onChinaA(m)) { if (!inAir('chinaState')) readChinaState(); return; }
     if (!inAir('rank')) readRank();
   }
-  // the read for the tab on screen: China's ranking there, else the Account's explore
+  // the read for the tab on screen: a region's own ranking there, else the explore; on the Watchlist the stars its read lacks
   function readShown() {
-    if (store.get().markets.tab === CHINA_TAB) readRank(); else readExplore();
-    if (store.get().markets.tab === 'watching' && scopeQuery(store.get().markets)) {
-      for (const id of store.get().markets.watch ?? []) if (!isCnKey(id) && isAccountKey(id)) locate(id);
-    }
+    if (onLocal(store.get().markets)) readRank(); else readExplore();
+    if (store.get().markets.tab === 'watchlist') locateMissing();
+  }
+  // the Watchlist's stars (Account keys, not A shares) its unscoped read does not list, each found by its exact key (locate)
+  // once that read has answered — until found: a found one's price is the quotes poll's from then on
+  function locateMissing() {
+    const m = store.get().markets;
+    const data = m.explore?.watchlist?.data;
+    if (m.tab !== 'watchlist' || data?.ok !== true) return;
+    const listed = new Set(['items', 'movers', 'closing', 'mostTraded'].flatMap(list => (Array.isArray(data[list]) ? data[list] : [])).map(i => i?.key));
+    const found = id => m.located?.[id]?.status === 'ready';
+    for (const id of m.watch ?? []) if (!isCnKey(id) && isAccountKey(id) && !listed.has(id) && !found(id)) locate(id);
   }
 
   // Loading a requested screen is independent of periodic visibility-based polling. Embedded browsers can start hidden,
   // or keep reporting hidden during a user interaction; they still need one answer without starting background polls.
   function readOnce() {
     if (closed) return;
-    readTab = store.get().markets.tab;
+    readShownOf = shownOf(store.get().markets);
     leaveExplores();
     readVenues();
     readShown();
@@ -256,40 +305,59 @@ export function startMarkets({
     ask('quotes:market', QUOTES, pairs.filter(p => !connected.has(venueOf(p))));
   }
 
-  // the A shares' prices, the market's (venue china), on the tick and at once for a page reached (its own id first): the cn page's own first, then the cn rows in view — twelve a call, none while
-  // one is out. Each priced row lands over the quotes kept; one the market refused keeps its kept price, marked stale, with the
-  // market's sentence as China's state; an answer the proxy re-serves stale (the market not answering) lands every price stale, the connection
-  // 'stale' and China's state the market not answering;
-  // a read that fails keeps every price and says the connection failed
-  function readCnQuotes(pageId = null) {
+  // The local markets' prices, the market's (venues china, hk, kr, tw, ix), on the tick and at once for a page reached (its own id
+  // first): the local page's own first, then the A-share rows in view — twelve pairs a call, none while one is out — each into the
+  // quotes kept by its row's key (the A shares' store). A Hong Kong, Korean or Taiwanese row, or an index's, is priced from its
+  // region's ranking (localRowsOf), so only its page is asked. Each priced row lands over the quotes kept; one the market refused
+  // keeps its kept price, marked stale, with the market's sentence as its venue's state; an answer the proxy re-serves stale (the
+  // market not answering) lands every price stale, the connection 'stale' and each venue's state the market not answering, and the
+  // next fresh priced answer for a venue so flagged says it answering again (China's state is read again, recheckChina); a read that
+  // fails keeps every price and says the connection failed
+  function readLocalQuotes(pageId = null) {
     if (inAir('cnQuotes')) return;
     const s = store.get();
-    const page = isCnKey(pageId) ? pageId : s.route?.screen === 'markets' && isCnKey(s.route.id) ? s.route.id : null;
+    const routed = s.route?.screen === 'markets' && isLocalKey(s.route.id) ? s.route.id : null;
+    const page = isLocalKey(pageId) ? pageId : routed ?? localPage;
     const rows = rowsOf(s.markets, now(), s.account?.data).filter(r => isCnKey(r.id) && (inView === null || inView.has(r.id))).map(r => r.id);
     const ids = [...new Set([page, ...rows].filter(Boolean))].slice(0, QUOTE_PAIRS);
     if (!ids.length) return;
-    fly('cnQuotes', `${QUOTES}?pairs=${encodeURIComponent(ids.map(chinaPairOf).join(','))}`, (body, refused) => {
+    fly('cnQuotes', `${QUOTES}?pairs=${encodeURIComponent(ids.map(localPairOf).join(','))}`, (body, refused) => {
       const kept = store.get().markets.quotes;
       if (refused || !answered(body, 'quotes')) { store.dispatch('quotesUpdated', { quotes: kept, connection: 'error' }); return; }
       const next = { ...kept };
-      let refusal = null;
+      const refusals = new Map();
+      const priced = new Map();
       for (const row of body.quotes) {
-        if (row?.venue !== CHINA_VENUE) continue;
-        const quote = cnQuoteOf(row, now());
-        if (quote) { next[quote.id] = body.stale === true ? { ...quote, quote_status: 'stale' } : quote; continue; }
-        const id = `cn:${row.symbol}`;
-        if (!isCnKey(id) || row.refusal === undefined) continue;
+        const quote = localQuoteOf(row, now());
+        if (quote) {
+          next[quote.id] = body.stale === true ? { ...quote, quote_status: 'stale' } : quote;
+          const venue = localKeyOf(quote.id).venue;
+          if (quote.price !== null && !priced.has(venue)) priced.set(venue, quote.source);
+          continue;
+        }
+        const id = ids.find(x => localPairOf(x) === `${row?.venue}|${row?.symbol}`);
+        if (!id || row.refusal === undefined) continue;
         if (Object.hasOwn(kept, id)) next[id] = { ...kept[id], quote_status: 'stale' };
-        refusal ??= row.refusal;
+        const venue = localKeyOf(id).venue;
+        if (!refusals.has(venue)) refusals.set(venue, row.refusal);
       }
+      const venues = [...new Set(ids.map(id => localKeyOf(id).venue))];
       if (body.stale === true) {
         store.dispatch('quotesUpdated', { quotes: next, connection: 'stale' });
-        store.dispatch('chinaStatusUpdated', { status: notAnswering() });
+        for (const venue of venues) store.dispatch('localStatusUpdated', { venue, status: notAnswering(venue) });
         return;
       }
       store.dispatch('quotesUpdated', { quotes: next, connection: 'polling' });
-      if (refusal) store.dispatch('chinaStatusUpdated', { status: { state: 'unavailable', said: words(refusal?.message) ?? '' } });
-      else recheckChina();
+      for (const [venue, refusal] of refusals) store.dispatch('localStatusUpdated', { venue, status: { state: 'unavailable', said: words(refusal?.message) ?? '' } });
+      // a venue last said not answering, priced afresh: answering again, in its quote's source words (China's state is read again)
+      const flagged = store.get().markets.providers;
+      for (const [venue, source] of priced) {
+        if (venue === CHINA_VENUE || refusals.has(venue)) continue;
+        if (Array.isArray(flagged) && flagged.some(p => p?.notAnswering === true && venueOfMarket(p.market) === venue)) {
+          store.dispatch('localStatusUpdated', { venue, status: { state: 'live', said: source } });
+        }
+      }
+      if (!refusals.has(CHINA_VENUE)) recheckChina();
     });
   }
 
@@ -298,25 +366,103 @@ export function startMarkets({
     exploreTimer = schedule(() => { exploreTimer = null; if (closed || !shown) return; armExplore(); readShown(); readSources(); }, EXPLORE_MS);
   }
   function armQuotes() {
-    quotesTimer = schedule(() => { quotesTimer = null; if (closed || !shown) return; armQuotes(); readQuotes(); readCnQuotes(); beatDepth(); }, QUOTES_MS);
+    quotesTimer = schedule(() => { quotesTimer = null; if (closed || !shown) return; armQuotes(); readQuotes(); readLocalQuotes(); beatDepth(); }, QUOTES_MS);
   }
   function stopPolls() {
     if (exploreTimer !== null) { cancelTimer(exploreTimer); exploreTimer = null; }
     if (quotesTimer !== null) { cancelTimer(quotesTimer); quotesTimer = null; }
+    stopChain();
+    stopCompute();
   }
-  // the tab on screen changed while shown: its read at once, and its poll over from now
+
+  // ---- an index's page (spec 2026-11-22-markets-compute §5): its daily settles at venue ornn for its range (1M or 3M), and its quote —
+  // the latest settle, the previous one, the 30-day range, a GPU's current value — at once on entering and every COMPUTE_QUOTE_MS while
+  // the page is on screen. An answer for an index or a range the page has left lands nowhere
+  function readComputeCandles(id, range) {
+    const k = computeKeyOf(id);
+    if (!k) return;
+    fly(`candles:${id}`, `/data/market/candles?venue=ornn&symbol=${encodeURIComponent(k.id)}&range=${encodeURIComponent(range)}`, (body, refused) => {
+      if (computePage !== id || rangeOf(id) !== range) return;
+      if (!refused && body?.ok === true) store.dispatch('candlesLoaded', { id, range, data: body, at: now() });
+      else store.dispatch('candlesFailed', { id, range, at: now(), message: messageOf(body) });
+    }, ['candlesLoading', { id, range }]);
+  }
+  function readComputeQuote() {
+    const id = computePage;
+    const pair = computePairOf(id);
+    if (!pair) return;
+    fly('computeQuote', `${QUOTES}?pairs=${encodeURIComponent(pair)}`, (body, refused) => {
+      if (computePage !== id) return;
+      const row = !refused && answered(body, 'quotes') ? body.quotes.find(q => `${q?.venue}|${q?.symbol}` === pair) : undefined;
+      const data = computeQuoteOf(row);
+      if (data) store.dispatch('computeQuoteLoaded', { id, data, at: now() });
+      else store.dispatch('computeQuoteFailed', { id, at: now(), message: words(row?.refusal?.message) ?? messageOf(body) });
+    }, ['computeQuoteLoading', { id }]);
+  }
+  function armCompute() {
+    if (computeTimer !== null || closed || !shown || computePage === null) return;
+    computeTimer = schedule(() => { computeTimer = null; if (closed || !shown || computePage === null) return; armCompute(); readComputeQuote(); }, COMPUTE_QUOTE_MS);
+  }
+  function stopCompute() {
+    if (computeTimer !== null) { cancelTimer(computeTimer); computeTimer = null; }
+  }
+  // the index's page left: its reads in the air land nowhere, and its beat stops
+  function leaveCompute() {
+    if (computePage === null) return;
+    const id = computePage;
+    computePage = null;
+    stopCompute();
+    drop('computeQuote');
+    drop(`candles:${id}`);
+  }
+
+  // ---- an option chain's page (spec 2026-11-22 §5.4): its chain at the venue and expiry picked (chainQueryOf's), at once on entering
+  // and on every pick, and again every CHAIN_MS while the page is on screen. One flight: a read for a pick left behind lands nowhere,
+  // and the store drops an answer for a query not last asked (Review Focus 5); a refusal lands with the market's sentence
+  function readChain() {
+    if (chainPage === null) return;
+    const query = chainQueryOf(store.get().markets, chainPage);
+    if (query === null) return;
+    chainAsked = query;
+    fly('chain', `${OPTIONS}?${query}`, (body, refused) => {
+      const data = refused ? null : optionChainOf(body);
+      if (data) store.dispatch('chainLoaded', { query, data, at: now() });
+      else store.dispatch('chainFailed', { query, at: now(), message: messageOf(body) });
+    }, ['chainLoading', { query }]);
+  }
+  function armChain() {
+    if (chainTimer !== null || closed || !shown || chainPage === null) return;
+    chainTimer = schedule(() => { chainTimer = null; if (closed || !shown || chainPage === null) return; armChain(); readChain(); }, CHAIN_MS);
+  }
+  function stopChain() {
+    if (chainTimer !== null) { cancelTimer(chainTimer); chainTimer = null; }
+  }
+  // the chain's page left: its read in the air lands nowhere, and what it read goes, with the picks made on it
+  function leaveChain() {
+    if (chainPage === null) return;
+    chainPage = null;
+    chainAsked = null;
+    stopChain();
+    drop('chain');
+    store.dispatch('chainDropped');
+  }
+  // the tab or its filters changed while shown: its read at once, and its poll over from now
   function retab() {
-    readTab = store.get().markets.tab;
+    readShownOf = shownOf(store.get().markets);
     leaveExplores();
     if (exploreTimer !== null) { cancelTimer(exploreTimer); exploreTimer = null; }
     armExplore();
     readShown();
+    readSources();
   }
 
-  // the range a page's chart is drawn at: the one kept for it, 1D until one is chosen
+  // the range a page's chart is drawn at: the one kept for it, 1D until one is chosen — a Hong Kong, Korean or Taiwanese share's or
+  // an index's, one its market reads, its market's first until one is chosen (localRangeOf)
   function rangeOf(id) {
     const candles = store.get().markets.candles;
     const range = Object.hasOwn(candles, id) ? candles[id]?.range : undefined;
+    if (isLocalKey(id) && !isCnKey(id)) return localRangeOf(id, range);
+    if (computeKeyOf(id)) return computeRangeOf(range);
     return named(range) ? range : '1D';
   }
   // Keyed first: read `r` (candles, book, trades) at a page's line. A connected line asks the account's connected route; the
@@ -356,10 +502,13 @@ export function startMarkets({
       else store.dispatch('candlesFailed', { id, range, at: now(), message: messageOf(body) });
     }, ['candlesLoading', { id, range }]);
   }
-  // an A share's history at the range, the market's at venue china (its 1D and 5D are sessions, the longer ranges candles); an
-  // answer for a range the page has left lands nowhere
-  function readCnCandles(id, range) {
-    const path = `/data/market/candles?venue=${CHINA_VENUE}&symbol=${encodeURIComponent(id.slice(3))}&range=${encodeURIComponent(range)}`;
+  // a local market's history at the range — an A share's at venue china, a Hong Kong, Korean or Taiwanese share's at its venue, a
+  // cash index's at venue ix (1D and 5D are sessions, the longer ranges candles) — a refusal landing with its sentence; an answer for
+  // a range the page has left lands nowhere
+  function readLocalCandles(id, range) {
+    const k = localKeyOf(id);
+    if (!k) return;
+    const path = `/data/market/candles?venue=${k.venue}&symbol=${encodeURIComponent(k.symbol)}&range=${encodeURIComponent(range)}`;
     fly(`candles:${id}`, path, (body, refused) => {
       if (rangeOf(id) !== range) return;
       if (!refused && body?.ok === true) store.dispatch('candlesLoaded', { id, range, data: body, at: now() });
@@ -404,7 +553,7 @@ export function startMarkets({
     if (!view) {
       waiting = id;
       if (followed) unfollow();
-      if (scopeQuery(s.markets)) locate(id);
+      locate(id);
       return;
     }
     waiting = null;
@@ -565,7 +714,8 @@ export function startMarkets({
     if (full) store.dispatch('accountWatchLoaded', { items: store.get().markets.watch, error: 'full' });
   }
 
-  // A stock page at an event (spec 2026-11-12 §4.3): its window's daily bars read once per `<id>@<at>` from the US stocks line,
+  // A stock page at an event (spec 2026-11-12 §4.3): its window's daily bars read once per `<id>@<at>` (`<id>@<at>@<after>`
+  // when the page shows more than 60 sessions after day 0, event analog redesign §4.5) from the US stocks line,
   // beside the page's own reads, whatever line the page follows; the answer kept as it came (its `more` is never paged from). A
   // read that failed is read once more each time the page at that event is entered again (Task 9, ruling 6)
   let eventEntered = null;
@@ -573,12 +723,13 @@ export function startMarkets({
     const s = store.get();
     const { screen, id, event } = s.route ?? {};
     if (screen !== 'markets' || typeof id !== 'string' || !id.startsWith('stock:') || typeof event?.at !== 'string') { eventEntered = null; return; }
-    const key = `${id}@${event.at}`;
+    const after = afterOf(event);
+    const key = windowKey(id, event.at, after);
     const entering = eventEntered !== key;
     eventEntered = key;
     const kept = Object.hasOwn(s.markets.event ?? {}, key) ? s.markets.event[key] : undefined;
     if (kept !== undefined && !(entering && kept?.status === 'error')) return;
-    fly(`event:${key}`, windowPath(id.slice('stock:'.length), windowAsk(event.at, now())), (body, refused) => {
+    fly(`event:${key}`, windowPath(id.slice('stock:'.length), windowAsk(event.at, now(), after)), (body, refused) => {
       if (!refused && answered(body, 'candles')) store.dispatch('eventBarsLoaded', { key, data: body, at: now() });
       else store.dispatch('eventBarsFailed', { key, at: now(), message: messageOf(body) });
     }, ['eventBarsLoading', { key }]);
@@ -587,18 +738,20 @@ export function startMarkets({
   function onStore() {
     if (closed) return;
     readEvent();
-    const selection = scopeQuery(store.get().markets);
-    if (selection !== readSelection) {
-      readSelection = selection;
-      for (const kind of kinds.keys()) {
-        const match = /^(explore:[^:]+|results):(market|account)$/.exec(kind);
-        if (match) halves.forget(match[1]);
-      }
-      drop('rank');
-      if (shown) retab();
-    } else if (shown && store.get().markets.tab !== readTab) retab();
-    else if (shown && store.get().markets.tab === CHINA_TAB && (store.get().markets.sort === 'movers' ? 'movers' : 'volume') !== readSort) readRank();
+    // the tab, a filter or the sort changed what the screen reads: read it at once (a read asked for other filters lands under
+    // its own query, never drawn under these: market-view.js tableOf)
+    if (shown && shownOf(store.get().markets) !== readShownOf) retab();
+    // the search ended (Back to <tab>, another tab pressed): its read in the air lands nowhere
+    const searching = !blank(store.get().markets.q);
+    if (wasSearching && !searching) { halves.forget('results'); drop('optionHits:crypto'); drop('optionHits:stocks'); }
+    wasSearching = searching;
     if (waiting !== null) open(waiting);
+    // a venue or an expiry picked on a chain's page (or a row that names its venues landing): its chain read at once, its poll over
+    if (chainPage !== null && chainQueryOf(store.get().markets, chainPage) !== chainAsked) {
+      stopChain();
+      readChain();
+      armChain();
+    }
   }
   const onStorage = event => { if (!closed && (event?.key === STORAGE_KEY || event?.key === ACCOUNT_WATCH_KEY || event?.key === null)) load(); };
   const unsubscribe = store.subscribe(onStore);
@@ -624,7 +777,12 @@ export function startMarkets({
       if (!shown) { stopPolls(); return; }
       armExplore();
       armQuotes();
+      armChain();
+      armCompute();
       readOnce();
+      // back from a hidden spell: the chain on screen read at once, as the other reads are; an index's quote too
+      if (chainPage !== null) readChain();
+      if (computePage !== null) readComputeQuote();
     },
     /** The query typed: the Account's search (explore?q=, the latest one lands) into results — its A shares the hits, with the
      *  prices the search carries. */
@@ -634,14 +792,25 @@ export function startMarkets({
       store.dispatch('setMarketsQuery', q);
       if (blank(q)) {
         halves.forget('results');
+        drop('optionHits:crypto');
+        drop('optionHits:stocks');
         return;
       }
+      // the market's option rows for it, one row an underlying (no chain is read for a search): what the options views list, one
+      // read an asset (Ruling R7: never form=option without an asset, whose sort would compare dollars with contracts)
+      const hitsQ = q.trim();
+      for (const [asset, scope] of OPTION_HIT_ASKS) {
+        fly(`optionHits:${asset}`, `${EXPLORE}?${scope}&form=option&q=${encodeURIComponent(hitsQ)}&limit=${OPTION_HITS}`, (body, refused) => {
+          store.dispatch('optionHitsLoaded', { q: hitsQ, asset, data: !refused && answered(body, 'items') ? body : null });
+        });
+      }
       // a new query forgets what the last one kept (explore-halves.js)
-      halves.read('results', `q=${encodeURIComponent(q.trim())}&limit=${ROWS}${scopeQuery(store.get().markets)}`, {
+      // every market, whatever the tab and its filters (G5)
+      halves.read('results', `q=${encodeURIComponent(q.trim())}&limit=${ROWS}`, {
         land: (data, kept) => {
           store.dispatch('resultsLoaded', { data, at: now() });
-          // the A shares the hits, the market's alone
-          if (kept.market) store.dispatch('hitQuotesLoaded', { quotes: cnHitsOf(kept.market).quotes });
+          // the local hits (the A shares, and Hong Kong's, Korea's, Taiwan's, the indices'), the market's alone
+          if (kept.market) store.dispatch('hitQuotesLoaded', { quotes: localHitsOf(kept.market).quotes });
         },
         failed: message => store.dispatch('resultsFailed', { at: now(), message }),
         loading: ['resultsLoading'],
@@ -690,16 +859,46 @@ export function startMarkets({
       saveList(m.watchlist.filter(a => a.id !== id));
       if (!id.startsWith('cn:')) store.dispatch('forgetAsked', id);
     },
-    /** The market page on screen (an A share: its history at venue china, reached cold or not; another Account key: its reads
-     *  and its follow), or null on leaving. */
+    /** The market page on screen (an A share: its history at venue china, reached cold or not; another local market — Hong Kong,
+     *  Korea, Taiwan, an index — its quote at once; another Account key: its reads and its follow), or null on leaving. */
     page(id) {
       if (closed) return;
       waiting = null;
       if (id !== depthId) leaveDepth();
+      if (id !== chainPage) leaveChain();
+      if (id !== computePage) leaveCompute();
+      localPage = isLocalKey(id) && !isCnKey(id) ? id : null;
+      // an index's page: its settles and its quote now, the quote on its beat; nothing followed
+      if (computeKeyOf(id)) {
+        if (followed) unfollow();
+        if (computePage === id) return;
+        computePage = id;
+        readComputeCandles(id, rangeOf(id));
+        readComputeQuote();
+        armCompute();
+        return;
+      }
+      // an option chain's page: its chain read now and on its beat; nothing followed
+      if (optionKeyOf(id)) {
+        if (followed) unfollow();
+        if (chainPage === id) return;
+        chainPage = id;
+        readChain();
+        armChain();
+        return;
+      }
       if (isCnKey(id)) {
         if (followed) unfollow();
-        readCnCandles(id, rangeOf(id));
-        readCnQuotes(id);
+        readLocalCandles(id, rangeOf(id));
+        readLocalQuotes(id);
+        return;
+      }
+      // a Hong Kong, Korean or Taiwanese share's page, or an index's: its history at its venue and its price at once (its page is
+      // the A share's kind of page)
+      if (localPage) {
+        if (followed) unfollow();
+        readLocalCandles(id, rangeOf(id));
+        readLocalQuotes(id);
         return;
       }
       if (isAccountKey(id)) { open(id); return; }
@@ -717,9 +916,18 @@ export function startMarkets({
         store.dispatch('nav', plain);
         if (win?.location) win.location.hash = toHash(plain);
       }
-      if (isCnKey(id)) {
+      if (computeKeyOf(id)) {
+        // Ornn gives three months of daily settles: 1M and 3M alone are asked
+        if (!COMPUTE_RANGES.includes(value)) return;
         store.dispatch('setRange', { id, range: value });
-        if (rangeOf(id) === value) readCnCandles(id, value);
+        if (rangeOf(id) === value && computePage === id) readComputeCandles(id, value);
+        return;
+      }
+      if (isLocalKey(id)) {
+        // a range the market refuses for this market (an index's 1D, Taiwan's 5Y…) is never asked
+        if (!localRangesOf(id).includes(value)) return;
+        store.dispatch('setRange', { id, range: value });
+        if (rangeOf(id) === value) readLocalCandles(id, value);
         return;
       }
       if (!isAccountKey(id)) return;

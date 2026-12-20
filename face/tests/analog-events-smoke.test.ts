@@ -1,18 +1,22 @@
 // face/tests/analog-events-smoke.test.ts
 /** The event analogs on a real boot (analogs spec §5.2, §6.5): the source reader's preset is listed whole, the running
- * registry lists `analog_events` and Gravit's view `role_source_reader`, and the two analog rows are listed active, with no `analog_chart` in the registry (withdrawn 2026-11-13); a
+ * registry lists `analog_events` and gravit's view `role_source_reader`, and the two analog rows are listed active,
+ * with no `analog_chart` in the registry (withdrawn 2026-11-13);
+ * Discover's abilities listing (src/abilities.ts) over the booted tree reads both shipped declarations, the event
+ * analog and the read-through, `on`, every declared tool registered, `source-reader` and `analog-guide` present; a
  * session created on `role-source-reader` sees exactly `web_fetch` and `web_search` - `web_fetch` in its own layer,
- * given by the face (src/source-reader.ts), proved here on the real tree; a Gravit session, a PDF page reader's and a
+ * given by the face (src/source-reader.ts), proved here on the real tree; a gravit session, a PDF page reader's and a
  * bot's see no `web_fetch`, the last two no analog tool either, and neither the conversation's allow list nor the
  * desk's names the reader's tools; through the real registry the reader's `web_fetch` reaches dsh's http provider,
  * which refuses a loopback address before any socket opens, until the fortieth page, after which the guard refuses
- * the next; `analog_events` for Gravit measures one event on a stub market and stores the view, its source counted
+ * the next; `analog_events` for gravit measures one event on a stub market and stores the view, its source counted
  * as verified only once the page record holds it; the view route serves the stored view with the cookie, refuses
  * another site's page and answers 404 for an id it does not hold; the reader cannot call `analog_events`; and the stub saw only `/api/candles` on `cboe`.
  *
  * ONE BOOT PER PROCESS (smoke.test.ts header): `bootFace` sets `process.env.DSH_HOME`, so this is its own file.
  * The scratch home is a `mkdtemp` directory, never `~/.dsh`; the Account seat
- * is disabled; `analog-views` is replaced by a row over a scratch views directory and the stub's origin; the stub is
+ * is disabled; the `skill-filesystem` row reads the repo's two skill packs, as the operator's patch has it;
+ * `analog-views` is replaced by a row over a scratch views directory and the stub's origin; the stub is
  * an `http.createServer` on port 0 answering `/api/candles` from `fakeMarket` (analog-fixtures.ts) with `EVT`
  * (`EVENT`) and `SPY` (`EVENT_MARKET`); the boot's other market readers keep the dead URL `helpers/no-market.ts` sets.
  * The view route is registered here as `src/main.ts` registers it, and the page is mounted for the sign-in. The bots
@@ -22,6 +26,7 @@
  * @module
  */
 import "./helpers/no-market.ts";
+import "./helpers/no-memory.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -38,11 +43,13 @@ import { DEFAULT_ALLOW, createBot, renderComposition } from "../src/bots.ts";
 import { isTrustedDataRequest } from "../src/http.ts";
 import { registerAnalogViewRoute, type AnalogViewService } from "../src/analog-view.ts";
 import { panelDeps, pluginListing } from "../src/panels.ts";
+import { PLUGINS_ROOT, abilityListing, readAbilities } from "../src/abilities.ts";
+import { ROLES_ROOT, readRoles } from "../src/roles.ts";
 import { ROUTER_ALLOW } from "../src/router-preset.ts";
 import { DESK_ALLOW } from "../src/desk-preset.ts";
 import { SOURCE_READER_PAGES } from "../src/source-reader.ts";
 import { EVENT, EVENT_MARKET, fakeMarket } from "./analog-fixtures.ts";
-import { makeBotsRoot, PLUGIN_ABS } from "./bots-fixture.ts";
+import { makeBotsRoot, PLUGIN_ABS, REPO } from "./bots-fixture.ts";
 import { mountClient, remote, signIn } from "./remote.ts";
 
 const gated = process.env.FACE_SMOKE !== "1";
@@ -90,8 +97,11 @@ test("analog events smoke: the reader's two tools and their fences, and analog_e
   setupFaceProfile(home);
   const patchPath = join(home, "profiles", "face", "cordis.patch.yml");
   const patch = readFileSync(patchPath, "utf8").replace(/^\[\][ \t]*$/m, "");
-  // This smoke owns a scratch profile: no seat.
-  writeFileSync(patchPath, `${patch}\n- id: mcp-account\n  disabled: true\n`);
+  /* This smoke owns a scratch profile: no seat; and the operator's skill roots (dsh/README.md step 2), the repo's two
+   * group directories, so the skill registry lists `analog-guide` as the operator's face does. */
+  const skillDirs = ["mechanics", "style-gravit"].map((pack) => join(REPO, "dsh", "skills", pack));
+  writeFileSync(patchPath, `${patch}\n- id: mcp-account\n  disabled: true\n`
+    + `- id: skill-filesystem\n  config:\n    customSkillDirs: ${JSON.stringify(skillDirs)}\n`);
   /* The fixture bot: the template's allow list, its plugin named by the absolute path a temp root needs. */
   const bots = await makeBotsRoot();
   await createBot(bots, { id: "probe", name: "Probe", soul: "You are Probe, a test voice." });
@@ -131,7 +141,7 @@ test("analog events smoke: the reader's two tools and their fences, and analog_e
       tools.execute({ callId: `events-smoke-${call++}`, name, arguments: args, agent, signal: new AbortController().signal });
     const textOf = (result: { content?: { text?: string }[] }): string => result.content?.[0]?.text ?? "";
 
-    // 1. the reader's preset whole; analog_events registered, role_source_reader in Gravit's view; the rows active
+    // 1. the reader's preset whole; analog_events registered, role_source_reader in gravit's view; the rows active
     const presets = ctx.get("agentPresets") as { list(): Promise<{ id: string; broken?: string }[]> };
     const roster = await presets.list();
     const readerPreset = roster.find((p) => p.id === "role-source-reader");
@@ -140,7 +150,7 @@ test("analog events smoke: the reader's two tools and their fences, and analog_e
     assert.ok(names(tools.schemas()).includes("analog_events"), "analog_events is registered");
     const gravit = await create();
     const gravitTools = names(tools.schemas(gravit));
-    assert.ok(gravitTools.includes("role_source_reader"), `Gravit's view lists role_source_reader; saw ${gravitTools.join(", ")}`);
+    assert.ok(gravitTools.includes("role_source_reader"), `gravit's view lists role_source_reader; saw ${gravitTools.join(", ")}`);
     const listedRows = pluginListing(panelDeps(ctx, process.cwd(), home)).rows;
     assert.equal(names(tools.schemas()).includes("analog_chart"), false, "the chart analog is withdrawn: no analog_chart is registered");
     for (const id of ["analog-views", "analog-events"]) {
@@ -148,6 +158,23 @@ test("analog events smoke: the reader's two tools and their fences, and analog_e
       assert.ok(row, `${id} must be listed; saw ${listedRows.map((r) => r.id).join(", ")}`);
       assert.equal(row.phase, "active", id);
     }
+    /* Discover's abilities over the booted tree, as main.ts lists them - the role ids from the roles the boot
+     * read, which are the library's: both shipped declarations on, every declared tool registered, the event
+     * analog's role and skill present. */
+    assert.deepEqual(booted.roles.map((role) => role.id), readRoles(ROLES_ROOT).map((role) => role.id), "the boot hands back the role library");
+    const { abilities } = await abilityListing({
+      ...panelDeps(ctx, process.cwd(), home),
+      abilities: readAbilities(PLUGINS_ROOT).abilities,
+      roleIds: new Set(booted.roles.map((role) => role.id)),
+    });
+    assert.deepEqual(abilities.map((a) => [a.id, a.state]), [["event-analogs", "on"], ["read-through", "on"]],
+      `both abilities are on; saw ${JSON.stringify(abilities.map((a) => ({ id: a.id, state: a.state, rows: a.rows })))}`);
+    for (const ability of abilities) {
+      for (const tool of ability.tools) assert.equal(tool.registered, true, `${ability.id}: ${tool.name} is registered`);
+    }
+    const eventAnalogs = abilities.find((a) => a.id === "event-analogs");
+    assert.deepEqual(eventAnalogs?.roles, [{ id: "source-reader", present: true }], "the source reader is present");
+    assert.deepEqual(eventAnalogs?.skills, [{ name: "analog-guide", present: true }], "the analog guide is present");
 
     // 2. a session on the reader's preset sees exactly the two web tools, web_fetch in its own layer
     const reader = await create("role-source-reader");
@@ -157,7 +184,7 @@ test("analog events smoke: the reader's two tools and their fences, and analog_e
     assert.deepEqual(names(tools.schemas(reader)), ["web_fetch", "web_search"], "the reader sees web_fetch and web_search, nothing else");
 
     // 3. no other session sees web_fetch; the PDF reader and a bot see no analog tool; the allow lists name none
-    assert.equal(gravitTools.includes("web_fetch"), false, "Gravit's session has no web_fetch");
+    assert.equal(gravitTools.includes("web_fetch"), false, "gravit's session has no web_fetch");
     const pdfTools = names(tools.schemas(await create("role-pdf-page-reader")));
     const botTools = names(tools.schemas(await create("probe")));
     for (const [who, seen] of [["the PDF page reader", pdfTools], ["the fixture bot", botTools]] as const) {
@@ -183,10 +210,10 @@ test("analog events smoke: the reader's two tools and their fences, and analog_e
     assert.equal(over.isError, true, "the forty-first page is refused");
     assert.match(textOf(over), /at most 40 pages/, `by the reader's budget; saw ${textOf(over)}`);
     const gravitFetch = await run("web_fetch", { url: PROBE }, gravit);
-    assert.equal(gravitFetch.isError, true, "Gravit's session has no web_fetch to call");
+    assert.equal(gravitFetch.isError, true, "gravit's session has no web_fetch to call");
     assert.doesNotMatch(textOf(gravitFetch), /non-public IP address/, "and its call never reached the provider");
 
-    // 5. analog_events for Gravit: one event and one anchor, each source verified only once the page record holds it
+    // 5. analog_events for gravit: one event and one anchor, each source verified only once the page record holds it
     const views = ctx.get("analogViews") as AnalogViews | undefined;
     assert.ok(views !== undefined, "analogViews must be provided");
     assert.equal(views.pageOpened(SOURCE), false, "the refused fetches noted no page");

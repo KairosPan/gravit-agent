@@ -53,6 +53,7 @@ import { installModelSelection as installDshModelSelection } from "@deepseek-ai/
 import { deriveTurnTokenUsage } from "@deepseek-ai/dsh-token-meter/client";
 import { appendEvent, deskTime, lastDeskSession, readEvents, type DeskEvent, type TurnUsage } from "./desk.ts";
 import { FENCE_NAMES, fenceNameOf } from "./desk-names.ts";
+import { etDate } from "./et.ts";
 import { DESK_PRESET } from "./desk-preset.ts";
 import { formatDuration } from "./producer.ts";
 import type { AgentLike, MemberSetup, ResumeMemberOptions, RoomContextLike, RoomDeps, SessionLike } from "./room.ts";
@@ -246,19 +247,23 @@ export function fenceRefusalLine(path: string): string {
  * has it, and `carried` when the boot posts it again after a graceful stop carried it through the ledger
  * (src/desk-conversation.ts, spec §16 H3), and `network`, the network it came through (`slack`, `imessage`), when the bridge has it:
  * the kind stays `telegram` - the ledger, the session logs and the carry read it (plan B2, ruling 12). `alerts` is a batch of `count` alerts the face has already sent at once; `state`, the face's view of
- * the desk injected just before a phone's text (src/desk-conversation.ts `setState`). */
+ * the desk injected just before a phone's text (src/desk-conversation.ts `setState`); `routine`, a routine's run
+ * (src/routine-run.ts): its name and its slot, `HH:MM` on New York's clock. */
 export type DeskSource =
   | { kind: "telegram"; network?: string; at?: number; carried?: true }
   | { kind: "schedule"; order: string; date: string }
   | { kind: "alert"; symbol: string; rule: string }
   | { kind: "alerts"; count: number }
-  | { kind: "state" };
+  | { kind: "state" }
+  | { kind: "routine"; name: string; slot: string };
 
 /**
  * The bracketed first line of every message the face sends the desk:
  * `[telegram · operator · 14:03 ET]` - `[slack · operator · 14:03 ET]` for a text that came through Slack (`imessage` likewise), the source's
  * `network` when it has one, else `telegram` - `[schedule · <order> · <YYYY-MM-DD>]`, `[alert · <SYMBOL> · <rule>]`,
- * `[alerts · <n> · 09:30 ET]` and `[desk · state · 14:03 ET]`, the last two at `now`. A phone's time is
+ * `[alerts · <n> · 09:30 ET]` and `[desk · state · 14:03 ET]`, the last two at `now`, and
+ * `[routine · <name> · <YYYY-MM-DD> <HH:MM> ET]`, its slot on `now`'s New York date - every `]` and line break in the
+ * name a space, so the line stays one line and one bracket. A phone's time is
  * when the operator wrote it - the source's `at`, else `now` - in America/New_York as src/desk.ts
  * `deskTime` shows it: dated when it falls on another New York date than `now`'s, as a text written before a
  * night the Mac slept through does - and, for a text carried over a restart, `(carried over a restart)` after it:
@@ -279,6 +284,8 @@ export function provenanceLine(source: DeskSource, now: Date): string {
       return `[alerts · ${source.count} · ${deskTime(now, now)}]`;
     case "state":
       return `[desk · state · ${deskTime(now, now)}]`;
+    case "routine":
+      return `[routine · ${source.name.replace(/\r\n|[\]\r\n\u2028\u2029]/g, " ")} · ${etDate(now)} ${source.slot} ET]`;
   }
 }
 
@@ -286,29 +293,43 @@ export function provenanceLine(source: DeskSource, now: Date): string {
  * `Record<string, unknown>`, and `MessageLike.source` is one. */
 /** A text from the operator's phone: the network it came through and its id there, `<network>:<id>`, as the account's
  * inbox hands it over (src/phone-bridge.ts) - or, in a desk session an older face wrote, the Telegram sender, the chat
- * and the message's number there (the retired src/telegram.ts). */
+ * and the message's number there (the retired src/telegram.ts). `texts`, when the conversation folded texts that
+ * arrived close together into one message (src/conversation.ts THE PHONE): every text in it, in order, the last the
+ * one the message's id, network and messageId name. */
 export type TelegramMessageSource =
-  | { kind: "telegram"; network: string; messageId: string }
+  | { kind: "telegram"; network: string; messageId: string; texts?: readonly FoldedPhoneText[] }
   | { kind: "telegram"; from: number; chat: number; messageId: number };
+/** One text of a folded phone message: its delivery key (the message's id when it stood alone), its network and id
+ * there, when the operator wrote it (ms since the epoch, when known), and how many of the message's content parts are
+ * its - one, or three for a reply to an alert (src/desk-conversation.ts `phoneContent`). */
+export type FoldedPhoneText = { key: string; network: string; messageId: string; at?: number; parts: number };
 /** A standing order's firing: the order, the firing's key and the trading date it fires for. */
 export type ScheduleMessageSource = { kind: "schedule"; order: string; firing: string; date: string };
 /** An alert the face has already sent: the alert's id - or the pass's, for several - its symbol or symbols, and its pass. */
 export type AlertMessageSource = { kind: "alert"; alert: string; symbol: string; pass?: string };
 /** The face's view of the desk, injected before a phone's text: context, never what names a turn. */
 export type DeskStateMessageSource = { kind: "desk"; form: "state" };
+/** A routine's run (src/routine-run.ts): the routine's id, its slot (`HH:MM`, New York) and the New York date. */
+export type RoutineMessageSource = { kind: "routine"; routine: string; slot: string; date: string };
+/** A news brief's post (src/news-brief.ts): the story, the push's alert, its label and the pass its records name. */
+export type NewsBriefMessageSource = { kind: "news-brief"; story: string; alert: string; symbol: string; pass: string };
 /** The `source` of a message the face sends the desk: the log's, the ledger's and the client's record of
  * what {@link provenanceLine} tells the model. */
-export type DeskMessageSource = TelegramMessageSource | ScheduleMessageSource | AlertMessageSource | DeskStateMessageSource;
+export type DeskMessageSource =
+  | TelegramMessageSource | ScheduleMessageSource | AlertMessageSource | DeskStateMessageSource | RoutineMessageSource | NewsBriefMessageSource;
 
 /* Declared kinds, so `createUserMessage` takes them (dsh-llm's map is merge-extensible; src/room-rules.ts
  * adds the room's the same way). dsh 0.2's v4 log admits any non-empty kind but `plugin`; spike 4
- * measured the first three written, replayed and re-booted; `desk` is the desk state's. */
+ * measured the first three written, replayed and re-booted; `desk` is the desk state's, `routine` a routine run's,
+ * `news-brief` a news brief's post. */
 declare module "@deepseek-ai/dsh-llm" {
   interface MessageSourceMap {
     telegram: TelegramMessageSource;
     schedule: ScheduleMessageSource;
     alert: AlertMessageSource;
     desk: DeskStateMessageSource;
+    routine: RoutineMessageSource;
+    "news-brief": NewsBriefMessageSource;
   }
 }
 
@@ -914,12 +935,22 @@ function timeOf(event: EventLike | undefined): number | undefined {
  * - that one only when `carried` does not hold the turn's number: a `desk-carry` that names the turn sends its line from
  * the boot's carry instead, so it is never sent twice; and only when the turn's first `user/message` that is not the desk state names it as the
  * phone's (`source.kind` `telegram`), as the supervisor names a turn. `at` is when that message was logged (ISO-8601
- * UTC), else when the turn started; dsh stamps every event, and a log with neither time names no cut. A turn that ended any other way - a shutdown's cancel among them, which its own
+ * UTC), else when the turn started; dsh stamps every event, and a log with neither time names no cut. `network` is that
+ * message's source's `network` when it names one (a desk's older log may not). A turn that ended any other way - a shutdown's cancel among them, which its own
  * record covers - is no cut; nor is a browser's, an alert's or a wake's.
+ *
+ * With `opts.anyText`, the router conversation's rule (src/conversation.ts ANSWERS: a turn that logged a phone text
+ * answers the phone, whatever message named it): the turn is the phone's when any `user/message` in it is a phone
+ * text - after an injected alert line or a browser steer too - and `at` and `network` are the last such text's.
  * @param events - the session's log, in order (src/desk-session.ts {@link readSessionEvents}).
  * @param carried - the turns of this session a `desk-carry` in the ledger names as cut (none by default).
+ * @param opts - `anyText`, for the conversation's rule (the desk's by default).
  */
-export function cutPhoneTurn(events: readonly EventLike[], carried: ReadonlySet<number> = new Set()): { turn: number; at: string } | undefined {
+export function cutPhoneTurn(
+  events: readonly EventLike[],
+  carried: ReadonlySet<number> = new Set(),
+  opts: { anyText?: boolean } = {},
+): { turn: number; at: string; network?: string } | undefined {
   let start = -1;
   for (let i = events.length - 1; i >= 0; i--) {
     if (events[i].type === "turn/start") {
@@ -931,6 +962,7 @@ export function cutPhoneTurn(events: readonly EventLike[], carried: ReadonlySet<
   const turn = (events[start].data as { turn?: unknown } | undefined)?.turn;
   if (typeof turn !== "number") return undefined;
   let named: EventLike | undefined;
+  let last: EventLike | undefined; // the turn's last phone text
   for (const event of events.slice(start + 1)) {
     const data = event.data as { turn?: unknown; reason?: { kind?: unknown; reason?: { kind?: unknown } }; source?: { kind?: unknown } } | undefined;
     if (event.type === "turn/end" && data?.turn === turn) {
@@ -938,11 +970,16 @@ export function cutPhoneTurn(events: readonly EventLike[], carried: ReadonlySet<
       if (data.reason?.kind !== "interrupted" && !disposed) return undefined;
       break;
     }
-    if (event.type === "user/message" && named === undefined && data?.source?.kind !== "desk") named = event;
+    if (event.type !== "user/message") continue;
+    if (named === undefined && data?.source?.kind !== "desk") named = event;
+    if (data?.source?.kind === "telegram") last = event;
   }
-  if ((named?.data as { source?: { kind?: unknown } } | undefined)?.source?.kind !== "telegram") return undefined;
-  const at = timeOf(named) ?? timeOf(events[start]);
-  return at === undefined ? undefined : { turn, at: new Date(at).toISOString() };
+  const text = opts.anyText === true ? last : named;
+  const source = (text?.data as { source?: { kind?: unknown; network?: unknown } } | undefined)?.source;
+  if (source?.kind !== "telegram") return undefined;
+  const at = timeOf(text) ?? timeOf(events[start]);
+  if (at === undefined) return undefined;
+  return { turn, at: new Date(at).toISOString(), ...(typeof source.network === "string" ? { network: source.network } : {}) };
 }
 
 /**

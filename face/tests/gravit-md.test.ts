@@ -6,7 +6,7 @@ import { ROLES_ROOT, readRoles } from "../src/roles.ts";
 
 const GRAVIT_MD = fileURLToPath(new URL("../../GRAVIT.md", import.meta.url));
 /** Spec §4.2: the budget of the one file every dsh agent in the tree reads on its first request. */
-const BUDGET_BYTES = 4500;
+const BUDGET_BYTES = 4650;
 
 test("GRAVIT.md fits its budget and contains no template group", () => {
   const text = readFileSync(GRAVIT_MD, "utf8");
@@ -36,20 +36,24 @@ test("GRAVIT.md names nothing of the removed layer and states that no read is gu
   assert.match(text, /no lookahead guard/);
 });
 
-test("GRAVIT.md tells Gravit to answer a Lunhui market run with lunhui_present", () => {
-  assert.ok(readFileSync(GRAVIT_MD, "utf8").includes("lunhui_present"));
+/* Lunhui removal 2026-12-10: nothing every agent reads names Lunhui or its runs' folder. */
+test("GRAVIT.md names neither Lunhui nor its runs", () => {
+  const text = readFileSync(GRAVIT_MD, "utf8");
+  assert.equal(/lunhui/i.test(text), false, "no Lunhui, in any case");
+  assert.equal(text.includes("analysis/<run>"), false, "no analysis/<run>");
 });
 
 test("GRAVIT.md reaches AKShare through the market row, not the seat", () => {
   const text = readFileSync(GRAVIT_MD, "utf8");
-  assert.ok(Buffer.byteLength(text, "utf8") <= 4500);
+  assert.ok(Buffer.byteLength(text, "utf8") <= 4650);
   assert.match(text, /mcp__market__market_akshare/);
+  assert.match(text, /mcp__market__market_wencai/);
   assert.equal(text.includes("portfolio_akshare"), false);
   assert.match(text, /akshare_discover/);
   assert.equal(text.includes("mcp__akshare__"), false);
 });
 
-/* dsh UI port spec §5.6, O8: Gravit's shell reads a PDF's text with pdftotext, renders a page whose layout
+/* dsh UI port spec §5.6, O8: gravit's shell reads a PDF's text with pdftotext, renders a page whose layout
  * matters with pdftoppm into the temp directory (never the tree), and hands the PNG to a shipped role. */
 test("GRAVIT.md reads a PDF with Poppler and hands a layout page to a shipped role", () => {
   const text = readFileSync(GRAVIT_MD, "utf8");
@@ -69,9 +73,18 @@ test("GRAVIT.md states debates, not rooms", () => {
   assert.equal(text.includes("@<bot>"), false, "the operator's @ in a room has no surface left");
 });
 
-/* Analog event table, task 3: a return Gravit writes carries its sign, a % and what it measures. */
+/* Analog event table, task 3: a return gravit writes carries its sign, a % and what it measures. */
 test("GRAVIT.md says a return is never a bare run of numbers", () => {
   const text = readFileSync(GRAVIT_MD, "utf8");
   assert.ok(text.includes("never as a bare run of numbers"));
+  assert.ok(Buffer.byteLength(text, "utf8") <= BUDGET_BYTES);
+});
+
+/* Memory in gravit, plan 1: one line names the memory's tools and who arms a lesson, right after the seat's paragraph. */
+test("GRAVIT.md names the memory in one line", () => {
+  const text = readFileSync(GRAVIT_MD, "utf8");
+  const line = "`mcp__memory__*`: the owner's record of decisions and lessons; you record and propose, the owner arms.";
+  assert.ok(text.split("\n").includes(line), "the line, exactly, on a line of its own");
+  assert.ok(text.indexOf(line) > text.indexOf("`mcp__account__*`: gravit's seat") && text.indexOf(line) < text.indexOf("## The desk"), "after the seat's paragraph");
   assert.ok(Buffer.byteLength(text, "utf8") <= BUDGET_BYTES);
 });

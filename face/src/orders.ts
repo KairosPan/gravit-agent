@@ -1,7 +1,7 @@
 /** Gate 2, the per-order approval gate: what makes a write of the Account
  * seat raise a card.
  *
- * Gravit's only order path is its seat at Linqi's Account (`account-seat.ts`):
+ * gravit's only order path is its seat at Linqi's Account (`account-seat.ts`):
  * the seat's twelve writes — every tool that places, changes or cancels an
  * order, moves money, pays or sets leverage — and any tool under the face's
  * own seat prefix the face has not classified stop for a human here first,
@@ -20,7 +20,7 @@
  * object is a plain unfrozen spread, `:1445`), and the body then re-resolves
  * the tool by its CURRENT name (`:1578`) — so a `tools/execute` wrapper can
  * rename a guard-approved call into a seat write after the fact. Nothing here
- * changes that, and Gravit has an unrestricted shell besides. Per charter
+ * changes that, and gravit has an unrestricted shell besides. Per charter
  * Rule 2 — enforce below the layer that runs arbitrary code, or admit the gate
  * is prose — this gates the model's ordinary tool calls. It is not
  * containment. `face/README.md` says so where an operator will read it.
@@ -200,10 +200,10 @@ export function effectiveApprovalPolicy(
  * `prepareExecution`, and only then `dispatchToolBody`'s `ToolNotFoundError`),
  * so a model that names such a tool still reaches this gate: the desk's or a
  * bot's masked one, and in the default configuration - Gate 1 closed, no
- * order tool registered - Gravit's too. Asking there would raise a card that
+ * order tool registered - gravit's too. Asking there would raise a card that
  * can only park with no browser, and an approved call would then fail
  * `unknown tool` at dispatch. Denying instead means an unregistered order
- * tool called from Gravit no longer raises a card that could never dispatch,
+ * tool called from gravit no longer raises a card that could never dispatch,
  * and under `never` no policy sentence sends the operator to a setting that
  * cannot help.
  * @param name - the registered tool name (`exec.name`).
@@ -357,6 +357,24 @@ function unshowableIn(row: Record<string, unknown>, path: string, depth: number)
 function unshowableKeyField(args: unknown): { key: string; why: string } | undefined {
   if (args === null || typeof args !== "object" || Array.isArray(args)) return undefined;
   return unshowableIn(args as Record<string, unknown>, "", 0);
+}
+
+/** How long a Gate 2 card waits for its answer before the face closes it unanswered (src/order-card-expiry.ts):
+ * thirty minutes, the life the Account gives its own Guard card for the same seat write
+ * (`account/src/portfolio/account/mode-rules.ts` `CARD_TTL_MS`) - kin, not imported: the face takes nothing from
+ * `account/`. A card left longer was raised for a plan that may no longer stand, and approving it would send a stale
+ * order. dsh's approval seam has no timeout of its own. */
+export const ORDER_CARD_TTL_MS = 30 * 60_000;
+
+/** The refusal of a seat write whose card went unanswered for {@link ORDER_CARD_TTL_MS}: in the gate's own words, as
+ * its other refusals are - nobody approved or refused it, and the order does not run. It tells the caller to say so to
+ * the operator and to leave the order until asked: a worker runs unattended, and one told to propose again could raise
+ * a card, and a phone notice, every thirty minutes with nobody there.
+ * @param name - the registered tool name (`exec.name`). */
+export function expiredCardReason(name: string): string {
+  return `${name}: its approval card went unanswered for ${ORDER_CARD_TTL_MS / 60_000} minutes and expired, so the order ` +
+    `does not run - nobody approved or refused it; tell the operator the card expired, and do not place the order again ` +
+    `unless they ask.`;
 }
 
 /** One line an operator can actually decide on.

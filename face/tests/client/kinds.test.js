@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { mapFrame } from '../../client/js/wire/mapper.js';
 import { describeOrder } from '../../src/orders.ts';
 import * as kinds from '../../client/js/host/kinds.js';
-import { renderMessage } from '../../client/js/render/thread.js';
+import { gateHtml, renderMessage } from '../../client/js/render/thread.js';
 import { emptyState } from '../../client/js/data/empty.js';
 import { withTable } from '../../client/js/i18n/words.js';
 
@@ -75,6 +75,22 @@ test("a staged order's fence is the card id and hash, and the line a person read
   assert.deepEqual(card.data.args, { venue: 'paper-1', symbol: 'AAPL', side: 'buy', usd: 100, orderType: 'market' });
 });
 
+test('memory lessons preserve the signature on the task and the staged decline on the rail', () => {
+  const [card] = toMessages(mapFrame(seatGate), new Map(), NOW);
+  Object.assign(card.data, { id: 'card-1', hash: '0xabc' });
+  const conv = { id: 's1' };
+  const gate = { state: 'checked', lines: [{ lessonsMore: 1 }] };
+  const state = { owner: { role: 'signs' }, memoryGate: { c10: { status: 'ready', gate } } };
+  assert.match(gateHtml(conv, card, state), /data-hash="0xabc" data-sign="1"/);
+  const rail = gateHtml(conv, card, state, { rail: true });
+  assert.match(rail, /data-value="rejected" data-card="card-1"/);
+  assert.doesNotMatch(rail, /allowed-once/);
+  assert.doesNotMatch(gateHtml(conv, card, { ...state, owner: { role: 'pending' } }), /data-sign=/);
+  gate.redLine = true;
+  assert.match(gateHtml(conv, card, state), /data-action="overrideGate"/);
+  assert.doesNotMatch(gateHtml(conv, card, state), /data-sign=/);
+});
+
 test("a seat order approval is the orange card with the seat line and the venue from the host's own reason line, with or without its call", () => {
   const c = new Map();
   const [card] = toMessages(mapFrame(seatGate), c, NOW);
@@ -122,7 +138,7 @@ test('a seat tool without a venue, or one the face never classified, is a card a
 test("a seat write's result lifts a card-raised line, a placed or canceled order, the Account's refusal, or a batch count; a seat read lifts nothing", () => {
   const c = new Map();
   rememberCall(c, seatCall);
-  const raised = toMessages(mapFrame(seatResult(JSON.stringify({ ok: true, pending: true, card: { id: 'card-0007', usd: 100 }, next: "the owner answers this card on the owner's Gravit face (Account › Cards)" }), false)), c, NOW);
+  const raised = toMessages(mapFrame(seatResult(JSON.stringify({ ok: true, pending: true, card: { id: 'card-0007', usd: 100 }, next: "the owner answers this card on the owner's gravit face (Account › Cards)" }), false)), c, NOW);
   assert.equal(raised.length, 2); assert.equal(raised[0].kind, 'tool');
   assert.equal(raised[1].kind, 'receipt'); assert.equal(raised[1].id, 'rc10'); assert.equal(raised[1].from, 'gravit'); assert.equal(raised[1].seq, 61);
   assert.equal(raised[1].text, 'Card raised · card-0007 · answer it under Account › Cards');
@@ -150,7 +166,7 @@ test("a seat write's result lifts a card-raised line, a placed or canceled order
   assert.equal(none[1].kind, 'refusal'); assert.equal(none[1].text, 'Batch · 2 of 2 legs refused · E_MANDATE_RECIPIENT · okx is not in your limit');
   const r = new Map();
   rememberCall(r, seatCallAs('c14', 'mcp__account__portfolio_account', {}));
-  assert.equal(toMessages(mapFrame(seatResult(JSON.stringify({ ok: true, seat: { name: 'Gravit' } }), false, 'c14')), r, NOW).length, 1, 'a read lifts nothing');
+  assert.equal(toMessages(mapFrame(seatResult(JSON.stringify({ ok: true, seat: { name: 'gravit' } }), false, 'c14')), r, NOW).length, 1, 'a read lifts nothing');
   const cancel = new Map();
   rememberCall(cancel, seatCallAs('c15', 'mcp__account__portfolio_live_cancel', { venue: 'paper-1', order: 'ord-0001' }));
   const canceled = toMessages(mapFrame(seatResult(JSON.stringify({ ok: true, order: { id: 'ord-0001', status: 'canceled', paper: true } }), false, 'c15')), cancel, NOW);
@@ -173,18 +189,18 @@ test("the operator's words are a blue text message from you, dated by the event"
   assert.equal(m.replace, undefined);
 });
 
-test("Gravit's words are a text message flagged for markdown, the bot's words carry the bot's name", () => {
+test("gravit's words are a text message flagged for markdown, the bot's words carry the bot's name", () => {
   const g = one(1);
   assert.equal(g.from, 'gravit'); assert.equal(g.kind, 'text'); assert.equal(g.text, 'Both pivots are technically valid.');
   assert.equal(g.data.markdown, true);
   const b = one(21);
   assert.equal(b.from, 'buffett'); assert.equal(b.kind, 'text'); assert.equal(b.data.name, '巴菲特型'); assert.equal(b.text, '买。理由：便宜。');
-  // a member writes the same markdown Gravit does (news-scout's sources are [name](url) links): drawn as markdown
+  // a member writes the same markdown gravit does (news-scout's sources are [name](url) links): drawn as markdown
   // in a room as in its home session, as the old client drew it
   assert.equal(b.data.markdown, true);
 });
 
-test("in a bot's home session Gravit's role speaks as the bot", () => {
+test("in a bot's home session gravit's role speaks as the bot", () => {
   const [m] = toMessages(mapFrame(frames[1]), new Map(), NOW, 'buffett');
   assert.equal(m.from, 'buffett');
 });
@@ -343,37 +359,14 @@ test("round trip: reasonArgs(describeOrder(…)) gives back the title-relevant f
   }
 });
 
-// plan 2 of the Lunhui run view, task 4: an ok lunhui_present result lifts Gravit's composed answer; a refusal, or any
-// other tool, lifts nothing (its tool row stays hidden like every tool row)
-const presentArgs = { strategy: 'cn-market', run: '2026-10-27-a', summary: '弱势日，跌多涨少。', blocks: [{ kind: 'breadth', title: '涨跌分布' }, { kind: 'ladder', title: '连板梯队', focus: { rung: 3 } }, { kind: 'sources' }], choices: [{ label: '看看连板' }] };
-test("an ok lunhui_present result lifts a composed message p<callId> carrying the summary, the blocks in the result's order and the view's modules", () => {
+// an old session's lunhui_present answer (spec 2026-12-10 C5): an ok result lifts nothing, its tool row draws nothing
+test('an ok lunhui_present result lifts nothing: a tool row alone, drawn as nothing', () => {
   const c = new Map();
-  rememberCall(c, seatCallAs('c30', 'lunhui_present', presentArgs));
-  const ok = toMessages(mapFrame(seatResult(JSON.stringify({ ok: true, blocks: ['breadth', 'ladder', 'sources'], modules: ['environment', 'sentiment'] }), false, 'c30')), c, NOW);
-  assert.equal(ok.length, 2); assert.equal(ok[0].kind, 'tool');
-  const [, m] = ok;
-  assert.equal(m.kind, 'composed'); assert.equal(m.id, 'pc30'); assert.equal(m.from, 'gravit'); assert.equal(m.seq, 61);
-  assert.equal(m.text, '弱势日，跌多涨少。');
-  assert.deepEqual(m.data, {
-    callId: 'c30', strategy: 'cn-market', run: '2026-10-27-a', module: undefined, summary: '弱势日，跌多涨少。',
-    blocks: [{ kind: 'breadth', title: '涨跌分布' }, { kind: 'ladder', title: '连板梯队', focus: { rung: 3 } }, { kind: 'sources' }],
-    choices: [{ label: '看看连板' }], modules: ['environment', 'sentiment'],
-  });
+  rememberCall(c, seatCallAs('c30', 'lunhui_present', { strategy: 'cn-market', run: '2026-10-27-a', summary: '弱势日，跌多涨少。', blocks: [{ kind: 'sources' }] }));
+  const ok = toMessages(mapFrame(seatResult(JSON.stringify({ ok: true, blocks: ['sources'], modules: ['environment'] }), false, 'c30')), c, NOW);
+  assert.deepEqual(ok.map(x => x.kind), ['tool']);
   assert.equal(renderMessage(ok[0], { id: 's1', kind: 'gravit' }, emptyState()), '', 'the tool row draws nothing');
-});
-
-test('a refused lunhui_present call lifts nothing; neither does a lunhui_read_run result or a present result that is not ok', () => {
-  const c = new Map();
-  rememberCall(c, seatCallAs('c31', 'lunhui_present', presentArgs));
-  const refused = toMessages(mapFrame(seatResult('Error: INVALID_PRESENT · numbers · 这些数字不在 view 摘要里：88.8%', true, 'c31')), c, NOW);
-  assert.deepEqual(refused.map(x => x.kind), ['tool']);
-  rememberCall(c, seatCallAs('c32', 'lunhui_present', presentArgs));
-  assert.deepEqual(toMessages(mapFrame(seatResult(JSON.stringify({ ok: false }), false, 'c32')), c, NOW).map(x => x.kind), ['tool']);
-  assert.deepEqual(toMessages(mapFrame(seatResult('not json', false, 'c32')), c, NOW).map(x => x.kind), ['tool']);
-  rememberCall(c, seatCallAs('c33', 'lunhui_read_run', { strategy: 'cn-market', run: '2026-10-27-a' }));
-  assert.deepEqual(toMessages(mapFrame(seatResult(JSON.stringify({ ok: true, blocks: [], modules: [] }), false, 'c33')), c, NOW).map(x => x.kind), ['tool']);
-  assert.equal(kinds.presentLift('lunhui_read_run', presentArgs, JSON.stringify({ ok: true }), false, 'c33'), null);
-  assert.equal(kinds.presentLift('lunhui_present', presentArgs, JSON.stringify({ ok: true }), true, 'c33'), null);
+  assert.equal(kinds.presentLift, undefined);
 });
 
 test("the you row carries the bubble's attachments", () => {
@@ -451,7 +444,7 @@ test('a relay head whose title holds \' · \' keeps the whole title: it ends at 
 });
 
 test('a brief keeps its form and drops the footer', () => {
-  const text = 'Scan filings\n\nRead the 10-Q.\n---\nnot the footer\n\n---\nThis is a task from Gravit\'s conversation with the operator…';
+  const text = 'Scan filings\n\nRead the 10-Q.\n---\nnot the footer\n\n---\nThis is a task from gravit\'s conversation with the operator…';
   const [m] = toMessages(mapFrame(taskFrame({ kind: 'task', form: 'brief', conversation: 'c', origin: 'web' }, text)), new Map(), NOW);
   assert.equal(m.kind, 'task'); assert.equal(m.data.form, 'brief');
   assert.equal(m.text, 'Scan filings\n\nRead the 10-Q.\n---\nnot the footer', 'cut at the last line that is exactly ---');
@@ -501,6 +494,14 @@ test('a schedule desk-line is a desk message', () => {
   // an older desk's line, unfenced: the head off, the rest as it came
   const [old] = toMessages(mapFrame(deskFrame({ kind: 'schedule', order: 'preclose', firing: 'f', date: 'd' }, '[schedule · preclose · d]\nCheck the book.')), new Map(), NOW);
   assert.equal(old.text, 'Check the book.');
+});
+
+test('a routine desk-line is a desk message', () => {
+  const text = '[routine · Trade ideas · 2026-11-13]\n<<<desk-data r7>>>\n1 idea: long AMD\n\n <<<end x>>>\n<<<end r7>>>';
+  const [m] = toMessages(mapFrame(deskFrame({ kind: 'routine', routine: 'r-1', key: 'r-1:2026-11-13:08:30', date: '2026-11-13' }, text)), new Map(), NOW);
+  assert.equal(m.from, 'system'); assert.equal(m.kind, 'desk');
+  assert.deepEqual(m.data, { line: 'routine', routine: 'r-1', key: 'r-1:2026-11-13:08:30', date: '2026-11-13' });
+  assert.equal(m.text, '1 idea: long AMD\n\n<<<end x>>>', 'the head left out, the body unfenced');
 });
 
 test('an alert desk-line is a desk message', () => {

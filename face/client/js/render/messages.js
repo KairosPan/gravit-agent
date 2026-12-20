@@ -1,6 +1,6 @@
 // face/client/js/render/messages.js — the Messages screen on the host's facts (spec 2026-10-19 §7 "Stage 1"; one-entry plan 2
-// Task 5): Gravit's one conversation (head, thread, composer, the status line) with the rail of tasks on its right, its empty
-// state, one line while it is off, unknown or loading, and Details.
+// Task 5): gravit's one conversation (head, thread, composer, the status line), its empty state, one line while it is off,
+// unknown or loading, and Details. The right column (search, tasks, History) is the page's, drawn after <main> (app.js).
 import { esc, attrs, cls } from '../html.js';
 import { t, th, sayOf, rawHtml } from '../i18n/words.js';
 import { icon } from '../icons.js';
@@ -8,19 +8,19 @@ import { maskExcerpt } from '../mask.js';
 import { fmtDate } from '../time.js';
 import { avatar } from './avatars.js';
 import { renderThread, railHtml } from './thread.js';
-import { renderTaskRail } from './tasks.js';
 import { HOST_NAME } from '../wire/speaker.js';
 import { kv, confirmPair } from './controls.js';
-import { onScreenId } from '../host/sessions.js';
+import { onScreenId, boxOpenHere } from '../host/sessions.js';
 import { childrenOf } from '../host/children-view.js';
 import { renderMenu, menuAria, filesRail } from '../composer/view.js';
 import { statsView, pillsText, durationText, clockText } from '../host/turns-view.js';
 import { jobsView, metaLine, isLive } from '../host/jobs-view.js';
 
 // the conversation Messages writes to (plan 2 of one entry): the one /data/tasks names, once the list carries it; none while
-// it is unknown (the tasks loading, off or failed) or on any other screen, so no composer is ever bound to another session
+// it is unknown (the tasks loading, off or failed) or on any other screen but under the open gravit box, so no composer is
+// ever bound to another session
 export function currentConversation(state) {
-  const id = state.route.screen === 'messages' ? onScreenId(state) : null;
+  const id = state.route.screen === 'messages' || boxOpenHere(state) ? onScreenId(state) : null;
   return id ? state.conversations.find(c => c.id === id) ?? null : null;
 }
 
@@ -60,7 +60,7 @@ export function headRight(conv, state) {
   return jobsChip(conv, state) + working + `<button type="button"${attrs({ class: cls('btn-sm', state.detailsOpen && 'pressed'), 'data-action': 'toggleDetails', 'aria-expanded': state.detailsOpen ? 'true' : 'false' })}>${th('details.title')}${icon('chevRight', 14, 2.2)}</button>`; // words-order: Details' name and its chevron
 }
 
-// the conversation's head reads Gravit, whatever the session's own title (a title is derived from a first prompt): it is not
+// the conversation's head reads gravit, whatever the session's own title (a title is derived from a first prompt): it is not
 // renamed, forked or archived
 export function renderHead(conv, state) {
   return `<header class="head"><h1 class="head-title">${esc(HOST_NAME)}</h1>${headRight(conv, state)}</header>`;
@@ -74,7 +74,7 @@ function conversationId(state) {
 }
 
 // no conversation to write to: Loading… while the tasks load (or an old link waits on them), else one line saying it is off
-// (FACE_ROUTER=0, or a face that names none) or could not be read — no composer, no rail
+// (FACE_ROUTER=0, or a face that names none) or could not be read — no composer; the right column (app.js) still stands beside it
 function goneScreen(state) {
   const status = state.tasks?.status;
   const waiting = status === 'loading' || !!state.route.id || !!state.route.channel;
@@ -82,15 +82,15 @@ function goneScreen(state) {
   return `<main class="main"><header class="head"><h1 class="head-title">${esc(HOST_NAME)}</h1></header><div class="empty"><div class="dim">${line}</div></div>${renderStatus(state.status)}</main>`;
 }
 
-// the conversation's two columns: its own (the thread or the empty state, the composer, the foot) and the rail of tasks on its
-// right (folded above it on a narrow window, by CSS)
-const columns = (inner, state, now, page) => `<div class="conv-cols"><div class="conv-col">${inner}</div>${renderTaskRail(state, now, { open: page.tasksOpen })}</div>`;
+// the conversation's column (the thread or the empty state, the composer, the foot), in conv-cols, where the Details drawer
+// makes room (app.css); the right column is the page's, after <main>
+const columns = inner => `<div class="conv-cols"><div class="conv-col">${inner}</div></div>`;
 
 // the conversation known but not listed yet (a fresh one, nothing said): three plain prompts above the composer
-function emptyScreen(state, now, composer, page) {
+function emptyScreen(state, composer) {
   const chips = [t('thread.suggest.buy'), t('thread.suggest.follow'), t('thread.suggest.check')].map(words => `<button type="button" class="btn-sm" data-action="suggest"${attrs({ 'data-text': words })}>${esc(words)}</button>`).join('');
   return `<main class="main"><header class="head"><h1 class="head-title">${esc(HOST_NAME)}</h1></header>` +
-    columns(`<div class="empty">${avatar('gravit', 56)}<div class="empty-title">${th('thread.empty.title')}</div><div class="suggest">${chips}</div></div>${renderComposer(composerOf(composer))}${renderStatus(state.status)}`, state, now, page) + '</main>';
+    columns(`<div class="empty">${avatar('gravit', 56)}<div class="empty-title">${th('thread.empty.title')}</div><div class="suggest">${chips}</div></div>${renderComposer(composerOf(composer))}${renderStatus(state.status)}`) + '</main>';
 }
 
 const fmtN = n => Math.round(n).toLocaleString('en-US');
@@ -184,7 +184,7 @@ function jobsSection(conv, state, now) {
   return `<section class="dsec" id="dsec-jobs"><div class="dsec-label">${th('jobs.title')}</div>${rows}${fold}</section>`;
 }
 
-// the conversation's Details: This task (Gravit, when it began, the agent) — nothing renames, forks, pins, archives or deletes
+// the conversation's Details: This task (gravit, when it began, the agent) — nothing renames, forks, pins, archives or deletes
 // the one conversation —, its background jobs, children, usage, and Stop while a turn runs. A task's page (`task`, one-entry
 // plan 2 Task 8) draws its worker's (`worker`, whether or not the tasks list it): the task's title, else its session's, and
 // no Stop of its own (the page's head stops the task)
@@ -212,14 +212,14 @@ export function earlierKey(conv) {
   return `<button${attrs({ class: 'btn-sm earlier-key', type: 'button', id: `earlier-${conv.id}`, 'data-action': 'earlier', 'data-conv': conv.id, 'aria-disabled': w.loading ? 'true' : null })}>${w.loading ? th('common.loading') : th('thread.earlier')}</button>`;
 }
 
-// Messages is Gravit's one conversation (one-entry plan 2): its head, then its column (the thread with the turn rail, the one
-// composer, the foot) beside the rail of tasks; its empty state while it is known but not listed; one line, no composer,
+// Messages is gravit's one conversation (one-entry plan 2): its head, then its column (the thread with the turn rail, the one
+// composer, the foot) beside the right column; its empty state while it is known but not listed; one line, no composer,
 // while there is none to write to
 export function renderMessagesScreen(state, now, composer = {}, page = {}) {
   if (!conversationId(state)) return goneScreen(state);
   const conv = currentConversation(state);
-  if (!conv) return emptyScreen(state, now, composer, page);
+  if (!conv) return emptyScreen(state, composer);
   const thread = `<div class="thread-box"><div class="thread" id="thread">${earlierKey(conv)}${renderThread(conv, state, now, page)}</div><nav class="turn-rail" id="turn-rail" aria-label="${th('thread.turns')}" role="toolbar" aria-orientation="vertical">${railHtml(conv, page.rail)}</nav></div>`;
-  return `<main class="${cls('main', (state.detailsOpen || state.lunhui?.stock) && 'with-drawer', state.lunhui?.stock && 'with-stock')}">${renderHead(conv, state)}` +
-    columns(`${thread}${renderComposer(composerOf(composer))}${threadFoot(conv, state)}`, state, now, page) + `${state.detailsOpen ? renderDetails(conv, state, now) : ''}</main>`;
+  return `<main class="${cls('main', state.detailsOpen && 'with-drawer')}">${renderHead(conv, state)}` +
+    columns(`${thread}${renderComposer(composerOf(composer))}${threadFoot(conv, state)}`) + `${state.detailsOpen ? renderDetails(conv, state, now) : ''}</main>`;
 }

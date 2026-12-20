@@ -1,6 +1,6 @@
 /** US STOCK QUOTES IN REAL TIME, KEYLESS: the price of a US share as the market has it now, so a listing (public-stocks.ts) — and a paper
  * account, which fills at it — is not fifteen minutes behind. Two sources, each through the fixed-host guard (public-markets.ts
- * PUBLIC_HOSTS); where neither answers in time, the caller says Cboe's delayed quote, which it asks AT THE SAME TIME, not after.
+ * PUBLIC_HOSTS); where neither answers in time, the caller says Nasdaq's last daily close (us-closes.ts).
  *
  * What is read, and what it is (checked keyless from this machine on Wed 2026-10-14 between 16:30 and 17:50 UTC, 12:30–13:50 New York, in
  * the regular session):
@@ -12,7 +12,7 @@
  *                       ask within a cent), but SATS is EchoStar's token (/rhj/assets: tokenName "EchoStar • Robinhood Token", isin
  *                       US2787681061) while EchoStar's share trades as ECHO — Nasdaq answers SATS "Symbol not exists.", Cboe's book lists
  *                       ECHO and not SATS, and Robinhood's SATS bid and ask (87.87/87.93 at 17:49 UTC) are ECHO's. So a Robinhood quote is
- *                       taken only for a ticker the caller says the market lists under that name (UsAsk.listed: Cboe's symbol book).
+ *                       taken only for a ticker the caller says the market lists under that name (UsAsk.listed: the market's symbol directory).
  *                       `bid` and `ask` are the UNDERLYING SHARE's quote, in dollars; `tokenBid` and `tokenAsk` are the token's (the share's
  *                       times the token's multiplier, 1.0011 for CRM that day) and are not read. `generatedAt` is the answer's own stamp,
  *                       ONE for all 194 quotes: Robinhood writes the whole answer about every fifteen seconds (16:51:47, 16:52:02, 16:52:17,
@@ -36,8 +36,8 @@
  *                       bidPrice "$344.85", askPrice "$344.89", bidSize, askSize, volume}, secondaryData}}: prices are strings with a "$"
  *                       and commas, the time is New York's to the minute. Eight asked at once answered in 0.3 s at 17:50 UTC. An ETF
  *                       answers only as assetclass=etf (SPY as "stocks" answered 200 with data null and status.rCode 400 "Symbol not
- *                       exists."), so a symbol is asked as a stock first — as an ETF first where the caller says it is likely one (its
- *                       company's name in Cboe's book: Nasdaq.hint) — then as the other, and the class that answered is remembered (an hour,
+ *                       exists."), so a symbol is asked as a stock first — as an ETF first where the caller says it is one (the symbol
+ *                       directory's ETF flag: Nasdaq.hint) — then as the other, and the class that answered is remembered (an hour,
  *                       for at most a thousand symbols, shared by the quote and the chart); a symbol neither knows is not listed (kept ten
  *                       minutes). A dotted class share is written with its dot (BRK.B). Nasdaq's book (bidPrice, askPrice) is NASDAQ's own,
  *                       not the national best: where it is crossed (bid above ask) neither side is taken, only the last trade. OUTSIDE THE
@@ -67,13 +67,13 @@
  * The chain (usQuote), with ONE deadline (RT_WAIT_MS) for all of it: Robinhood's quote for a symbol it quotes and the caller says is listed
  * under that ticker, while its stamp is fresh (FRESH_MS) and the session is one it trades (pre-market, the regular session, after-hours — and
  * overnight while ROBINHOOD_OVERNIGHT says so); else Nasdaq's, in pre-market, the regular session and after-hours, for at most one batch
- * (NASDAQ_AT_ONCE) of the symbols asked, the first ones; else nothing, and the caller says Cboe's delayed quote. Nasdaq is asked AT THE SAME
+ * (NASDAQ_AT_ONCE) of the symbols asked, those it has no recent answer for first; else nothing, and the caller says Nasdaq's last daily close. Nasdaq is asked AT THE SAME
  * TIME as Robinhood, never after it: for every symbol Robinhood's latest answer does not price fresh now (each of them, before Robinhood has
  * answered once), so a share Robinhood does not quote waits for one round trip, not two. What has not answered by the deadline is not waited
  * for: its answer, when it comes, is KEPT UNTIL THE NEXT ASK, which takes it whenever a new one is not back in time — a Nasdaq answer comes in
  * 1.2 to 3.3 s (measured 2026-10-16), past the deadline more often than not, and one thrown away at the next ask's start would never be used.
  * It is taken only WHILE IT IS RECENT (Nasdaq.latest): it came within FRESH_MS, and no refusal that says to wait holds Nasdaq back now — an
- * answer from hours before, or from before Nasdaq refused, is no real-time quote, and the line is Cboe's, said as delayed.
+ * answer from hours before, or from before Nasdaq refused, is no real-time quote, and the line is Nasdaq's last close, said as delayed.
  * One refusal of Nasdaq that says to wait (an edge's page, a place rule, a 429) holds back every Nasdaq ask, every symbol, quote and chart, for
  * as long as holdBackMs says; NO ANSWER holds nothing until it is the source's way (NO_ANSWER_HOLD_AFTER in a row, with no answer between): one
  * slow request is one symbol's lost ask, not every share's twenty seconds. Robinhood's one answer likewise. Every answer carries the source's
@@ -128,8 +128,9 @@ export const ROBINHOOD_OVERNIGHT = true;
 /** a quote older than this (by its own stamp) is not taken as real time */
 export const FRESH_MS = 120_000;
 /** the ONE deadline of the chain: a listing waits this long at most for the real-time sources, then says what answered. The callers allow a
- * source four seconds in all (paper.ts SOURCE_MS, explore.ts), the first search of a ticker waits up to 1.5 s for Cboe's symbol book before
- * it (public-stocks.ts), and Cboe's quotes are asked at the same time as this chain */
+ * source four seconds in all (paper.ts SOURCE_MS, explore.ts), the first search of a ticker waits up to 1.5 s for the symbol directory before
+ * it (public-stocks.ts), and the daily bars of Nasdaq's last close for the lines this chain does not price are waited for after it, to
+ * public-stocks.ts CLOSE_WAIT_MS from the listing's start */
 export const RT_WAIT_MS = 1_500;
 /** Robinhood's one answer for every symbol is kept this long at most — less where its next write is out for certain sooner (nextWrite): it
  * writes a new one about every fifteen seconds */
@@ -453,8 +454,8 @@ export interface Nasdaq {
   quote(symbol: string): Promise<UsQuote | null | Refusal>;
   /** the last answer Nasdaq gave for the share — a late one among them, kept until the next ask takes it — WHILE IT IS RECENT: it came within
    * FRESH_MS, and no refusal that says to wait holds Nasdaq back now (an answer from before Nasdaq refused is not what it says now). Else
-   * undefined: never answered, answered too long ago, or held back (null: it has no real-time quote for it). Its own stamp says how old its
-   * quote is */
+   * undefined: never answered, answered too long ago, or held back (null: it has no real-time quote for it, or — kept LIST_MS — does not
+   * know the symbol). Its own stamp says how old its quote is */
   latest(symbol: string): UsQuote | null | undefined;
   /** ONE READ OF A SHARE'S QUOTE PAGE FOR ITS LAST REGULAR CLOSE (NasdaqClosing), asked now — through the one lane and the one hold, as
    * every ask of Nasdaq is — and kept by no one here: the caller keeps the close it finds (public-stocks.ts). Null where Nasdaq does not
@@ -467,7 +468,7 @@ export interface Nasdaq {
    * each stamped at its session's open, 09:30 New York; the days whose opening price Nasdaq gives as 0 (AAPL's in 1990 and 1991) left out
    * and counted (`noOpen`, and the latest of them). Null where Nasdaq does not know the symbol */
   daily(symbol: string, from: string, to: string): Promise<{ bars: Candle[]; noOpen: number; lastNoOpen?: number | undefined } | null | Refusal>;
-  /** what the caller knows of a symbol's class before Nasdaq is asked (an ETF by its company's name in Cboe's book): asked as that class
+  /** what the caller knows of a symbol's class before Nasdaq is asked (an ETF by the symbol directory's ETF flag): asked as that class
    * first. What Nasdaq answered is never overwritten by a hint */
   hint(symbol: string, cls: AssetClass): void;
   /** let go of the refusals held (the whole source's and each symbol's), and of the answers kept: each symbol is asked anew */
@@ -614,8 +615,11 @@ export function nasdaqSource(deps: PublicDeps = {}): Nasdaq {
       const a = answers.get(symbol.trim().toUpperCase());
       const now = clock();
       // an answer from hours before (a share searched this morning), or one from before Nasdaq said to wait (a 429, an edge's hold), is no
-      // quote of now: the line is then Cboe's, said as delayed — never this one, said as real time
-      if (!a || now - a.at >= FRESH_MS || (held && now < held.until)) return undefined;
+      // quote of now: the line is then Nasdaq's last close, said as not real time — never this one, said as real time
+      // a symbol Nasdaq does not know is said as such (null) for as long as that answer is kept (LIST_MS), not FRESH_MS: it is answered,
+      // so Nasdaq's eight at a time (many) put it behind the shares with no recent answer, where its ask costs nothing (quote answers it
+      // from what is kept) — never at the front, holding a slot a share Nasdaq can price is owed
+      if (!a || now - a.at >= (a.listed ? FRESH_MS : LIST_MS) || (held && now < held.until)) return undefined;
       return a.q;
     },
     /** the minutes, oldest first, as one-minute bars at the minute's price — open, high, low and close the same, no volume: SAMPLES, not
@@ -703,24 +707,27 @@ export function nasdaqChart(deps: PublicDeps = {}): ((symbol: string) => Promise
 
 /** what a caller of the chain says with its ask */
 export interface UsAsk {
-  /** whether the market lists a share under this very ticker (Cboe's symbol book): Robinhood's quote is taken only for a symbol this says
+  /** whether the market lists a share under this very ticker (the market's symbol directory): Robinhood's quote is taken only for a symbol this says
    * yes to, since Robinhood names a share by its token's symbol and that is not always the share's ticker (SATS is EchoStar's token; the
    * share is ECHO). Not given — no book to check against — Robinhood's quote is taken for none, and Nasdaq, which knows the tickers, is asked */
   listed?: ((symbol: string) => boolean) | undefined;
   /** how long the chain is waited for, RT_WAIT_MS unless said */
   waitMs?: number | undefined;
+  /** told each refusal a source answered this ask with (Robinhood's read, Nasdaq's quote of a share): the chain passes a refusal over, and
+   * a caller that lists nothing answers with it (public-stocks.ts) */
+  refused?: ((r: Refusal) => void) | undefined;
 }
 
 /** the chain over both (usQuote) */
 export interface UsQuotes {
-  /** one share's real-time quote, or nothing (the caller says Cboe's delayed one) */
+  /** one share's real-time quote, or nothing (the caller's fallback) */
   (symbol: string, ask?: UsAsk): Promise<UsQuote | undefined>;
-  /** many at once, within RT_WAIT_MS: Robinhood's one answer for the ones `listed` allows, and AT THE SAME TIME Nasdaq for the first
-   * NASDAQ_AT_ONCE of the ones Robinhood's latest answer does not price fresh; a symbol neither priced in time — nor by a recent answer of
+  /** many at once, within RT_WAIT_MS: Robinhood's one answer for the ones `listed` allows, and AT THE SAME TIME Nasdaq for NASDAQ_AT_ONCE
+   * of the ones Robinhood's latest answer does not price fresh — those Nasdaq has no recent answer for first, so a longer list is asked in turns; a symbol neither priced in time — nor by a recent answer of
    * Nasdaq's that came after an earlier ask had stopped waiting (Nasdaq.latest) — is not in the map */
   many(symbols: readonly string[], ask?: UsAsk): Promise<Map<string, UsQuote>>;
-  /** start reading Robinhood's answer where the session is one it is taken in, so a caller with something else to wait for first (Cboe's
-   * symbol book) does not wait for it after: the answer is kept, and the next ask takes it */
+  /** start reading Robinhood's answer where the session is one it is taken in, so a caller with something else to wait for first (the
+   * symbol directory, us-directory.ts) does not wait for it after: the answer is kept, and the next ask takes it */
   warm(): void;
   /** let go of the refusals each source holds */
   clear(): void;
@@ -760,13 +767,19 @@ export function usQuote(deps: PublicDeps = {}, nasdaq: Nasdaq = nasdaqSource(dep
       const q = last?.quotes.get(s);
       return !!q && !!listed && listed(s) && freshQuote(q, start);
     };
-    const ofNasdaq = on.nasdaq ? want.filter((s) => !priced(s)).slice(0, NASDAQ_AT_ONCE) : [];
+    // Nasdaq's eight at a time go to the shares it has no recent answer for first, the list's order kept within each group, so a list longer
+    // than eight is asked in turns: the ones asked last time wait while the ones not asked yet go
+    const unpriced = on.nasdaq ? want.filter((s) => !priced(s)) : [];
+    const ofNasdaq = [...unpriced.filter((s) => nasdaq.latest(s) === undefined), ...unpriced.filter((s) => nasdaq.latest(s) !== undefined)].slice(0, NASDAQ_AT_ONCE);
     const ofRobinhood = new Map<string, UsQuote>();
     const rh =
       on.robinhood && listed
         ? robinhood().then(
             (all) => {
-              if (isRefusal(all)) return;
+              if (isRefusal(all)) {
+                ask.refused?.(all);
+                return;
+              }
               const now = clock();
               for (const s of want) {
                 const q = all.get(s);
@@ -781,7 +794,8 @@ export function usQuote(deps: PublicDeps = {}, nasdaq: Nasdaq = nasdaqSource(dep
       ofNasdaq.map((s) =>
         nasdaq.quote(s).then(
           (q) => {
-            if (q && !isRefusal(q)) ofNq.set(s, q);
+            if (isRefusal(q)) ask.refused?.(q);
+            else if (q) ofNq.set(s, q);
           },
           () => undefined,
         ),
@@ -844,7 +858,7 @@ export interface UsFeedOptions {
   source: string;
   /** the chain whose two sources it reads (usQuote): a listing and this reader share one answer of each, and one hold of each */
   quotes: Pick<UsQuotes, "robinhood" | "nasdaq" | "sessions">;
-  /** whether the market lists a share under this very ticker (Cboe's symbol book): Robinhood's quote is taken only for one it says yes to,
+  /** whether the market lists a share under this very ticker (the market's symbol directory): Robinhood's quote is taken only for one it says yes to,
    * since Robinhood names a share by its token's symbol (UsAsk.listed) */
   listed: (symbol: string) => boolean;
   clock?: (() => number) | undefined;
@@ -880,7 +894,7 @@ interface Share {
  *                first answer each of them, AT THE SAME TIME as Robinhood is read, never after it — at most NASDAQ_AT_ONCE on their way at
  *                once, in pre-market, the regular session and after-hours; its answer set aside, never a share's first quote, while
  *                Robinhood is still to give that (ROBINHOOD_FIRST_MS);
- * and Cboe never: its delayed quote is the line's (public-stocks.ts), never this reader's, so a delayed quote is never pushed as live. A
+ * and a close never: Nasdaq's last close is the line's (public-stocks.ts), never this reader's, so a close is never pushed as live. A
  * share's quote is its source's own, with its own stamp (`at`: Robinhood's "unchanged since", Nasdaq's last trade, to the minute) — and it
  * is LIVE while that stamp is fresh (FRESH_MS, the chain's own rule) and its source's session is on: otherwise its last word, its age said.
  * Robinhood's young quote stands over Nasdaq's, and one source's quote replaces the other's only with a newer stamp. A share is read while

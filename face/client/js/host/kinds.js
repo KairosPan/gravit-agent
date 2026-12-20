@@ -4,6 +4,7 @@
 import { roundEndLine } from '../wire/room.js';
 import { t, tn } from '../i18n/words.js';
 import { tableLineViews } from './analog.js';
+import { parseTag, parseQuote } from './page-tag.js';
 
 // the Account seat's twelve write tools (spec 2026-10-20 §6.1): what the host's Gate 2 cards under any server name
 export const SEAT_TOOLS = Object.freeze(['portfolio_live_order', 'portfolio_live_batch', 'portfolio_live_amend', 'portfolio_live_cancel',
@@ -49,7 +50,7 @@ function typeWord(a) {
 // a seat write in words (spec 2026-10-20 §6.1): "buy $100 of AAPL · market · paper-1", "cancel ord-0001 · paper-1",
 // "move 50 USDC · withdraw from okx", "pay up to $2 · api.example.com"; a tool the face never classified is its raw name
 // one order in words, without its venue: "buy $100 of AAPL · market", "sell 10 AAPL · limit 187.4"
-// a seat order's side, Gravit's argument worded: buy and sell, any other as it came, none an order
+// a seat order's side, gravit's argument worded: buy and sell, any other as it came, none an order
 const sideWord = side => (side === 'buy' ? t('thread.seat.buy') : side === 'sell' ? t('thread.seat.sell') : has(side) ? side : t('thread.seat.order'));
 // a seat move's and a seat earn's kind, the Account's codes (portfolio_live_move, portfolio_live_earn) worded; any other as it came
 function moveKindWord(kind) {
@@ -136,37 +137,95 @@ export function seatLift(name, args, text, isError, callId) {
   return null;
 }
 
-// Gravit's composed answer (plan 2 of the Lunhui run view, task 4): an ok `lunhui_present` result is the face's own catalog
-// drawn from the run's view — the summary as Gravit wrote it, the blocks in the order the check confirmed them (each with
-// the call's title and focus), the choices, the view modules the answer reads. A refusal (a tool error: the turn goes on,
-// and a later ok call answers it) or any other tool lifts nothing, so only the ok call is drawn.
-export const PRESENT_TOOL = 'lunhui_present';
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
-export function presentLift(name, args, text, isError, callId) {
-  if (name !== PRESENT_TOOL || isError) return null;
+// gravit's proposed routine (desk-page plan 3 Task 3, spec 2026-11-14 §6.5): an ok `routine_propose` result is the routine
+// card - its name, instruction, note and the routine it replaces as the call gave them, the proposal's id and the face's when
+// line from the result - so a card always shows what that call proposed, a later change notwithstanding; its state is the
+// routines read's (host/desk-page-view.js routineCardOf). A refusal (a tool error the model can fix) lifts nothing.
+export const PROPOSE_TOOL = 'routine_propose';
+// the face registers it under its bare name on the conversation's own layer: a foreign server's tool of that name is not it
+const isProposeTool = name => name === PROPOSE_TOOL;
+export function routineLift(name, args, text, isError, callId) {
+  if (!isProposeTool(name) || isError) return null;
   const v = parseArgs(text);
-  if (v.ok !== true) return null;
+  if (v.ok !== true || typeof v.proposal !== 'string' || v.proposal === '') return null;
   const a = isObj(args) ? args : {};
-  const asked = Array.isArray(a.blocks) ? a.blocks.filter(isObj) : [];
-  const kinds = Array.isArray(v.blocks) ? v.blocks.filter(k => typeof k === 'string') : asked.map(b => b.kind);
-  const blocks = kinds.map(kind => {
-    const b = asked.find(x => x.kind === kind) ?? {};
-    return { kind, ...(typeof b.title === 'string' ? { title: b.title } : {}), ...(b.focus !== undefined ? { focus: b.focus } : {}) };
-  });
-  const summary = typeof a.summary === 'string' ? a.summary : '';
+  const str = x => (typeof x === 'string' ? x : '');
   return {
-    kind: 'composed', text: summary,
+    kind: 'routine', text: str(a.name),
     data: {
-      callId, strategy: a.strategy, run: a.run, module: a.module, summary, blocks,
-      choices: Array.isArray(a.choices) ? a.choices.filter(isObj) : [],
-      modules: Array.isArray(v.modules) ? v.modules.filter(m => typeof m === 'string') : [],
+      callId, proposal: v.proposal, name: str(a.name), when: str(v.when), instruction: str(a.instruction),
+      ...(typeof a.note === 'string' ? { note: a.note } : {}), ...(typeof a.replaces === 'string' ? { replaces: a.replaces } : {}),
     },
   };
 }
-// the tool results that lift a message of their own: a seat write's receipt or refusal, Gravit's composed answer
+// gravit's proposed follow (followed-news plan 3 Task 9, spec 2026-12-04 §5.3b): an ok `follow_propose` result is the follow
+// card - the proposal as the store holds it, from the result and never from the call's arguments (the tool takes the Market's
+// symbol and may add the Market's name): its id and sha256, name, kind, listing (null for a person), names, symbol, note, the
+// follow it replaces and whether it stops it - so a card always shows what that call stored; its state is the follows read's
+// (host/follow-view.js followCardOf). A refusal (a tool error the model can fix), a result not ok or with no proposal id, and
+// another tool lift nothing.
+export const FOLLOW_TOOL = 'follow_propose';
+// the face registers it under its bare name on the conversation's own layer: a foreign server's tool of that name is not it
+const isFollowTool = name => name === FOLLOW_TOOL;
+export function followLift(name, _args, text, isError, callId) {
+  if (!isFollowTool(name) || isError) return null;
+  const v = parseArgs(text);
+  if (v.ok !== true || typeof v.proposal !== 'string' || v.proposal === '') return null;
+  const str = x => (typeof x === 'string' ? x : '');
+  return {
+    kind: 'follow', text: str(v.name),
+    data: {
+      callId, proposal: v.proposal, sha256: str(v.sha256), name: str(v.name), kind: str(v.kind),
+      listing: typeof v.listing === 'string' ? v.listing : null,
+      names: Array.isArray(v.names) ? v.names.filter(n => typeof n === 'string') : [],
+      ...(typeof v.symbol === 'string' ? { symbol: v.symbol } : {}), ...(typeof v.note === 'string' ? { note: v.note } : {}),
+      ...(typeof v.replaces === 'string' ? { replaces: v.replaces } : {}), ...(v.remove === true ? { remove: true } : {}),
+    },
+  };
+}
+// the tool results that lift a message of their own: a seat write's receipt or refusal, the routine card, the follow card
 function liftOf(name, args, text, isError, callId) {
-  const [prefix, lift] = isSeatWriteTool(name) ? ['r', seatLift(name, args, text, isError, callId)] : ['p', presentLift(name, args, text, isError, callId)];
+  const [prefix, lift] = isSeatWriteTool(name) ? ['r', seatLift(name, args, text, isError, callId)]
+    : isProposeTool(name) ? ['u', routineLift(name, args, text, isError, callId)]
+      : isFollowTool(name) ? ['f', followLift(name, args, text, isError, callId)] : ['', null];
   return lift && { id: `${prefix}${callId}`, ...lift };
+}
+
+// who a line is from when it is not gravit's: the operator, and the face's own lines
+const NOT_GRAVIT = new Set(['you', 'system']);
+// the tools whose ok result is a card: a proposal, not a read
+const PROPOSALS = new Set([PROPOSE_TOOL, FOLLOW_TOOL]);
+/** The ids of the gravit words the thread does not draw (spec 2026-11-14 §6.5, "the reply is the card alone"): a turn whose
+ *  last tool call is an ok `routine_propose` or `follow_propose` (followed-news plan 3, decision 12) ends on its card, so
+ *  gravit's words after the card - up to the next message that is not gravit's (the next turn's opening line), or the list's
+ *  end - are its closing text. Another tool call after the card makes them that call's, kept; words before the call are kept;
+ *  a refused proposal lifts no card and hides nothing. A follow card hides them only when the turn's tool calls before it
+ *  were proposals alone (followed-news plan 3's final fix wave, the review's I2): a turn that read, searched or looked
+ *  something up first - a tool row that is no proposal, its name unknown included - ends on gravit's answer, drawn under the
+ *  card; the routine card hides them either way, as it always has. A turn starts at a message that is not gravit's. The
+ *  messages stay in the store (the preview, the turn rail's excerpt and the phone keep them); only the thread leaves them
+ *  out.
+ *  gravit's words are told by who did NOT say them: the one conversation runs on the `gravit-router` preset, so its words
+ *  carry that preset as `from` (host/live.js speakerOf), never `gravit`; the operator's are `you`, the face's own `system`. */
+export function routineClosings(messages) {
+  const out = new Set();
+  let held = null;   // the words after a card, while no other call has followed it
+  let looked = false;   // the turn made a tool call that is no proposal
+  const flush = () => { if (held) for (const id of held) out.add(id); held = null; };
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (m.kind === 'routine') { held = []; continue; }
+    if (m.kind === 'follow') { held = looked ? null : []; continue; }
+    if (m.kind === 'tool') {
+      held = null;
+      if (!PROPOSALS.has(m.data?.name)) looked = true;
+    } else if (NOT_GRAVIT.has(m.from)) {
+      flush();
+      looked = false;
+    } else if (held !== null && m.kind === 'text') held.push(m.id);
+  }
+  flush();
+  return out;
 }
 
 // a call id is a session's own (the host's guard treats them as non-unique too), so a call is kept by session AND id
@@ -211,8 +270,16 @@ function bubble(view, speaker) {
   // only the operator's own words are You; every other user-role record (a compaction checkpoint, a plugin notice,
   // runtime context, a member's delta) is a system line, never the operator's blue bubble
   // their attachments ride on the row as the mapper read them (plan 4 Task 3)
+  // a message sent from the gravit box opens with its page tag (host/page-tag.js): the words alone are drawn, the tag kept as
+  // onScreen for the thread's Asked from caption - read from the text alone, so it holds with an empty store
   if (view.source === 'user' || view.source === undefined) {
-    return { ...b, from: 'you', kind: 'text', text: view.text ?? '', data: { mention: view.mention, ...(Array.isArray(view.attachments) ? { attachments: view.attachments } : {}) } };
+    const data = { mention: view.mention, ...(Array.isArray(view.attachments) ? { attachments: view.attachments } : {}) };
+    const tagged = parseTag(view.text);
+    if (tagged) {
+      const quoted = parseQuote(tagged.rest);
+      return { ...b, from: 'you', kind: 'text', text: quoted ? quoted.rest : tagged.rest, data: { ...data, onScreen: tagged.tag, ...(quoted ? { quote: quoted.quote } : {}) } };
+    }
+    return { ...b, from: 'you', kind: 'text', text: view.text ?? '', data };
   }
   if (view.source === 'telegram') return phoneMessage(b, view);
   if (view.source === 'task' && TASK_FORMS.has(view.form)) return taskMessage(b, view);
@@ -220,7 +287,7 @@ function bubble(view, speaker) {
 }
 
 // a task's message (one-entry plan 2, the face's src/task-*.ts): a report relayed into the conversation, and in a worker its
-// brief, a steer Gravit relayed, a recovery note, a stop. A report's head `[task · <title> · <status>]` gives the title (the
+// brief, a steer gravit relayed, a recovery note, a stop. A report's head `[task · <title> · <status>]` gives the title (the
 // text up to the head's last ` · `) and its fenced body; a brief loses the footer the face appends after its last `---` line
 const TASK_FORMS = new Set(['report', 'brief', 'steer', 'recovery', 'stopped']);
 const RELAY_HEAD = '[task · ';
@@ -283,10 +350,11 @@ function phoneMessage(b, view) {
   const words = typeof view.said === 'string' ? view.said : PROVENANCE.test(first) ? rest.join('\n') : text;
   return { ...b, from: 'you', kind: 'text', text: words, data: { source: 'telegram', ...(typeof view.network === 'string' ? { network: view.network } : {}) } };
 }
-// a firing of the face's clock (`schedule`) or an alert of its watch (`alert`), noted into the conversation
-// (src/conversation.ts noteMessage): its head `[schedule · <order> · <date>]` / `[alert · <symbol> · <label>]` left out,
+// a firing of the face's clock (`schedule`), an alert of its watch (`alert`) or a routine's report (`routine`), noted into
+// the conversation (src/conversation.ts noteMessage): its head `[schedule · <order> · <date>]` / `[alert · <symbol> · <label>]`
+// / `[routine · <name> · <date>]` left out,
 // its body out of the `desk-data` fence; the fields the mapper kept, by name
-const DESK_FIELDS = ['order', 'firing', 'date', 'alert', 'symbol'];
+const DESK_FIELDS = ['order', 'firing', 'date', 'alert', 'symbol', 'routine', 'key'];
 function deskMessage(view) {
   const line = view.line;
   const lines = (view.text ?? '').split('\n');

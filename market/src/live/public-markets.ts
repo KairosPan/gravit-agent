@@ -129,9 +129,9 @@
  *   Stock Tokens        GET api.robinhood.com/rhj/assets and /rhj/prices/{symbol}, the reads robinhood.ts makes: each token, and its own bid
  *                       and ask in dollars per token (tokenBid, tokenAsk). The listing itself is only read: the tokens trade from a
  *                       connected wallet on Robinhood Chain, against USDG through LI.FI (dex.ts), where the wallet's own rows offer them
- *   US stocks           Cboe's own delayed quotes (public-stocks.ts): GET cdn-api.cboe.com/api/global/delayed_quotes/quotes/{symbol}.json,
- *                       fifteen minutes behind the market, its symbol book for a search, its intraday minutes and daily closes for a
- *                       history. Read-only: a US stock trades at a connected broker (Alpaca, Robinhood) or in a paper account
+ *   US stocks           real-time quotes from Robinhood or Nasdaq, else Nasdaq's last close (public-stocks.ts); price history from Robinhood,
+ *                       then Nasdaq (history-stocks.ts); Nasdaq Trader's symbol directory (us-directory.ts, www.nasdaqtrader.com) for a
+ *                       search. Cboe is no longer read. Read-only: a US stock trades at a connected broker (Alpaca, Robinhood) or in a paper account
  *   xStocks, Ondo       tokenised shares priced where they trade without a key (public-rwa.ts): an xStock at Gate's spot ticker
  *                       (api.gateio.ws /api/v4/spot/tickers), with xStocks' own trading state (api.xstocks.fi); an Ondo Stock as LI.FI
  *                       prices it (li.quest /v1/token). Each carries its issuer's own words, as the wallet's rows do (dex.ts)
@@ -281,8 +281,8 @@ export interface PublicSource {
   /** why nothing is traded through this listing itself, when nothing is (Stock Tokens: they trade from a connected wallet's own rows) */
   readOnly?: string | undefined;
   listings(o: ListingsQuery): Promise<Listing[] | Refusal>;
-  /** ONE MARKET'S LINE asked alone, by its own symbol, where the source can answer one market without a search — the US stocks line: one GET
-   * of Cboe at most, where a search of a short ticker reads forty (public-stocks.ts) — or null where it lists no such market now. A paper
+  /** ONE MARKET'S LINE asked alone, by its own symbol, where the source can answer one market without a search — the US stocks line: one read
+   * of the line's sources at most, where a search of a short ticker reads forty (public-stocks.ts) — or null where it lists no such market now. A paper
    * account prices a market it knows by it (live/paper.ts Pricer.find) */
   line?(symbol: string): Promise<Listing | null | Refusal>;
   /** the source's own reader of the markets someone is looking at now, in the venues' streams' shape (the US stocks line's background
@@ -336,13 +336,13 @@ export interface PublicDeps {
 }
 
 /** the only hosts a public source's own GETs go to (Hyperliquid's info endpoint, a POST, has its own guard: hyperliquidInfo): the event
- * venues, Robinhood's, Cboe's delayed-quote CDN, xStocks' and LI.FI's (public-stocks.ts, public-rwa.ts), Coinbase Exchange's, for a pair's
+ * venues, Robinhood's, xStocks' and LI.FI's (public-stocks.ts, public-rwa.ts), Coinbase Exchange's, for a pair's
  * long price history only (live/history-crypto.ts), then the eight pre-IPO perpetuals'
  * venues (Binance's USDⓈ-M futures host and Bybit's v5 host the last two; Gate's host serves the xStocks tickers too), then the US stocks'
  * real-time quotes and charts (Nasdaq's, us-quotes.ts) and Nasdaq's per-symbol news feeds (www.nasdaq.com, news.ts, before the last two).
  * Polymarket's Data API (beside its CLOB) is asked for its latest trades only, keyless.
  * Polymarket US's public gateway is its keyless market data only: its signed API (api.polymarket.us) is never asked from here */
-export const PUBLIC_HOSTS: readonly string[] = ["external-api.kalshi.com", "gamma-api.polymarket.com", "clob.polymarket.com", "data-api.polymarket.com", "gateway.polymarket.us", "api.robinhood.com", "api.nasdaq.com", "cdn-api.cboe.com", "api.xstocks.fi", "li.quest", "api.exchange.coinbase.com", "www.okx.com", "api.gateio.ws", "futures.kraken.com", "www.deribit.com", "api-futures.kucoin.com", "contract.mexc.com", "www.nasdaq.com", "fapi.binance.com", "api.bybit.com"];
+export const PUBLIC_HOSTS: readonly string[] = ["external-api.kalshi.com", "gamma-api.polymarket.com", "clob.polymarket.com", "data-api.polymarket.com", "gateway.polymarket.us", "api.robinhood.com", "api.nasdaq.com", "www.nasdaqtrader.com", "api.xstocks.fi", "li.quest", "api.exchange.coinbase.com", "www.okx.com", "api.gateio.ws", "futures.kraken.com", "www.deribit.com", "api-futures.kucoin.com", "contract.mexc.com", "www.nasdaq.com", "fapi.binance.com", "api.bybit.com"];
 const KALSHI = "https://external-api.kalshi.com/trade-api/v2";
 const GAMMA = "https://gamma-api.polymarket.com";
 const CLOB = "https://clob.polymarket.com";
@@ -424,7 +424,7 @@ export function fixedHosts(http: Http, hosts: readonly string[], timeoutMs: numb
       throw new Error("not a URL: not asked");
     }
     if (u.protocol !== "https:" || u.username || u.password || u.port || !hosts.includes(u.hostname) || (init.method ?? "GET") !== "GET" || init.body !== undefined) throw new Error(`${u.protocol}//${u.host} is not asked: a public market is read with a GET from ${hosts.join(", ")} only`);
-    return http(url, { method: "GET", headers: { accept: "application/json", ...(init.headers ?? {}) }, timeoutMs: Math.min(init.timeoutMs ?? timeoutMs, timeoutMs) });
+    return http(url, { method: "GET", headers: { accept: "application/json", ...(init.headers ?? {}) }, timeoutMs: Math.min(init.timeoutMs ?? timeoutMs, timeoutMs), ...(init.maxText !== undefined ? { maxText: init.maxText } : {}) });
   };
 }
 
@@ -2092,6 +2092,9 @@ export function tradeXyzPublic(deps: PublicDeps = {}): PublicSource {
   const keep = keeper<Listing[]>(clock, KEEP_MS);
   const filed = keeper<Map<string, string>>(clock, LIST_MS);
   let shown: { of: number; total: number } | undefined;
+  /** the last categories an answer carried: a later refusal reads them, so no market falls off its tab */
+  let lastCats: Map<string, string> | undefined;
+  let catsMissing = false;
   const categories = () => filed("categories", async () => {
     const body = await hlAsk(info, id, name, { type: "perpCategories" });
     if (isRefusal(body)) return body;
@@ -2100,11 +2103,16 @@ export function tradeXyzPublic(deps: PublicDeps = {}): PublicSource {
       const [coin, category] = [str(list(pair)[0]), str(list(pair)[1])];
       if (coin?.startsWith("xyz:") && category) out.set(coin, category);
     }
+    // an answer that names no xyz market (empty, not a list) is no read: the kept categories stay
+    if (!out.size) return no("E_VENUE_REJECTED", { venue: id, message: `${name} answered without its categories` });
+    lastCats = out;
     return out;
   });
   const load = (): Promise<Listing[] | Refusal> => keep("xyz", async () => {
-    const [body, cats] = await Promise.all([hlAsk(info, id, name, { type: "metaAndAssetCtxs", dex: "xyz" }), categories()]);
+    const [body, read] = await Promise.all([hlAsk(info, id, name, { type: "metaAndAssetCtxs", dex: "xyz" }), categories()]);
     if (isRefusal(body)) return body;
+    const cats = isRefusal(read) ? lastCats : read;
+    catsMissing = cats === undefined;
     const answer = list(body);
     const meta = rec(answer[0]);
     const universe = list(meta.universe);
@@ -2121,7 +2129,7 @@ export function tradeXyzPublic(deps: PublicDeps = {}): PublicSource {
       const coin = str(u.name);
       if (!coin?.startsWith("xyz:") || coin.length <= 4 || !HL_COIN.test(coin) || u.isDelisted === true) return;
       const base = coin.slice(4);
-      const category = isRefusal(cats) ? undefined : cats.get(coin);
+      const category = cats?.get(coin);
       const mark = preIpoOf("hyperliquid", category !== undefined ? { category } : {}, base, coin);
       const price = pos(c.midPx) ?? pos(c.markPx);
       const day = since(price, pos(c.prevDayPx));
@@ -2152,7 +2160,7 @@ export function tradeXyzPublic(deps: PublicDeps = {}): PublicSource {
   const funding = hyperliquidFunding(info, id, name, form, deps.pace ?? hostLane);
   return {
     id, name, kind: "exchange", ...HL_TRADE,
-    reset: () => { keep.clear(); filed.clear(); bars.clear(); depth.clear(); funding.clear(); },
+    reset: () => { keep.clear(); filed.clear(); lastCats = undefined; catsMissing = false; bars.clear(); depth.clear(); funding.clear(); },
     async listings(o) {
       const all = await load();
       if (isRefusal(all)) return all;
@@ -2166,7 +2174,10 @@ export function tradeXyzPublic(deps: PublicDeps = {}): PublicSource {
       return isRefusal(all) ? all : all.find((m) => m.symbol.toUpperCase() === symbol.trim().toUpperCase()) ?? null;
     },
     candles: bars, book: depth.book, trades: depth.trades, fundingHistory: funding.history,
-    notes: (o) => !o.q?.trim() && shown ? [`${name}: ${shown.of} of ${shown.total} active xyz perpetuals shown · contracts on Hyperliquid, not ownership of their underlying assets.`] : [],
+    notes: (o) => [
+      ...(!o.q?.trim() && shown ? [`${name}: ${shown.of} of ${shown.total} active xyz perpetuals shown · contracts on Hyperliquid, not ownership of their underlying assets.`] : []),
+      ...(catsMissing ? [`${name}: its categories did not answer, so its markets are under no tab now; a search still finds them.`] : []),
+    ],
   };
 }
 
@@ -2840,7 +2851,7 @@ export function hyperliquidPreIpoPublic(deps: PublicDeps = {}): PublicSource {
 }
 
 /** every public source, in the order the Markets screen asks them: the exchanges (PUBLIC_EXCHANGES unless others are named), Kalshi,
- * Polymarket, Polymarket US, Hyperliquid's perpetuals, trade.xyz, US stocks (real-time public quotes, Cboe's delayed ones behind them), Robinhood's Stock Tokens, xStocks at Gate, Ondo
+ * Polymarket, Polymarket US, Hyperliquid's perpetuals, trade.xyz, US stocks (real-time public quotes, Nasdaq's last close behind them), Robinhood's Stock Tokens, xStocks at Gate, Ondo
  * Stocks as LI.FI prices them, the eight exchanges' pre-IPO perpetuals and Hyperliquid's HIP-3 ones. The stocks come before the Stock
  * Tokens: a paper account lists a symbol by the first source that names it (paper.ts), and "NVDA" there is the share, not Robinhood's
  * token of it. Made once and kept: what each keeps lives in it */

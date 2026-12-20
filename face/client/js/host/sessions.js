@@ -12,7 +12,7 @@ const str = v => (typeof v === 'string' && v !== '' ? v : undefined);
 const presetOf = s => str(s.agentPreset) ?? str(s.projections?.values?.agentPreset);
 const roomMembers = room => (room && typeof room === 'object' && room.members && typeof room.members === 'object' ? Object.keys(room.members) : []);
 
-// group once the room projection says so or the fold found members; a bot preset is the bot's home; else Gravit's
+// group once the room projection says so or the fold found members; a bot preset is the bot's home; else gravit's
 export function kindOf(summary, room, foldIds = []) {
   if ((room && room.kind === 'room') || foldIds.length > 0) return 'group';
   const preset = presetOf(summary);
@@ -31,6 +31,8 @@ export function conversationOf(summary, ctx, fold = { ids: [], sessions: [] }) {
     title: str(summary.projections?.values?.title) ?? t('list.untitled'),
     kind, members, memberSessions: fold.sessions,
     channel: ctx.channelOf?.(id) ?? null,
+    // the strategy the face named from the session's cwd (channels.json `strategies`): History's and search's label
+    strategy: ctx.strategyOf?.(id) ?? null,
     // archived by the host (channels.json) or by the face (sessions-meta.json); only the face's can be undone
     archived: ctx.hostArchived?.has(id) ? 'host' : ctx.archived?.has(id) ? 'face' : false,
     preset,
@@ -68,10 +70,21 @@ export function childRowsOf(items) {
 // the host moved it after the operator last looked
 export const unreadOf = conv => conv.updatedAt > (conv.lastSeen ?? 0);
 
+// the screens that show no conversation of their own: the gravit box stands on them once the conversation is known (a
+// strategy's record is the Desk's, under its Memory position)
+export const BOX_SCREENS = new Set(['desk', 'markets', 'trade', 'discover', 'plugin', 'account']);
+export function boxShown(state) {
+  const conv = state.tasks?.conversation;
+  return typeof conv === 'string' && conv !== '' && BOX_SCREENS.has(state.route.screen);
+}
+// the box stands here and the operator has it open: it reads the conversation
+export const boxOpenHere = state => boxShown(state) && state.boxOpen === true;
+
 // the session a route reads (plan 2 of one entry): the conversation on Messages (none while an old link there waits to land),
-// the task's or the history session's on theirs; none on any other screen
+// the task's or the history session's on theirs, the conversation in the open gravit box; none on any other screen
 export function onScreenId(state) {
   const r = state.route;
+  if (boxOpenHere(state)) return state.tasks.conversation;
   if (r.screen === 'messages') return r.id || r.channel ? null : state.tasks?.conversation ?? null;
   return (r.screen === 'task' || r.screen === 'history') && r.id ? r.id : null;
 }

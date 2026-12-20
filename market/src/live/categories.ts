@@ -65,6 +65,99 @@ export function perpCategoryTab(category?: string): TabId | undefined {
   return ["crypto", "stocks", "indices", "commodities", "fx"].includes(word) ? word as TabId : undefined;
 }
 
+/** WHAT A ROW IS, three ways (classOf): the underlying it stands for (its asset), how it is held (its form) and, for shares and indices,
+ * the market they are listed in (its region). An asset the row does not say — a perpetual whose source gives no known category — is none,
+ * never a guess. In the order the screen shows them. */
+export type AssetId = "crypto" | "stocks" | "indices" | "commodities" | "compute" | "fx" | "preipo" | "macro";
+export const ASSET_IDS: readonly AssetId[] = ["crypto", "stocks", "indices", "commodities", "compute", "fx", "preipo", "macro"];
+export type FormId = "spot" | "perp" | "token" | "event" | "option";
+export const FORM_IDS: readonly FormId[] = ["spot", "perp", "token", "event", "option"];
+export type RegionId = "us" | "cn" | "hk" | "jp" | "kr" | "tw" | "in" | "eu";
+export const REGION_IDS: readonly RegionId[] = ["us", "cn", "hk", "jp", "kr", "tw", "in", "eu"];
+
+/** the share and index perpetuals whose underlying has no US listing (an ADR or a US-listed ETF counts as US: BABA, TSM, ASML, EWJ), by
+ * their upper-case base without its `xyz:` namespace, with the region it is listed in; null is a private company, which carries no region.
+ * Judged from trade.xyz's 112 stocks and indices coins in Hyperliquid's perpCategories, read once on 2026-11-19
+ * (market/test/fixtures/xyz-equity-categories.json); a private company counts only when it is not American. Korea, Japan, India, China A,
+ * then the private ones */
+export const NON_US_REGIONS: ReadonlyMap<string, RegionId | null> = new Map<string, RegionId | null>([
+  ["SMSN", "kr"], ["SKHX", "kr"], ["SKHY", "kr"], ["HYUNDAI", "kr"], ["KR200", "kr"],
+  ["SOFTBANK", "jp"], ["KIOXIA", "jp"], ["IBIDEN", "jp"], ["JP225", "jp"],
+  ["RELIANCE", "in"], ["NIFTY", "in"],
+  ["CAMBRICON", "cn"], ["GIGADEV", "cn"],
+  ["CXMT", null], ["MINIMAX", null], ["SHEIN", null], ["UNITREE", null], ["ZHIPU", null], ["JIO", null],
+]);
+
+export interface Classified {
+  asset?: AssetId | undefined;
+  form: FormId;
+  region?: RegionId | undefined;
+}
+
+/** an event's Kalshi series names its underlying where its category does not (KXBTCD is bitcoin, filed under Financials) */
+const CRYPTO_SERIES: ReadonlySet<string> = new Set(["KXBTCD"]);
+const INDEX_SERIES: ReadonlySet<string> = new Set(["KXINX", "KXNASDAQ100"]);
+const CRYPTO_WORDS: ReadonlySet<string> = new Set(["crypto", "crypto prices", "bitcoin", "ethereum"]);
+const INDEX_WORDS: ReadonlySet<string> = new Set(["indices", "indicies"]);
+const COMMODITY_WORDS: ReadonlySet<string> = new Set(["commodities", "oil", "gold"]);
+
+/** a question about one of Ornn's compute price indices ("Will the Ornn H100 Index hit $2.25 …"): compute, whatever category the venue files it under */
+const ORNN_INDEX = /\bOrnn\b[^?]{0,40}\bIndex\b/i;
+
+/** a row's asset, form and region, from what the row already carries: its kind, key, base, category and event (structural, so this file
+ * imports nothing from explore.ts) */
+export function classOf(i: { key: string; kind: string; name?: string | undefined; base?: string | undefined; category?: string | undefined; event?: { id: string } | undefined }): Classified {
+  switch (i.kind) {
+    case "coin":
+      return { asset: "crypto", form: "spot" };
+    case "stock":
+      return { asset: "stocks", form: "spot", region: "us" };
+    case "rwa":
+      return { asset: "stocks", form: "token", region: "us" };
+    case "ashare":
+      return { asset: "stocks", form: "spot", region: "cn" };
+    case "share": {
+      const region = REGION_IDS.find((id) => i.key.startsWith(`${id}:`));
+      return { asset: "stocks", form: "spot", ...(region ? { region } : {}) };
+    }
+    case "index": {
+      const region = REGION_IDS.find((id) => i.key.startsWith(`ix:${id}:`));
+      return { asset: "indices", form: "spot", ...(region ? { region } : {}) };
+    }
+    case "computeIndex":
+      return { asset: "compute", form: "spot" };
+    case "perp": {
+      const tab = i.key.startsWith("preipo:") ? "preipo" : perpCategoryTab(i.category);
+      const asset = ASSET_IDS.find((id) => id === tab);
+      if (asset === undefined) return { form: "perp" };
+      if (asset !== "stocks" && asset !== "indices") return { asset, form: "perp" };
+      const base = String(i.base ?? "");
+      const bare = base.slice(base.indexOf(":") + 1).toUpperCase();
+      const region = NON_US_REGIONS.has(bare) ? NON_US_REGIONS.get(bare) : "us";
+      return { asset, form: "perp", ...(region ? { region } : {}) };
+    }
+    case "event": {
+      const word = typeof i.category === "string" ? normalWords(i.category) : "";
+      const series = i.key.startsWith("kalshi:") ? (i.event?.id ?? i.key.slice("kalshi:".length)).split("-")[0]!.toUpperCase() : "";
+      if (ORNN_INDEX.test(i.name ?? "")) return { asset: "compute", form: "event" };
+      if (isIpoCategory([i.category])) return { asset: "preipo", form: "event" };
+      if (CRYPTO_SERIES.has(series) || CRYPTO_WORDS.has(word)) return { asset: "crypto", form: "event" };
+      if (INDEX_SERIES.has(series) || INDEX_WORDS.has(word)) return { asset: "indices", form: "event", region: "us" };
+      if (COMMODITY_WORDS.has(word)) return { asset: "commodities", form: "event" };
+      return { asset: "macro", form: "event" };
+    }
+    case "optionChain": {
+      // an option chain row carries its underlying's class as its category word: crypto, or stocks (a US share or ETF)
+      const word = typeof i.category === "string" ? normalWords(i.category) : "";
+      if (word === "crypto") return { asset: "crypto", form: "option" };
+      if (word === "stocks") return { asset: "stocks", form: "option", region: "us" };
+      return { form: "option" };
+    }
+    default:
+      return { form: "spot" };
+  }
+}
+
 /** what the table says of a word: shown as a row's category, the event left out, or the venue's plumbing */
 export type CategoryRole = "shown" | "excluded" | "plumbing";
 

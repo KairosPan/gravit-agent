@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { joinExplore } from '../../client/js/host/explore-join.js';
-import { rowsOf, pageOf } from '../../client/js/host/market-view.js';
+import { rowsOf, pageOf, exploreQueryOf } from '../../client/js/host/market-view.js';
 import { renderMarketsScreen } from '../../client/js/render/markets.js';
 import { emptyState } from '../../client/js/data/empty.js';
 import { spoken } from './helpers/spoken.js';
@@ -269,7 +269,9 @@ test('focused unavailable markets retain read-only public data, including paper 
       }
       assert.equal(got.at[1].canTrade, true, 'the allowed paper line is unchanged');
       const state = emptyState();
-      state.markets = { ...state.markets, scope, explore: { all: { status: 'ready', data: joined } } };
+      // drawn under a tab, as its read for the query the screen asks
+      const tabbed = { ...state.markets, tab: scope === 'xyz' ? 'stocks' : 'crypto', source: 'all' };
+      state.markets = { ...tabbed, explore: { [tabbed.tab]: { status: 'ready', data: joined, query: exploreQueryOf(tabbed) } } };
       const renderedRow = rowsOf(state.markets)[0];
       const page = pageOf(state.markets, state.account, key);
       assert.deepEqual([renderedRow.priced.changePct, renderedRow.priced.volume, page.priced.changePct, page.priced.volume], [-5, 1_234_567, -5, 1_234_567]);
@@ -294,4 +296,111 @@ test('focused unavailable markets retain read-only public data, including paper 
 test('More keeps excluding an unavailable public market', () => {
   const market = body([row('coin:BTC', [pub('kraken', 'BTC/USD', 'live:exchange:kraken')])]);
   assert.deepEqual(keys(joinExplore(market, body([]), { scope: 'more', here: [{ connector: 'live:exchange:kraken', verdict: 'not-served' }] })), []);
+});
+
+// By underlying (markets-by-underlying Task 5): a source list on the class path (asset, form or region asked, or two sources
+// or more) keeps each half's lines of the listed sources only; the old params keep the join as it was.
+test('a source list keeps the public lines of its sources only', () => {
+  const market = body([
+    row('event:A', [pub('kalshi', 'A-YES', 'live:kalshi'), pub('polymarket-us', 'A-YES', 'live:polymarket-us')], { kind: 'event' }),
+    row('event:B', [pub('polymarket-us', 'B-YES', 'live:polymarket-us')], { kind: 'event' }),
+    row('event:C', [pub('polymarket', 'C-YES', 'live:polymarket')], { kind: 'event' }),
+  ]);
+  const joined = joinExplore(market, body([]), { asset: 'predictions', source: 'kalshi,polymarket' });
+  assert.deepEqual(keys(joined), ['event:A', 'event:C'], 'a row whose only line was polymarket-us goes');
+  assert.deepEqual(linesOf(joined, 'event:A'), ['kalshi|A-YES'], "polymarket-us's public line is dropped");
+  // two sources with no class are the class path too
+  assert.deepEqual(keys(joinExplore(market, body([]), { source: 'kalshi,polymarket' })), ['event:A', 'event:C']);
+  // one source on the old params (no scope) keeps the join as it was: every line
+  assert.deepEqual(keys(joinExplore(market, body([]), { source: 'kalshi' })), ['event:A', 'event:B', 'event:C']);
+});
+
+test('a connected line is kept when its venue or its publicSource is listed', () => {
+  const market = body([row('coin:BTC', [pub('kalshi', 'BTC-YES', 'live:kalshi')])]);
+  const connected = body([
+    row('coin:BTC', [con('paper-1', 'BTC/USDT', { paper: true, publicSource: 'kalshi' }), con('okx-1', 'BTC/USDT')]),
+    row('coin:ETH', [con('okx-1', 'ETH/USDT')]),
+    row('coin:SOL', [con('kalshi', 'SOL/USD')]),
+  ]);
+  const joined = joinExplore(market, connected, { form: 'perp', source: 'kalshi,polymarket' });
+  assert.deepEqual(linesOf(joined, 'coin:BTC'), ['kalshi|BTC-YES', 'paper-1|BTC/USDT'], 'the paper line stays by its publicSource, okx-1 goes');
+  assert.deepEqual(linesOf(joined, 'coin:SOL'), ['kalshi|SOL/USD'], 'a connected line stays by its own venue id');
+  assert.equal(joined.items.some(i => i.key === 'coin:ETH'), false, 'a connected row left with no line goes');
+});
+
+test('under All sources the list rules the public lines alone: every connected line of the class stays', () => {
+  const market = body([row('coin:BTC', [pub('hyperliquid', 'BTC-PERP', 'live:hyperliquid'), pub('okx-preipo', 'BTC-PERP', 'live:okx')])]);
+  const connected = body([row('coin:BTC', [con('my-broker', 'BTC/USD')]), row('coin:ETH', [con('my-broker', 'ETH/USD', { publicSource: 'somewhere' })])]);
+  const all = joinExplore(market, connected, { asset: 'crypto', source: 'hyperliquid,coinbase', allSources: true });
+  assert.deepEqual(linesOf(all, 'coin:BTC'), ['my-broker|BTC/USD', 'hyperliquid|BTC-PERP'], 'a public line outside the list goes; the connected one stays');
+  assert.deepEqual(linesOf(all, 'coin:ETH'), ['my-broker|ETH/USD'], 'venue and publicSource outside the list, kept');
+  // Main (no allSources): the same connected lines go
+  const main = joinExplore(market, connected, { asset: 'crypto', source: 'hyperliquid' });
+  assert.deepEqual(linesOf(main, 'coin:BTC'), ['hyperliquid|BTC-PERP']);
+  assert.equal(main.items.some(i => i.key === 'coin:ETH'), false);
+});
+
+test('no source keeps every line, connected and public', () => {
+  const market = body([row('coin:BTC', [pub('okx', 'BTC/USDT', 'live:exchange:okx'), pub('kraken', 'BTC/USD', 'live:exchange:kraken')])]);
+  const connected = body([row('coin:BTC', [con('paper-1', 'BTC/USDT', { paper: true })]), row('coin:ETH', [con('okx-1', 'ETH/USDT')])]);
+  const joined = joinExplore(market, connected, { asset: 'crypto', source: '' });
+  assert.deepEqual(keys(joined), ['coin:BTC', 'coin:ETH']);
+  assert.deepEqual(linesOf(joined, 'coin:BTC'), ['okx|BTC/USDT', 'kraken|BTC/USD', 'paper-1|BTC/USDT']);
+  assert.deepEqual(linesOf(joined, 'coin:ETH'), ['okx-1|ETH/USDT']);
+});
+
+test('Biggest moves orders events by the size of their cent change', () => {
+  const ev = (key, change24h, volumeUsd24h) => row(key, [pub('kalshi', `${key}-YES`, 'live:kalshi')], { kind: 'event', change24h, volumeUsd24h, tabs: ['all', 'predictions'] });
+  const market = body([ev('event:small', 0.01, 3_000), ev('event:up', 0.05, 2_000), ev('event:down', -0.09, 1_000)]);
+  const joined = joinExplore(market, body([]), { asset: 'predictions', sort: 'movers', source: 'kalshi' });
+  assert.deepEqual(keys(joined), ['event:down', 'event:up', 'event:small']);
+  // the old params order as before: an event has no percent move, so the busiest first
+  assert.deepEqual(keys(joinExplore(market, body([]), { tab: 'predictions', sort: 'movers' })), ['event:small', 'event:up', 'event:down']);
+});
+
+test('a query carries its asset, form, region and raw source list to the join', async () => {
+  const { orderOf } = await import('../../client/js/host/explore-halves.js');
+  assert.deepEqual(orderOf('asset=crypto&form=perp&region=us&source=kalshi%2Cpolymarket&sort=movers&limit=50'),
+    { tab: '', q: '', sort: 'movers', scope: '', source: 'kalshi,polymarket', asset: 'crypto', form: 'perp', region: 'us', limit: 50 });
+  assert.deepEqual(orderOf('tab=crypto&limit=12'), { tab: 'crypto', q: '', sort: '', scope: '', source: '', asset: '', form: '', region: '', limit: 12 });
+});
+
+// The class path browses named sources like the focused scopes (final review item 1): a connection that does not serve here
+// keeps its public lines read-only, and a connected venue speaks only for the rows it lists itself.
+test('the class path keeps an away source read-only, and the old params still drop it', () => {
+  const market = body([
+    row('event:A', [pub('kalshi', 'A-YES', 'live:kalshi')], { kind: 'event', tabs: ['all', 'predictions'] }),
+    row('event:B', [pub('polymarket', 'B-YES', 'live:polymarket')], { kind: 'event', tabs: ['all', 'predictions'] }),
+  ]);
+  const here = [{ connector: 'live:polymarket', verdict: 'close-only' }];
+  for (const opts of [{ asset: 'macro', source: 'kalshi,polymarket' }, { asset: 'predictions', source: 'polymarket' }, { source: 'kalshi,polymarket' }]) {
+    const joined = joinExplore(market, body([]), { ...opts, here });
+    assert.ok(keys(joined).includes('event:B'), `${JSON.stringify(opts)}: the close-only source's lines stay`);
+    const leg = joined.items.find(i => i.key === 'event:B').at[0];
+    assert.deepEqual([leg.venue, leg.public, leg.canTrade], ['polymarket', true, false]);
+    assert.equal(Object.hasOwn(leg, 'connectTo'), false, 'no connect-to-trade route for a source that does not serve here');
+    const kalshi = joined.items.find(i => i.key === 'event:A');
+    if (kalshi) assert.equal(kalshi.at[0].connectTo, 'kalshi', 'a serving source keeps its route');
+  }
+  // the old params, unscoped with one source or none: unchanged
+  assert.deepEqual(keys(joinExplore(market, body([]), { here })), ['event:A']);
+  assert.deepEqual(keys(joinExplore(market, body([]), { tab: 'predictions', source: 'polymarket', here })), ['event:A']);
+});
+
+test('on the class path a connected venue speaks only for the rows it lists, not the whole public source', () => {
+  const connector = 'live:hyperliquid-trade';
+  const market = body([
+    row('perp:BTC', [pub('hyperliquid', 'BTC-PERP', connector)], { tabs: ['all', 'crypto'] }),
+    row('perp:DOGE', [pub('hyperliquid', 'DOGE-PERP', connector)], { tabs: ['all', 'crypto'] }),
+    row('perp:xyz:GOLD', [pub('trade-xyz', 'xyz:GOLD-PERP', connector)], { tabs: ['all', 'commodities'] }),
+  ]);
+  const connected = body([row('perp:BTC', [con('hl-wallet', 'BTC/USDC:USDC', { publicSource: 'hyperliquid' })], { tabs: ['all', 'crypto'] })]);
+  const venues = [{ id: 'hl-wallet', connector, paper: false }];
+  const crypto = joinExplore(market, connected, { asset: 'crypto', source: 'hyperliquid', venues });
+  assert.deepEqual(keys(crypto), ['perp:BTC', 'perp:DOGE'], 'a public perp the wallet does not list stays');
+  assert.deepEqual(linesOf(crypto, 'perp:BTC'), ['hl-wallet|BTC/USDC:USDC'], 'the wallet speaks for the row it lists');
+  const commodities = joinExplore(market, connected, { asset: 'commodities', source: 'trade-xyz', venues });
+  assert.deepEqual(keys(commodities), ['perp:xyz:GOLD']);
+  // the old params, unscoped: a connected venue speaks for its whole connection, as before
+  assert.deepEqual(keys(joinExplore(market, connected, { venues })), ['perp:BTC']);
 });

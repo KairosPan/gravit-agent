@@ -1,35 +1,58 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { isRefusal, type Refusal } from "../../src/core/errors.ts";
-import { fromEt, usClock } from "../../src/calendar.ts";
+import { etDate, fromEt, usClock } from "../../src/calendar.ts";
 import { PUBLIC_HOSTS, publicSources, type Listing } from "../../src/live/public-markets.ts";
-import { CBOE_DELAY_MS, CBOE_FROM, cboeQuoteInSession, cboeTimeMs, DAY_CHANGE_FROM_CBOE, ROBINHOOD_OVERNIGHT, US_SHARES, US_STOCKS_LINE, US_STOCKS_NAME, US_STOCKS_READ_ONLY, usLineAt, usStocksPublic } from "../../src/live/public-stocks.ts";
+import { CBOE_DELAY_MS, CBOE_FROM, CLOSE_WAIT_MS, cboeQuoteInSession, DIR_WAIT_MS, LISTING_MS, NASDAQ_CLOSE_FROM, ROBINHOOD_OVERNIGHT, US_CLOSE_DELAY_MS, US_SHARES, US_STOCKS_LINE, US_STOCKS_NAME, US_STOCKS_READ_ONLY, usLineAt, usStocksPublic } from "../../src/live/public-stocks.ts";
 import type { Candle, CandlePage } from "../../src/live/trade.ts";
 import type { Http, HttpReply } from "../../src/live/types.ts";
 import { NASDAQ_FROM, ROBINHOOD_FROM, ROBINHOOD_OVERNIGHT as OVERNIGHT_IN_QUOTES, ROBINHOOD_PRICES, RT_WAIT_MS } from "../../src/live/us-quotes.ts";
+import { NASDAQ_TRADER } from "../../src/live/us-directory.ts";
+import { RH_ASSETS } from "../../src/live/us-tokens.ts";
 import { json, network } from "./live-public-markets-fixtures.ts";
 
-/** US STOCKS WITHOUT A KEY (live/public-stocks.ts): real-time quotes from Robinhood or Nasdaq where they answer, Cboe's own delayed quotes
- * where neither does, read through a stand-in network that answers the shapes each source answered — Cboe on 2026-10-13 (quotes, the
- * symbol book, today's minutes, the daily closes), Robinhood's /rhj/prices and Nasdaq's info and chart on 2026-10-14 (live/us-quotes.ts
- * and its test say what each is). The first tests are Cboe's own, the fallback: there Robinhood's answer quotes none of the shares asked
- * and Nasdaq says of each "Symbol not exists.", as both did of a symbol they do not know. Nothing leaves the process. */
+/** US STOCKS WITHOUT A KEY (live/public-stocks.ts): real-time quotes from Robinhood or Nasdaq where they answer, Nasdaq's last regular close
+ * (its daily bars asked by dates, live/us-closes.ts) where neither does, read through a stand-in network that answers the shapes each
+ * source answered — Robinhood's /rhj/prices and Nasdaq's info and chart on 2026-10-14, Nasdaq's daily bars on 2026-11-23 (the AAPL fixture,
+ * and the same shape for the other shares), Cboe's minutes and daily history on 2026-10-13 (price history only: no price is asked of Cboe)
+ * (live/us-quotes.ts and its test say what each is). The first tests are the close's own, the fallback: there Robinhood's answer quotes none
+ * of the shares asked and Nasdaq says of each "Symbol not exists.", as both did of a symbol they do not know. Nothing leaves the process. */
 type Rec = Record<string, unknown>;
-/** Tuesday 13 October 2026, 10:30 New York: the regular session is under way, and a quote fifteen minutes behind is from inside it */
+/** Tuesday 13 October 2026, 10:30 New York: the regular session is under way; the last regular close is Monday 12 October's */
 const NOW = fromEt(2026, 10, 13, 10, 30);
 const STAMP = "2026-10-13 14:30:46";
-const quoteOf = (symbol: string, price: number, extra: Rec = {}) =>
-  json({ timestamp: STAMP, data: { symbol, security_type: "stock", exchange_id: 2, current_price: price, price_change: 0.84, price_change_percent: 0.2464, bid: price - 0.05, ask: price + 0.06, bid_size: 1280, ask_size: 80, open: price + 2.9, high: price + 6.3, low: price - 0.7, close: price, prev_day_close: price - 0.84, volume: 6877536, iv30: 26.691, last_trade_time: "2026-10-13T10:15:44", tick: "up", ...extra }, symbol });
 const NOT_LISTED = { status: 403, body: undefined, text: '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>' };
-const BOOK = json({ timestamp: "2026-10-13 13:00:03", data: [{ name: "A", company_name: "Agilent Technologies Inc" }, { name: "A2RZ1", company_name: "Adjusted Interest Rate Russell 2000 Total Return Futures" }, { name: "AAPL", company_name: "Apple Inc" }, { name: "APP", company_name: "AppLovin Corp" }, { name: "NVDA", company_name: "NVIDIA Corp" }, { name: "BRK.B", company_name: "Berkshire Hathaway Inc" }, { name: "JPM", company_name: "JPMorgan Chase & Co" }, { name: "^SPX", company_name: "S&P 500 INDEX" }, { name: "SPY", company_name: "SPDR S&P 500 ETF Trust" }] });
-const routes = (): Array<[string, ReturnType<typeof json> | ((url: string) => ReturnType<typeof json>)]> => [
-  ["/quotes/AAPL.json", quoteOf("AAPL", 341.81)],
-  ["/quotes/NVDA.json", quoteOf("NVDA", 180.5)],
-  ["/quotes/APP.json", quoteOf("APP", 400)],
-  ["/quotes/BRK.B.json", quoteOf("BRK.B", 520.11)],
-  ["/quotes/_SPX.json", quoteOf("^SPX", 7810.31, { security_type: "index" })],
-  ["/quotes/ZZZZ.json", NOT_LISTED],
+/** Nasdaq Trader's symbol directory (live/us-directory.ts) and Robinhood's token names (live/us-tokens.ts), as cut from the files they
+ * served on 2026-11-23: the market's book of tickers, their companies' names, and the names a Robinhood quote is checked against */
+const fixture = (name: string) => readFileSync(new URL(`../fixtures/us-stocks/${name}`, import.meta.url), "utf8");
+const NASDAQ_LISTED = fixture("nasdaqlisted.txt");
+const OTHER_LISTED = fixture("otherlisted.txt");
+const TOKEN_NAMES = json(JSON.parse(fixture("rh-token-names.json")));
+/** Nasdaq's daily bars for AAPL asked by dates on Monday 2026-11-23 at 21:58 New York: 11/19 at 349.21, 11/20 at 342.56, 11/23 at 349.08 */
+const AAPL_DAYS = json(JSON.parse(fixture("chart-AAPL-daily.json")));
+/** a text answer, as the directory's files are read (whole, not as JSON) */
+const textReply = (text: string): HttpReply => ({ status: 200, body: undefined, text });
+/** the directory's two files and the token names, as routes; another nasdaqlisted text (its header kept) where a test needs other rows */
+const dirRoutes = (nasdaqListed = NASDAQ_LISTED, otherListed = OTHER_LISTED): Array<[string, HttpReply]> => [["/SymDir/nasdaqlisted.txt", textReply(nasdaqListed)], ["/SymDir/otherlisted.txt", textReply(otherListed)], ["/rhj/assets", TOKEN_NAMES]];
+const dirSent = (net: { sent: Array<{ url: string }> }) => net.sent.filter((s) => s.url.startsWith(NASDAQ_TRADER)).map((s) => s.url);
+/** Nasdaq's daily bars for a share, in the AAPL fixture's shape: each day [M/D/YYYY, close] */
+const daysOf = (symbol: string, closes: Array<[string, number]>): HttpReply =>
+  json({ data: { symbol, company: `${symbol} Common Stock`, chart: closes.map(([d, c]) => ({ z: { high: String(c + 2), low: String(c - 2), open: String(c - 1), close: String(c), volume: "40,000,000", dateTime: d, value: String(c) }, x: 0, y: c })) }, message: null, status: { rCode: 200, bCodeMessage: null, developerMessage: null } });
+/** the share a Nasdaq URL is for */
+const symOf = (url: string) => decodeURIComponent(url.split("/quote/")[1]!.split("/")[0]!);
+/** a route answering Nasdaq's daily bars (a chart asked by dates) from a table; a share not in it, Nasdaq's "Symbol not exists." */
+const days = (table: Record<string, HttpReply>): [string, (url: string) => HttpReply] => ["fromdate=", (url) => table[symOf(url)] ?? NQ_NONE];
+/** October's daily bars: Friday 9th, Monday 12th, Tuesday 13th */
+const oct = (a: number, b: number, c: number): HttpReply => daysOf("", [["10/09/2026", a], ["10/12/2026", b], ["10/13/2026", c]]);
+const OCT: Record<string, HttpReply> = { AAPL: oct(341, 340.97, 340.5), NVDA: oct(179, 179.66, 181), APP: oct(398, 399, 401), "BRK.B": oct(519, 520.11, 521), JPM: oct(333, 334.1, 335) };
+/** November's: 19th, 20th (Friday) and Monday 23rd — AAPL the fixture's */
+const nov = (a: number, b: number, c: number): HttpReply => daysOf("", [["11/19/2026", a], ["11/20/2026", b], ["11/23/2026", c]]);
+const NOV: Record<string, HttpReply> = { AAPL: AAPL_DAYS, NVDA: nov(182, 180, 184), "BRK.B": nov(500, 498, 501), SPY: nov(660, 655, 662) };
+const dailySent = (net: { sent: Array<{ url: string }> }) => net.sent.filter((s) => s.url.includes("fromdate=")).map((s) => symOf(s.url));
+const routes = (): Array<[string, HttpReply | ((url: string) => HttpReply)]> => [
+  days(OCT),
   ["/charts/intraday/ZZZZ.json", NOT_LISTED],
-  ["/symbol_book/symbol-book.json", BOOK],
+  ...dirRoutes(),
   ["/charts/intraday/AAPL.json", json({ timestamp: STAMP, data: [{ datetime: "2026-10-13T09:31:00", price: { open: 344.665, high: 347.61, low: 344.665, close: 346.9699 }, volume: { stock_volume: 1637693 } }, { datetime: "2026-10-13T09:32:00", price: { open: 346.935, high: 347.2, low: 346.5, close: 346.8 }, volume: { stock_volume: 500000 } }, { datetime: "2026-10-13T09:36:00", price: { open: 346.8, high: 348.1, low: 346.1, close: 347.5 }, volume: { stock_volume: 400000 } }] })],
   ["/charts/historical/AAPL.json", json({ timestamp: "11:00:08", data: [{ date: "2004-01-02", volume: 2024993600, open: 0.39, high: 0.39, low: 0.38, close: 0.38 }, { date: "2026-10-09", volume: 50000000, open: 340, high: 342, low: 338, close: 341 }, { date: "2026-10-12", volume: 48000000, open: 341, high: 343, low: 339, close: 340.97 }] })],
 ];
@@ -46,15 +69,16 @@ const seenMoving = (r: HttpReply) => {
   return () => (asked++ === 0 ? earlier : r);
 };
 /** a source whose clock reads `at`, that listed a search matching nothing fifteen seconds before and again at `at` — which reads
- * Robinhood's answer (as it stood then, `seenMoving`, then as it is) and the symbol book, nothing else — so each book Robinhood quotes at
+ * Robinhood's answer (as it stood then, `seenMoving`, then as it is), the symbol directory and the token names, nothing else — so each book Robinhood quotes at
  * `at` has been seen to move, and its latest answer prices it: Nasdaq is asked, at the same time as Robinhood, only for what that answer
- * does not price. What those listings asked is not counted in `sent`, and the answer read at `at` is kept until Robinhood's next write */
-async function watched(net: { http: Http; sent?: unknown[] }, at: number) {
-  let t = at - 15_000;
-  const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => t });
+ * does not price. What those listings asked is not counted in `sent`, and the answer read at `at` is kept until Robinhood's next write.
+ * `clock`, given, is set to read `at` and can be moved on after */
+async function watched(net: { http: Http; sent?: unknown[] }, at: number, clock: { t: number } = { t: at }) {
+  clock.t = at - 15_000;
+  const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => clock.t });
   await src.listings({ q: "#", limit: 1 });
   await new Promise((go) => setTimeout(go, 0));
-  t = at;
+  clock.t = at;
   await src.listings({ q: "#", limit: 1 });
   await new Promise((go) => setTimeout(go, 0));
   net.sent?.splice(0);
@@ -64,108 +88,179 @@ async function watched(net: { http: Http; sent?: unknown[] }, at: number) {
 const NQ_NONE = json({ data: null, message: null, status: { rCode: 400, bCodeMessage: [{ code: 1001, errorMessage: "Symbol not exists." }], developerMessage: null } });
 /** neither real-time source has the shares asked: Robinhood quotes another, Nasdaq knows none */
 const noRealTime = (): Array<[string, HttpReply]> => [["/rhj/prices", rhAnswer(NOW - 5_000, [["CRM", "234.98", "235.12"]])], ["api.nasdaq.com", NQ_NONE]];
-const cboeSent = (net: { sent: Array<{ url: string }> }) => net.sent.filter((s) => s.url.includes("cdn-api.cboe.com")).map((s) => s.url);
+const cboeSent = (net: { sent: Array<{ url: string }> }) => net.sent.filter((s) => s.url.includes("cboe.com")).map((s) => s.url);
 const listings = async (o: { q?: string; limit: number }, net = network([...routes(), ...noRealTime()]), clock = () => NOW) => {
   const got = await usStocksPublic({ pace: async () => undefined, http: net.http, clock }).listings(o);
   if (isRefusal(got)) throw new Error(`${got.code}: ${got.message}`);
   return got;
 };
+/** a close's own instant, as a line stamps it */
+const closeIso = (y: number, m: number, d: number) => new Date(fromEt(y, m, d, 16)).toISOString();
 
-describe("US stocks, keyless: Cboe's delayed quotes where no real-time source answers", () => {
-  it("lists the well-known names first, each with Cboe's own price, bid, ask, stamp and day change, the session from the market calendar, and the delay said on the line; read-only, a broker to connect", async () => {
+describe("US stocks, keyless: Nasdaq's last close where no real-time source answers", () => {
+  it("lists the well-known names first, each at Nasdaq's last close — its price, the close's own instant, the delay that is never real time, the change against the day before — the session from the market calendar; read-only, a broker to connect", async () => {
     const net = network([...routes(), ...noRealTime()]);
     const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => NOW });
     const got = (await src.listings({ limit: 2 })) as Listing[];
     expect(US_SHARES.slice(0, 2)).toEqual(["NVDA", "AAPL"]);
     expect(got.map((m) => m.symbol)).toEqual(["NVDA", "AAPL"]);
-    // by design since the real-time chain: the line carries its stamp (Cboe's last_trade_time), the delay, the source in words (which is
-    // the line's name), and the session in full
+    // Monday's close (340.97), stamped at Monday's 16:00, against Friday's (341); no bid or ask: a close is no book
     const closes = new Date(fromEt(2026, 10, 13, 16)).toISOString();
-    expect(got[1]).toEqual({ symbol: "AAPL", name: "Apple Inc", kind: "stock", base: "AAPL", quote: "USD", price: 341.81, bid: 341.76, ask: 341.87, quoteAt: new Date(fromEt(2026, 10, 13, 10, 15) + 44_000).toISOString(), delayMs: CBOE_DELAY_MS, quoteFrom: CBOE_FROM, open: true, types: [], session: { open: true, closesAt: closes, phase: "regular", phaseEndsAt: closes, extendedHours: false }, change24h: 0.84, changePct24h: 0.2464, venueName: US_STOCKS_NAME });
-    expect(CBOE_FROM).toBe("Cboe · 15 min delayed");
-    // nothing worked out from Cboe's figures: its volume is in shares, so no dollar volume
-    expect(got[1]!.volumeUsd24h).toBeUndefined();
-    // Robinhood's one answer, Nasdaq for each share (as a stock, then as an ETF), then Cboe: the symbol book for the names (kept ten
-    // minutes) and the two quotes, nothing else
-    expect(net.sent.map((s) => s.url).filter((u) => u.includes("robinhood"))).toEqual([ROBINHOOD_PRICES]);
-    expect(net.sent.filter((s) => s.url.includes("api.nasdaq.com"))).toHaveLength(4);
-    expect(cboeSent(net)).toEqual(["https://cdn-api.cboe.com/api/global/delayed_quotes/symbol_book/symbol-book.json", "https://cdn-api.cboe.com/api/global/delayed_quotes/quotes/NVDA.json", "https://cdn-api.cboe.com/api/global/delayed_quotes/quotes/AAPL.json"]);
+    expect(got[1]).toEqual({ symbol: "AAPL", name: "Apple Inc.", kind: "stock", base: "AAPL", quote: "USD", price: 340.97, quoteAt: closeIso(2026, 10, 12), delayMs: US_CLOSE_DELAY_MS, quoteFrom: NASDAQ_CLOSE_FROM, open: true, types: [], session: { open: true, closesAt: closes, phase: "regular", phaseEndsAt: closes, extendedHours: false }, note: "no real-time quote answered: the price is Nasdaq's close of Mon 12 Oct, its change from the close before", change24h: -0.03, changePct24h: -0.0088, venueName: US_STOCKS_NAME });
+    expect([NASDAQ_CLOSE_FROM, US_CLOSE_DELAY_MS]).toEqual(["Nasdaq · close", 60_000]);
+    // Robinhood's token names and its one answer, Nasdaq for each share (as a stock, then as an ETF) and its daily bars once each, Nasdaq
+    // Trader's directory for the names (its two files, kept twelve hours) — and nothing of Cboe's
+    expect(net.sent.map((s) => s.url).filter((u) => u.includes("robinhood")).sort()).toEqual([RH_ASSETS, ROBINHOOD_PRICES]);
+    expect(net.sent.filter((s) => s.url.includes("/info?"))).toHaveLength(4);
+    expect(dailySent(net)).toEqual(["NVDA", "AAPL"]);
+    expect(dirSent(net)).toEqual([`${NASDAQ_TRADER}/nasdaqlisted.txt`, `${NASDAQ_TRADER}/otherlisted.txt`]);
+    expect(cboeSent(net)).toEqual([]);
     expect(src).toMatchObject({ id: "cboe", name: "US stocks", kind: "stocks", connectTo: "alpaca", connector: "live:alpaca" });
-    expect([US_STOCKS_NAME, US_STOCKS_LINE]).toEqual(["US stocks", "US stocks · real time, else Cboe 15 min delayed"]);
+    expect([US_STOCKS_NAME, US_STOCKS_LINE]).toEqual(["US stocks", "US stocks · real time, else Nasdaq's last close"]);
     expect(src.readOnly).toBe(US_STOCKS_READ_ONLY);
-    expect(src.readOnly).toContain("15 minutes behind the market");
-    expect(src.notes!({})).toEqual(["US stocks: real-time quotes (Robinhood, else Nasdaq) for 2 well-known names, else Cboe's 15 min delayed ones · search any stock or ETF."]);
+    expect(src.readOnly).toContain("Real-time quotes from Robinhood or Nasdaq, else Nasdaq's last close — each line says which");
+    expect(src.notes!({})).toEqual(["US stocks: real-time quotes (Robinhood, else Nasdaq) for 2 well-known names, else Nasdaq's last close · search any stock or ETF."]);
     expect(src.notes!({}).every((n) => n.length < 160)).toBe(true);
-    expect(PUBLIC_HOSTS).toEqual(expect.arrayContaining(["cdn-api.cboe.com", "api.robinhood.com", "api.nasdaq.com"]));
+    expect(PUBLIC_HOSTS).toEqual(expect.arrayContaining(["api.robinhood.com", "api.nasdaq.com"]));
     expect(publicSources().map((s) => s.id)).toContain("cboe");
-    // a quote is kept a minute, the book ten, Robinhood's answer ten seconds, a symbol Nasdaq does not know ten minutes: the same listing
-    // again asks nothing
+    expect(PUBLIC_HOSTS).toContain("www.nasdaqtrader.com");
+    // the bars are kept for the close, the directory twelve hours, the token names a day, Robinhood's answer ten seconds, a symbol Nasdaq
+    // does not know ten minutes: the same listing again asks nothing
     const asked = net.sent.length;
     await src.listings({ limit: 2 });
     expect(net.sent).toHaveLength(asked);
-    // the book refusing leaves the well-known their tickers for names, and the quotes still answer
-    const noBook = network([["/symbol_book/", { status: 500, body: undefined, text: "" }], ["/quotes/NVDA.json", quoteOf("NVDA", 180.5)], ["/quotes/AAPL.json", quoteOf("AAPL", 341.81)], ...noRealTime()]);
+    // the directory refusing leaves the well-known their tickers for names, and the closes still answer
+    const noBook = network([["/SymDir/", { status: 500, body: undefined, text: "" }], days(OCT), ...noRealTime()]);
     expect(((await usStocksPublic({ pace: async () => undefined, http: noBook.http, clock: () => NOW }).listings({ limit: 2 })) as Listing[]).map((m) => m.name)).toEqual(["NVDA", "AAPL"]);
   });
 
-  it("a search reads Cboe's symbol book: the ticker whole first, then its start, then the company's name; an index and a futures root are not stocks; a dotted class share is; a ticker the loaded book lacks is asked of Nasdaq alone, and not listed where Nasdaq does not know it", async () => {
+  it("a search reads Nasdaq Trader's directory: the ticker whole first, then its start, then the company; an index and a futures root are not stocks; a dotted class share is; a ticker the loaded directory lacks is asked of Nasdaq, and not listed where Nasdaq does not know it", async () => {
     const net = network([...routes(), ...noRealTime()]);
     const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => NOW });
     const app = (await src.listings({ q: "app", limit: 5 })) as Listing[];
-    // APP whole, then Apple by its company name; the company's name comes with the quote
-    expect(app.map((m) => [m.symbol, m.name])).toEqual([["APP", "AppLovin Corp"], ["AAPL", "Apple Inc"]]);
-    expect(net.sent.filter((s) => s.url.includes("symbol_book"))).toHaveLength(1);
-    // the same book serves the well-known list's names
-    expect(((await src.listings({ limit: 2 })) as Listing[]).map((m) => m.name)).toEqual(["NVIDIA Corp", "Apple Inc"]);
+    // APP whole, then Apple by its company's name; the company's name is the directory's, its share-class words trimmed
+    expect(app.map((m) => [m.symbol, m.name])).toEqual([["APP", "Applovin Corporation Class A"], ["AAPL", "Apple Inc."]]);
+    // "Apple" is five letters, so a ticker typed whole as well: Nasdaq is asked for APPLE (it knows none), and Apple Inc. is found by name
+    expect(((await src.listings({ q: "Apple", limit: 5 })) as Listing[]).map((m) => [m.symbol, m.name])).toEqual([["AAPL", "Apple Inc."]]);
+    expect(dirSent(net)).toEqual([`${NASDAQ_TRADER}/nasdaqlisted.txt`, `${NASDAQ_TRADER}/otherlisted.txt`]);
+    // the same directory serves the well-known list's names
+    expect(((await src.listings({ limit: 2 })) as Listing[]).map((m) => m.name)).toEqual(["NVIDIA Corporation", "Apple Inc."]);
     expect(((await src.listings({ q: "berk", limit: 5 })) as Listing[]).map((m) => m.symbol)).toEqual(["BRK.B"]);
-    // the book is kept ten minutes: one read for both searches
-    expect(net.sent.filter((s) => s.url.includes("symbol_book"))).toHaveLength(1);
+    // the directory is kept twelve hours: one read of each file for every search
+    expect(dirSent(net)).toHaveLength(2);
     // an index (^SPX) and a futures root (A2RZ1) are no stock: not asked for, not listed
     expect(await src.listings({ q: "A2RZ", limit: 5 })).toEqual([]);
     expect(await src.listings({ q: "^SPX", limit: 5 })).toEqual([]);
     expect(net.sent.some((s) => s.url.includes("_SPX") || s.url.includes("A2RZ1") || s.url.includes("SPX/"))).toBe(false);
-    // a ticker typed whole that the loaded book does not carry is asked of Nasdaq, which knows the tickers that trade — not of Cboe, whose
-    // store keeps files of tickers that no longer trade — and Nasdaq not knowing it, it is not listed
+    // a ticker typed whole that the loaded directory does not carry is asked of Nasdaq, which knows the tickers that trade — and Nasdaq not
+    // knowing it (its quote, its daily bars), it is not listed
     expect(await src.listings({ q: "ZZZZ", limit: 5 })).toEqual([]);
-    expect(net.sent.some((s) => s.url.endsWith("/quotes/ZZZZ.json"))).toBe(false);
     expect(net.sent.filter((s) => s.url.includes("/quote/ZZZZ/info")).map((s) => s.url.split("?")[1])).toEqual(["assetclass=stocks", "assetclass=etf"]);
-    // a quote that is an index is not listed either
-    const spx = network([["/quotes/SPY.json", quoteOf("SPY", 778.67, { security_type: "index" })], ["/symbol_book/", BOOK], ...noRealTime()]);
-    expect(await usStocksPublic({ pace: async () => undefined, http: spx.http, clock: () => NOW }).listings({ q: "SPY", limit: 5 })).toEqual([]);
-    expect(src.notes!({ q: "app" })).toEqual(["US stocks: real-time quotes from Robinhood or Nasdaq, else Cboe's delayed ones (15 minutes), for any US stock or ETF in Cboe's symbol book."]);
+    expect(cboeSent(net)).toEqual([]);
+    expect(src.notes!({ q: "app" })).toEqual(["US stocks: real-time quotes from Robinhood or Nasdaq, else Nasdaq's last close, for any US stock or ETF in Nasdaq Trader's symbol directory."]);
     expect(src.notes!({ q: "app" })[0]!.length).toBeLessThan(160);
   });
 
-  it("a plain ticker typed whole answers from its quote without waiting for a slow symbol book (the book finishes loading for the next search), so the first search of AAPL is the share and not a slower source's token", async () => {
-    let bookAsked = 0;
-    const slow = {
-      http: async (url: string, init?: { timeoutMs?: number }) => {
-        if (url.includes("symbol_book")) {
-          bookAsked++;
-          await new Promise((go) => setTimeout(go, 2_000));
-          return BOOK;
+  it("a search for \"BRK\" lists BRK.B with its name: a class share is found by the start of its ticker", async () => {
+    const got = await listings({ q: "BRK", limit: 5 });
+    expect(got.map((m) => [m.symbol, m.name])).toEqual([["BRK.B", "Berkshire Hathaway Inc. New"]]);
+  });
+
+  it("SPY is asked of Nasdaq as an ETF first: the directory says it is one", async () => {
+    const net = network([...routes(), ...noRealTime()]);
+    await usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => NOW }).listings({ q: "SPY", limit: 5 });
+    const spy = net.sent.filter((s) => s.url.includes("/quote/SPY/")).map((s) => s.url.split("?")[1]);
+    expect(spy[0]).toBe("assetclass=etf");
+    // and a share the directory says is not a fund is asked as a stock first
+    await usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => NOW }).listings({ q: "JPM", limit: 5 });
+    expect(net.sent.filter((s) => s.url.includes("/quote/JPM/")).map((s) => s.url.split("?")[1])[0]).toBe("assetclass=stocks");
+  });
+
+  it("a ticker typed whole answers without waiting past DIR_WAIT_MS for a slow directory (it finishes loading for the next search), so the first search of AAPL is the share and not a slower source's token", async () => {
+    expect(DIR_WAIT_MS).toBe(1_500);
+    let dirAsked = 0;
+    const fast = network([...routes(), ...noRealTime()]);
+    const slow: { http: Http } = {
+      http: async (url, init) => {
+        if (url.includes("/SymDir/")) {
+          dirAsked++;
+          await new Promise((go) => setTimeout(go, 1_000));
         }
-        return url.includes("/quotes/AAPL.json") ? quoteOf("AAPL", 341.81) : url.includes("/quotes/APP.json") ? quoteOf("APP", 400) : NOT_LISTED;
+        return fast.http(url, init);
       },
     };
     const src = usStocksPublic({ pace: async () => undefined, http: slow.http, clock: () => NOW });
     const t0 = Date.now();
     const got = (await src.listings({ q: "aapl", limit: 5 })) as Listing[];
-    expect(Date.now() - t0).toBeLessThan(1_900);
+    // the two files, one after the other, take two seconds: the search answers at DIR_WAIT_MS, from the close alone
+    expect(Date.now() - t0).toBeLessThan(DIR_WAIT_MS + 400);
     expect(got.map((m) => [m.symbol, m.name])).toEqual([["AAPL", "AAPL"]]);
-    // a search by a company's name has to wait for the book
+    // a search by a company's name has to wait for the directory
     expect(((await src.listings({ q: "applovin", limit: 5 })) as Listing[]).map((m) => m.symbol)).toEqual(["APP"]);
-    // the book was loaded once, on its way during the first search, and kept
-    expect(bookAsked).toBe(1);
-    expect(((await src.listings({ q: "aapl", limit: 5 })) as Listing[]).map((m) => [m.symbol, m.name])).toEqual([["AAPL", "Apple Inc"]]);
+    // the directory was read once, on its way during the first search, and kept
+    expect(dirAsked).toBe(2);
+    expect(((await src.listings({ q: "aapl", limit: 5 })) as Listing[]).map((m) => [m.symbol, m.name])).toEqual([["AAPL", "Apple Inc."]]);
   });
 
-  it("out of the session the line says the market is closed and when it opens, and keeps Cboe's quote (the close); the delayed window (the old rule) is the session shifted by fifteen minutes", async () => {
+  it("past the directory's twelve hours a search does not wait for its read again beyond DIR_WAIT_MS: the last map answers it meanwhile", async () => {
+    let t = NOW;
+    let slowDir = false;
+    const fast = network([...routes(), ...noRealTime()]);
+    const http: Http = async (url, init) => {
+      if (slowDir && url.includes("/SymDir/")) await new Promise((go) => setTimeout(go, 3_000));
+      return fast.http(url, init);
+    };
+    const src = usStocksPublic({ pace: async () => undefined, http, clock: () => t });
+    expect(((await src.listings({ q: "applovin", limit: 5 })) as Listing[]).map((m) => m.symbol)).toEqual(["APP"]);
+    // thirteen hours on, the directory slow to answer its next read: the search answers from the map read before, within DIR_WAIT_MS
+    t = NOW + 13 * 3_600_000;
+    slowDir = true;
+    const t0 = Date.now();
+    const again = await src.listings({ q: "applovin", limit: 5 });
+    expect(Date.now() - t0).toBeLessThan(DIR_WAIT_MS + 400);
+    expect(isRefusal(again) ? again : again.map((m) => [m.symbol, m.name])).toEqual([["APP", "Applovin Corporation Class A"]]);
+  });
+
+  it("the directory refused at cold start: the well-known list still priced, a ticker typed whole still answered, a search by name the directory's refusal, and the notes say company names are unavailable — once it has refused, not while its first read is on its way", async () => {
+    const down = network([["/SymDir/", { status: 503, body: undefined, text: "Service Unavailable" }], ...routes(), ...noRealTime()]);
+    const src = usStocksPublic({ pace: async () => undefined, http: down.http, clock: () => NOW });
+    // no read yet: nothing said of the names
+    expect(src.notes!({})).toHaveLength(1);
+    // no search: US_SHARES, priced here by Nasdaq's closes, their tickers for names
+    const all = (await src.listings({ limit: 2 })) as Listing[];
+    expect(all.map((m) => [m.symbol, m.name, m.quoteFrom])).toEqual([["NVDA", "NVDA", NASDAQ_CLOSE_FROM], ["AAPL", "AAPL", NASDAQ_CLOSE_FROM]]);
+    // a ticker typed whole: the share
+    expect(((await src.listings({ q: "AAPL", limit: 5 })) as Listing[]).map((m) => m.symbol)).toEqual(["AAPL"]);
+    // a company's name: no directory to find it in, so its refusal is the answer
+    const apple = (await src.listings({ q: "Apple", limit: 5 })) as Refusal;
+    expect(isRefusal(apple)).toBe(true);
+    expect([apple.venue, apple.code]).toEqual(["nasdaqtrader", "E_VENUE_UNREACHABLE"]);
+    expect(src.notes!({})).toContain("Company names are unavailable: Nasdaq Trader's symbol directory did not answer; search by ticker.");
+    expect(src.notes!({ q: "apple" })).toContain("Company names are unavailable: Nasdaq Trader's symbol directory did not answer; search by ticker.");
+    // the refusal is kept ten minutes: the directory was asked once (its first file refused, the second not asked)
+    expect(dirSent(down)).toEqual([`${NASDAQ_TRADER}/nasdaqlisted.txt`]);
+    // while the first read is still on its way, the notes say nothing of it
+    const hang = network([...routes(), ...noRealTime()]);
+    const slow = usStocksPublic({ pace: async () => undefined, http: (url, init) => (url.includes("/SymDir/") ? new Promise<HttpReply>(() => undefined) : hang.http(url, init)), clock: () => NOW });
+    await slow.listings({ limit: 1 });
+    expect(slow.notes!({})).toHaveLength(1);
+  });
+
+  it("the directory refused at cold start, Robinhood quoting AAPL (its token names served): the well-known list carries AAPL at Robinhood's price — the gate takes the well-known few before the directory answers", async () => {
+    const net = network([["/SymDir/", { status: 503, body: undefined, text: "" }], ["/rhj/prices", seenMoving(rhAnswer(NOW - 5_000, [["AAPL", "341.80", "341.84"]]))], ...routes(), ["api.nasdaq.com", NQ_NONE]]);
+    const src = await watched(net, NOW);
+    const got = (await src.listings({ limit: 2 })) as Listing[];
+    expect(got.map((m) => [m.symbol, m.quoteFrom])).toEqual([["NVDA", NASDAQ_CLOSE_FROM], ["AAPL", ROBINHOOD_FROM]]);
+    expect(got[1]!.price).toBe(341.82);
+  });
+
+  it("out of the session the line says the market is closed, when it opens and whose close the price is; the delayed window (the old rule) is the session shifted by fifteen minutes", async () => {
     const night = fromEt(2026, 10, 13, 21, 0);
     const got = await listings({ limit: 1 }, network([...routes(), ...noRealTime()]), () => night);
     // by design: the session in full — the overnight session is on, and with no real-time price for it no extended-hours order is offered
     expect(got[0]!.session).toEqual({ open: false, opensAt: new Date(fromEt(2026, 10, 14, 9, 30)).toISOString(), phase: "overnight", phaseEndsAt: new Date(fromEt(2026, 10, 14, 4, 0)).toISOString(), extendedHours: false });
-    expect(got[0]!.note).toBe("the US stock market is closed: it opens Wed 14 Oct, 09:30 New York; Cboe's quote is from the close");
+    expect(got[0]!.note).toBe("the US stock market is closed: it opens Wed 14 Oct, 09:30 New York; the price is Nasdaq's close of Tue 13 Oct, its change from the close before");
+    expect([got[0]!.price, got[0]!.quoteAt, got[0]!.change24h]).toEqual([181, closeIso(2026, 10, 13), 1.34]);
     expect(got[0]!.open).toBe(true);
     // the window: from 09:45 to 16:15 New York on a market day
     expect(cboeQuoteInSession(fromEt(2026, 10, 13, 9, 40))).toBe(false);
@@ -174,132 +269,221 @@ describe("US stocks, keyless: Cboe's delayed quotes where no real-time source an
     expect(cboeQuoteInSession(fromEt(2026, 10, 13, 16, 15))).toBe(false);
     expect(cboeQuoteInSession(fromEt(2026, 10, 17, 12, 0))).toBe(false);
     expect(CBOE_DELAY_MS).toBe(15 * 60_000);
-    // Cboe's stamps are New York time with no zone written
-    expect(cboeTimeMs("2026-10-13T09:45:44")).toBe(fromEt(2026, 10, 13, 9, 45) + 44_000);
-    expect(cboeTimeMs("2026-10-13 09:45")).toBeUndefined();
   });
 
-  it("a Cboe-priced line carries Cboe's change (from prev_day_close) only while its last trade is in the regular session or the close's own minute: one stamped after-hours carries none, never a change from yesterday said beside today's after-hours price", async () => {
-    const evening = fromEt(2026, 10, 13, 18, 0);
-    const at = (t: string) => network([["/quotes/NVDA.json", quoteOf("NVDA", 180.5, { last_trade_time: t })], ["/symbol_book/symbol-book.json", BOOK], ...noRealTime()]);
-    const after = (await listings({ limit: 1 }, at("2026-10-13T17:30:12"), () => evening))[0]!;
-    expect(after.price).toBe(180.5);
-    expect(after.quoteAt).toBe(new Date(fromEt(2026, 10, 13, 17, 30) + 12_000).toISOString());
-    expect(after.change24h).toBeUndefined();
-    expect(after.changePct24h).toBeUndefined();
-    // the closing cross, stamped in the close's own minute, is the regular session's last trade: its change from the close before stands
-    const cross = (await listings({ limit: 1 }, at("2026-10-13T16:00:00"), () => evening))[0]!;
-    expect([cross.change24h, cross.changePct24h]).toEqual([0.84, 0.2464]);
-    // and a regular-session trade read in the evening keeps it too
-    const regular = (await listings({ limit: 1 }, at("2026-10-13T15:59:58"), () => evening))[0]!;
-    expect([regular.change24h, regular.changePct24h]).toEqual([0.84, 0.2464]);
-  });
-
-  it("price history where Robinhood keeps none and Nasdaq keeps no minutes: Cboe's minutes folded into 5m and 1h bars, its daily closes for 1d (since the start asked), the volume in shares", async () => {
-    const net = network([...routes(), ...noRealTime()]);
+  it("price history where Robinhood keeps none and Nasdaq keeps no minutes: the minutes and days are refused, and nothing is asked of Cboe", async () => {
+    // Nasdaq keeps no daily bars of AAPL here either
+    const net = network([["fromdate=", NQ_NONE], ...routes(), ...noRealTime()]);
     const src = usStocksPublic({ http: net.http, clock: () => NOW, pace: async () => undefined });
-    const five = ((await src.candles!("AAPL", "5m", { since: NOW - 3_600_000 })) as CandlePage).bars;
-    expect(five).toEqual([
-      { t: fromEt(2026, 10, 13, 9, 30), o: 344.665, h: 347.61, l: 344.665, c: 346.8, v: 2137693 },
-      { t: fromEt(2026, 10, 13, 9, 35), o: 346.8, h: 348.1, l: 346.1, c: 347.5, v: 400000 },
-    ]);
-    // a bar that began before the start asked is not one of them (the exchanges' rule): the hour is asked from two hours back
-    const hour = ((await src.candles!("aapl", "1h", { since: NOW - 2 * 3_600_000 })) as CandlePage).bars;
-    expect(hour).toEqual([{ t: fromEt(2026, 10, 13, 9, 0), o: 344.665, h: 348.1, l: 344.665, c: 347.5, v: 2537693 }]);
-    const days = (await src.candles!("AAPL", "1d", { since: fromEt(2026, 10, 1) })) as CandlePage;
-    expect(days.bars.map((b) => [b.t, b.c])).toEqual([[fromEt(2026, 10, 9, 9, 30), 341], [fromEt(2026, 10, 12, 9, 30), 340.97]]);
-    expect([days.source, days.adjustment]).toEqual(["Cboe · AAPL", "split-adjusted, not dividend-adjusted"]);
-    // the minutes once, the days once: both kept. Cboe's month of ten-minute bars, the hourly fallback first, has no file here (asked each
-    // time: a refusal is not kept)
-    await src.candles!("AAPL", "1h", { since: NOW - 2 * 3_600_000 });
-    expect(net.sent.filter((s) => s.url.includes("/charts/")).map((s) => s.url.split("/charts/")[1])).toEqual(["intraday/AAPL.json", "one_month/AAPL.json", "historical/AAPL.json", "one_month/AAPL.json"]);
+    const five = (await src.candles!("AAPL", "5m", { since: NOW - 3_600_000 })) as Refusal;
+    expect(isRefusal(five)).toBe(true);
+    expect(isRefusal(await src.candles!("aapl", "1h", { since: NOW - 2 * 3_600_000 }))).toBe(true);
+    expect(isRefusal(await src.candles!("AAPL", "1d", { since: fromEt(2026, 10, 1) }))).toBe(true);
+    expect(cboeSent(net)).toEqual([]);
     expect((await src.candles!("^SPX", "1h", { since: NOW - 3_600_000 }) as Refusal).code).toBe("E_ACCOUNT_BAD_ACTION");
-    expect((await src.candles!("ZZZZ", "1h", { since: NOW - 3_600_000 }) as Refusal).message).toContain("keeps no history");
   });
 
-  it("Cboe refusing this network — a 451, a 429, no answer — is its answer for the whole listing, held back as any public source's is; a refusal of one quote beside others answering leaves that line out", async () => {
-    const blocked = network([["cdn-api.cboe.com", { status: 451, body: undefined, text: "unavailable for legal reasons" }], ...noRealTime()]);
-    const src = usStocksPublic({ pace: async () => undefined, http: blocked.http, clock: () => NOW });
+  it("Nasdaq refusing this network — a 451 — off-hours is its answer for the whole listing, held back as any public source's is; one share's daily read refused beside others answering leaves that line out", async () => {
+    const saturday = fromEt(2026, 10, 17, 12, 0);
+    const blocked = network([["api.nasdaq.com", { status: 451, body: undefined, text: "unavailable for legal reasons" }], ...dirRoutes(), ...noRealTime()]);
+    const src = usStocksPublic({ pace: async () => undefined, http: blocked.http, clock: () => saturday });
     const r = (await src.listings({ limit: 2 })) as Refusal;
     expect(r.code).toBe("E_VENUE_GEOBLOCKED");
-    expect(r.message).toBe("Cboe does not serve this location: that is its own rule, and the market does not look for a way around it");
-    // held ten minutes (the book's refusal and each quote's): the next listing asks Cboe nothing
-    const asked = blocked.sent.length;
-    await src.listings({ limit: 2 });
-    expect(cboeSent(blocked)).toHaveLength(3);
-    expect(blocked.sent).toHaveLength(asked);
-    const some = network([["/quotes/NVDA.json", { status: 500, body: undefined, text: "" }], ["/quotes/AAPL.json", quoteOf("AAPL", 341.81)], ...noRealTime()]);
-    expect(((await usStocksPublic({ pace: async () => undefined, http: some.http, clock: () => NOW }).listings({ limit: 2 })) as Listing[]).map((m) => m.symbol)).toEqual(["AAPL"]);
+    expect(r.message).toBe("Nasdaq does not serve this location: that is its own rule, and the market does not look for a way around it");
+    // held ten minutes (Nasdaq's refusal, and each daily read's): the next listing asks Nasdaq nothing
+    const asked = blocked.sent.filter((s) => s.url.includes("api.nasdaq.com")).length;
+    expect(isRefusal(await src.listings({ limit: 2 }))).toBe(true);
+    expect(blocked.sent.filter((s) => s.url.includes("api.nasdaq.com"))).toHaveLength(asked);
+    const some = network([["/NVDA/chart?", { status: 500, body: undefined, text: "" }], days(OCT), ...dirRoutes(), ...noRealTime()]);
+    expect(((await usStocksPublic({ pace: async () => undefined, http: some.http, clock: () => saturday }).listings({ limit: 2 })) as Listing[]).map((m) => m.symbol)).toEqual(["AAPL"]);
   });
 });
 
-describe("US stocks in real time: Robinhood's quote, else Nasdaq's, else Cboe's delayed one — each line saying which", () => {
+describe("US stocks off-hours and between turns: Nasdaq's last close, dated, never fillable — and no request to Cboe", () => {
+  /** Monday 23 November 2026, 21:58 New York: the overnight session, the market closed for every share Robinhood does not price */
+  const MON_NIGHT = fromEt(2026, 11, 23, 21, 58);
+  const nightNet = (extra: Array<[string, HttpReply | ((url: string) => HttpReply)]> = []) => network([...extra, days(NOV), ...dirRoutes(), ...noRealTime()]);
+
+  it("off-hours: every line is Nasdaq's last close, dated, never fillable", async () => {
+    const net = nightNet();
+    const got = (await usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => MON_NIGHT }).listings({ q: "AAPL", limit: 1 })) as Listing[];
+    const aapl = got[0]!;
+    expect([aapl.symbol, aapl.price, aapl.quoteFrom, aapl.delayMs]).toEqual(["AAPL", 349.08, "Nasdaq · close", 60_000]);
+    expect(aapl.quoteAt).toBe(new Date(fromEt(2026, 11, 23, 16, 0)).toISOString());
+    // 349.08 - 342.56, Friday's close
+    expect(aapl.change24h).toBe(6.52);
+    expect(aapl.changePct24h).toBe(1.9033);
+    expect(aapl.bid).toBeUndefined();
+    expect(aapl.session!.extendedHours).toBe(false);
+    expect(aapl.note!.endsWith(`the price is Nasdaq's close of ${etDate(fromEt(2026, 11, 23, 16, 0))}, its change from the close before`)).toBe(true);
+    expect(aapl.note).toBe("the US stock market is closed: it opens Tue 24 Nov, 09:30 New York; the price is Nasdaq's close of Mon 23 Nov, its change from the close before");
+    // the bars by dates: ten days back from the close, as Nasdaq's chart page asks them
+    expect(net.sent.filter((s) => s.url.includes("fromdate=")).map((s) => s.url.split("?")[1])).toEqual(["assetclass=stocks&fromdate=2026-11-13&todate=2026-11-23"]);
+    expect(cboeSent(net)).toEqual([]);
+  });
+
+  it("a weekend reads the Friday close once", async () => {
+    const net = nightNet();
+    let t = fromEt(2026, 11, 21, 12, 0);
+    const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => t });
+    const sat = (await src.listings({ limit: 2 })) as Listing[];
+    expect(sat.map((m) => [m.symbol, m.price, m.quoteAt])).toEqual([["NVDA", 180, closeIso(2026, 11, 20)], ["AAPL", 342.56, closeIso(2026, 11, 20)]]);
+    expect(sat[1]!.session!.phase).toBe("closed");
+    t = fromEt(2026, 11, 22, 12, 0);
+    const sun = (await src.listings({ limit: 2 })) as Listing[];
+    expect(sun.map((m) => m.price)).toEqual([180, 342.56]);
+    expect(dailySent(net).sort()).toEqual(["AAPL", "NVDA"]);
+    expect(cboeSent(net)).toEqual([]);
+  });
+
+  it("one unknown share off-hours is left out, the rest listed", async () => {
+    const net = nightNet();
+    const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => MON_NIGHT });
+    // MSFT, third of the well-known, has no bars here (Nasdaq: "Symbol not exists.")
+    const got = await src.listings({ limit: 3 });
+    expect(isRefusal(got)).toBe(false);
+    expect((got as Listing[]).map((m) => m.symbol)).toEqual(["NVDA", "AAPL"]);
+    // a ticker no one knows: no line, not a refusal
+    expect(await src.listings({ q: "ZZZZ", limit: 5 })).toEqual([]);
+  });
+
+  it("in session, a line the chain did not price shows the held close", async () => {
+    // Monday 10:00: Robinhood prices none of them; Nasdaq prices any share it is asked, eight at a time — the ninth (SPY) waits its turn
+    const at = fromEt(2026, 11, 23, 10, 0);
+    let t = at;
+    const info = (url: string) => {
+      const s = symOf(url);
+      return json({ data: { symbol: s, primaryData: { lastSalePrice: "$100.50", netChange: "+1.00", percentageChange: "+1.00%", lastTradeTimestamp: "Nov 23, 2026 9:59 AM ET", isRealTime: true, bidPrice: "$100.49", askPrice: "$100.51" }, secondaryData: null }, message: null, status: { rCode: 200 } });
+    };
+    const net = network([["/info?", info], days(NOV), ...dirRoutes(), ["/rhj/prices", rhAnswer(at - 5_000, [["CRM", "234.98", "235.12"]])]]);
+    const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => t });
+    const first = (await src.listings({ limit: 9 })) as Listing[];
+    expect(first.map((m) => m.symbol)).toEqual(US_SHARES.slice(0, 9));
+    expect(first.slice(0, 8).every((m) => m.quoteFrom === NASDAQ_FROM)).toBe(true);
+    const spy = first[8]!;
+    expect([spy.symbol, spy.quoteFrom, spy.price, spy.quoteAt, spy.delayMs]).toEqual(["SPY", NASDAQ_CLOSE_FROM, 655, closeIso(2026, 11, 20), US_CLOSE_DELAY_MS]);
+    expect(spy.note).toBe("no real-time quote answered: the price is Nasdaq's close of Fri 20 Nov, its change from the close before");
+    expect(spy.session!.phase).toBe("regular");
+    expect(dailySent(net)).toEqual(["SPY"]);
+    // ten seconds on, SPY is asked first and is Nasdaq's; the others' answers are still recent
+    t = at + 10_000;
+    const next = (await src.listings({ limit: 9 })) as Listing[];
+    expect(next.map((m) => m.quoteFrom)).toEqual(Array(9).fill(NASDAQ_FROM));
+    // a share whose bars are held, the chain not pricing it: the held close, no read again
+    t = at + 20_000;
+    const held = network([["/info?", { status: 500, body: undefined, text: "" }], days(NOV), ...dirRoutes(), ["/rhj/prices", rhAnswer(at - 5_000, [["CRM", "234.98", "235.12"]])]]);
+    const src2 = usStocksPublic({ pace: async () => undefined, http: held.http, clock: () => t });
+    expect(((await src2.listings({ q: "SPY", limit: 1 })) as Listing[])[0]!.quoteFrom).toBe(NASDAQ_CLOSE_FROM);
+    t += 10_000;
+    expect(((await src2.listings({ q: "SPY", limit: 1 })) as Listing[])[0]!.quoteFrom).toBe(NASDAQ_CLOSE_FROM);
+    expect(dailySent(held)).toEqual(["SPY"]);
+  });
+
+  it("Nasdaq held back in session: a Robinhood line stands, a share with bars held is its close; nothing priced and nothing held is the 429's refusal", async () => {
+    const at = fromEt(2026, 11, 23, 10, 0);
+    const clock = { t: at };
+    let refuse = false;
+    // Nasdaq's quote page first not answering (a 500: no hold), its daily bars answering
+    const base = network([["/info?", { status: 500, body: undefined, text: "" }], ["/rhj/prices", seenMoving(rhAnswer(at - 5_000, [["AAPL", "341.80", "341.84"]]))], days(NOV), ...dirRoutes()]);
+    const http: Http = async (url, init) => (refuse && url.includes("api.nasdaq.com") ? { status: 429, body: undefined, text: "Too Many Requests" } : base.http(url, init));
+    const src = await watched({ http }, at, clock);
+    const before = (await src.listings({ limit: 2 })) as Listing[];
+    expect(before.map((m) => [m.symbol, m.quoteFrom])).toEqual([["NVDA", NASDAQ_CLOSE_FROM], ["AAPL", ROBINHOOD_FROM]]);
+    // Nasdaq says to wait: AAPL Robinhood's, NVDA its held close (Friday's)
+    refuse = true;
+    clock.t = at + 10_000;
+    const during = (await src.listings({ limit: 2 })) as Listing[];
+    expect(during.map((m) => [m.symbol, m.quoteFrom, m.price])).toEqual([["NVDA", NASDAQ_CLOSE_FROM, 180], ["AAPL", ROBINHOOD_FROM, 341.82]]);
+    // a source that holds nothing, Robinhood pricing none of it: the 429's refusal, not an empty list
+    const fresh = network([["api.nasdaq.com", { status: 429, body: undefined, text: "Too Many Requests" }], ...dirRoutes(), ["/rhj/prices", rhAnswer(at - 5_000, [["CRM", "234.98", "235.12"]])]]);
+    const r = (await usStocksPublic({ pace: async () => undefined, http: fresh.http, clock: () => at }).listings({ q: "NVDA", limit: 1 })) as Refusal;
+    expect(isRefusal(r)).toBe(true);
+    expect([r.venue, r.code, (r.native as { status?: number }).status]).toEqual(["nasdaq", "E_VENUE_UNREACHABLE", 429]);
+  });
+
+  it("a Robinhood line in the regular session carries its change from the daily bars' close", async () => {
+    const at = fromEt(2026, 11, 23, 10, 0);
+    const net = network([["/rhj/prices", seenMoving(rhAnswer(at - 5_000, [["AAPL", "341.80", "341.84"]]))], days(NOV), ...dirRoutes(), ["api.nasdaq.com", NQ_NONE]]);
+    const src = await watched(net, at);
+    const aapl = ((await src.listings({ q: "AAPL", limit: 1 })) as Listing[])[0]!;
+    // no Nasdaq answer kept: 341.82 less Friday's close (342.56)
+    expect([aapl.quoteFrom, aapl.price, aapl.change24h, aapl.changePct24h]).toEqual([ROBINHOOD_FROM, 341.82, -0.74, -0.216]);
+    expect(dailySent(net)).toEqual(["AAPL"]);
+    expect(net.sent.some((s) => s.url.includes("/quote/AAPL/info"))).toBe(false);
+    // the bars are kept for the close: the next read asks none
+    await src.listings({ q: "AAPL", limit: 1 });
+    expect(dailySent(net)).toEqual(["AAPL"]);
+  });
+
+  it("line(\"BRK.B\") off-hours is its last close", async () => {
+    const net = nightNet();
+    const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => MON_NIGHT });
+    const brk = (await src.line!("BRK.B")) as Listing;
+    expect(brk).toMatchObject({ symbol: "BRK.B", name: "Berkshire Hathaway Inc. New", price: 501, quoteAt: closeIso(2026, 11, 23), delayMs: US_CLOSE_DELAY_MS, quoteFrom: NASDAQ_CLOSE_FROM, change24h: 3 });
+    expect(brk.session!.extendedHours).toBe(false);
+    expect(dailySent(net)).toEqual(["BRK.B"]);
+    expect(cboeSent(net)).toEqual([]);
+    // a share Nasdaq has no bars of: no line
+    expect(await src.line!("ZZZZ")).toBeNull();
+  });
+});
+
+describe("US stocks in real time: Robinhood's quote, else Nasdaq's, else Nasdaq's last close — each line saying which", () => {
   /** Nasdaq's info for a share, in its shape (live/us-quotes.ts): its strings, its stamp to the minute */
   const nqInfo = (symbol: string, last: string, bid: string, ask: string, stamp: string, extra: Rec = {}) =>
     json({ data: { symbol, companyName: `${symbol} Common Stock`, primaryData: { lastSalePrice: `$${last}`, netChange: "+3.39", percentageChange: "+1.02%", lastTradeTimestamp: stamp, isRealTime: true, bidPrice: `$${bid}`, askPrice: `$${ask}`, bidSize: "53", askSize: "30", volume: "4,564,263", currency: null }, secondaryData: null, marketStatus: "Open", assetClass: "STOCKS", ...extra }, message: null, status: { rCode: 200 } });
   const nq = (sym: string, cls = "stocks", what = "info") => `https://api.nasdaq.com/api/quote/${sym}/${what}?assetclass=${cls}`;
-  /** Robinhood quotes NVDA and AAPL (stamped `at`); Nasdaq knows JPM; Cboe has a file for each, and for BRK.B, which neither real-time
-   * source prices (Nasdaq's edge refuses it here: a stand-in) */
-  const live = (at: number, extra: Array<[string, HttpReply]> = []): ReturnType<typeof routes> => [
+  /** Robinhood quotes NVDA and AAPL (stamped `at`); Nasdaq knows JPM; Nasdaq's daily bars for each (October's), and for BRK.B, which
+   * neither real-time source prices */
+  const live = (at: number, extra: Array<[string, HttpReply | ((url: string) => HttpReply)]> = []): ReturnType<typeof routes> => [
     ...extra,
     ["/rhj/prices", seenMoving(rhAnswer(at - 5_000, [["NVDA", "180.48", "180.52"], ["AAPL", "341.80", "341.84"]]))],
     [nq("JPM"), nqInfo("JPM", "334.82", "334.80", "334.85", "Oct 13, 2026 10:29 AM ET")],
-    [nq("BRK.B"), { status: 403, body: undefined, text: "<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY>Access Denied</BODY></HTML>" }],
-    ["api.nasdaq.com", NQ_NONE],
-    ["/quotes/JPM.json", quoteOf("JPM", 334.1)],
     ...routes(),
+    ["api.nasdaq.com", NQ_NONE],
   ];
 
-  it("prices each line from the real-time chain first: Robinhood's bid and ask with its stamp, no delay, and its change from Cboe's previous close; Nasdaq's last trade with its own change; Cboe's delayed quote only where neither priced", async () => {
-    expect(DAY_CHANGE_FROM_CBOE).toBe(true);
+  it("prices each line from the real-time chain first: Robinhood's bid and ask with its stamp, no delay, and its change from the daily bars' close; Nasdaq's last trade with its own change; Nasdaq's last close only where neither priced", async () => {
     const net = network(live(NOW));
     const src = await watched(net, NOW);
     const first = (await src.listings({ q: "AAPL", limit: 1 })) as Listing[];
     const closes = new Date(fromEt(2026, 10, 13, 16)).toISOString();
-    const line = { symbol: "AAPL", name: "Apple Inc", kind: "stock", base: "AAPL", quote: "USD", price: 341.82, bid: 341.8, ask: 341.84, quoteAt: new Date(NOW - 5_000).toISOString(), delayMs: 0, quoteFrom: ROBINHOOD_FROM, open: true, types: [], session: { open: true, closesAt: closes, phase: "regular", phaseEndsAt: closes, extendedHours: false }, venueName: US_STOCKS_NAME };
-    // A ROBINHOOD LINE NEVER WAITS FOR CBOE (feat/paper-live phase 3): Cboe, asked at the same time, had not answered when Robinhood's price
-    // was at hand — the line goes without the day's change rather than wait for it
-    expect(first).toEqual([line]);
-    // the next read has Cboe's answer (kept a minute): the change is Robinhood's price less Cboe's previous close (341.81 - 0.84 = 340.97,
-    // from Cboe's file of this session, last trade 10:15:44): 0.85, not Cboe's own 0.84, which is fifteen minutes older than the price beside
-    // it — the price less the change is the close
-    await new Promise((go) => setTimeout(go, 0));
-    const got = (await src.listings({ q: "AAPL", limit: 1 })) as Listing[];
-    expect(got).toEqual([{ ...line, change24h: 0.85, changePct24h: 0.2493 }]);
-    // Nasdaq was not asked for a share Robinhood priced; Cboe for its previous close
-    expect(net.sent.some((s) => s.url.includes("/quote/AAPL/"))).toBe(false);
-    expect(cboeSent(net).filter((u) => u.includes("/quotes/"))).toEqual(["https://cdn-api.cboe.com/api/global/delayed_quotes/quotes/AAPL.json"]);
-    // JPM: Nasdaq's, its own change, and Cboe not asked for it
+    // the change is Robinhood's price less Monday's close from Nasdaq's daily bars (340.97): 0.85 — the price less the change is the close
+    expect(first).toEqual([{ symbol: "AAPL", name: "Apple Inc.", kind: "stock", base: "AAPL", quote: "USD", price: 341.82, bid: 341.8, ask: 341.84, quoteAt: new Date(NOW - 5_000).toISOString(), delayMs: 0, quoteFrom: ROBINHOOD_FROM, open: true, types: [], session: { open: true, closesAt: closes, phase: "regular", phaseEndsAt: closes, extendedHours: false }, change24h: 0.85, changePct24h: 0.2493, venueName: US_STOCKS_NAME }]);
+    // Nasdaq was not asked for a share Robinhood priced; its daily bars once, for the close
+    expect(net.sent.some((s) => s.url.includes("/quote/AAPL/info"))).toBe(false);
+    expect(dailySent(net)).toEqual(["AAPL"]);
+    // JPM: Nasdaq's, its own change, and no daily read for it
     const jpm = ((await src.listings({ q: "JPM", limit: 1 })) as Listing[])[0]!;
     expect(jpm).toMatchObject({ symbol: "JPM", price: 334.82, bid: 334.8, ask: 334.85, quoteAt: new Date(fromEt(2026, 10, 13, 10, 29)).toISOString(), delayMs: 0, quoteFrom: NASDAQ_FROM, venueName: US_STOCKS_NAME, change24h: 3.39, changePct24h: 1.02 });
-    // Cboe was asked for it AT THE SAME TIME as the chain (the fallback, ready if the chain is late); Nasdaq's answer is the line's
-    expect(net.sent.some((s) => s.url.endsWith("/quotes/JPM.json"))).toBe(true);
-    // BRK.B: neither priced it, so Cboe's, fifteen minutes behind, with Cboe's stamp
+    expect(dailySent(net)).toEqual(["AAPL"]);
+    // BRK.B: neither priced it, so Monday's close, a day old, stamped at the close
     const brk = ((await src.listings({ q: "BRK.B", limit: 1 })) as Listing[])[0]!;
-    expect(brk).toMatchObject({ symbol: "BRK.B", price: 520.11, quoteAt: new Date(fromEt(2026, 10, 13, 10, 15) + 44_000).toISOString(), delayMs: CBOE_DELAY_MS, quoteFrom: CBOE_FROM, venueName: US_STOCKS_NAME, change24h: 0.84 });
+    expect(brk).toMatchObject({ symbol: "BRK.B", price: 520.11, quoteAt: closeIso(2026, 10, 12), delayMs: US_CLOSE_DELAY_MS, quoteFrom: NASDAQ_CLOSE_FROM, venueName: US_STOCKS_NAME, change24h: 1.11 });
+    expect(cboeSent(net)).toEqual([]);
     expect(src.sessions).toBe(usClock);
   });
 
-  it("the well-known names in one pass: Robinhood's one answer for all, Nasdaq only for what it does not price, Cboe at the same time for every line (the fallback, and the previous close beside a Robinhood price)", async () => {
+  it("the well-known names in one pass: Robinhood's one answer for all, Nasdaq only for what it does not price, the daily bars for each line's close", async () => {
     const net = network(live(NOW));
     const got = (await (await watched(net, NOW)).listings({ limit: 2 })) as Listing[];
-    expect(got.map((m) => [m.symbol, m.quoteFrom])).toEqual([["NVDA", ROBINHOOD_FROM], ["AAPL", ROBINHOOD_FROM]]);
-    // Robinhood's answer as it was just written serves both (kept until its next write): no GET of it here
+    expect(got.map((m) => [m.symbol, m.quoteFrom, m.change24h])).toEqual([["NVDA", ROBINHOOD_FROM, 0.84], ["AAPL", ROBINHOOD_FROM, 0.85]]);
+    // Robinhood's answer as it was just written serves both (kept until its next write): no GET of it here, nor of Nasdaq's quote page
     expect(net.sent.filter((s) => s.url === ROBINHOOD_PRICES)).toHaveLength(0);
-    expect(net.sent.some((s) => s.url.includes("api.nasdaq.com"))).toBe(false);
-    // Robinhood stale: Nasdaq is asked (and knows neither here), and Cboe prices both
+    expect(net.sent.some((s) => s.url.includes("/info?"))).toBe(false);
+    expect(dailySent(net)).toEqual(["NVDA", "AAPL"]);
+    // Robinhood stale: Nasdaq is asked (and knows neither here), and both are Monday's close
     const stale = network(live(NOW - 3 * 60_000));
     const old = (await (await watched(stale, NOW)).listings({ limit: 2 })) as Listing[];
-    expect(old.map((m) => [m.symbol, m.quoteFrom])).toEqual([["NVDA", CBOE_FROM], ["AAPL", CBOE_FROM]]);
-    expect(stale.sent.filter((s) => s.url.includes("api.nasdaq.com"))).toHaveLength(4);
-    // Cboe refusing everything beside Robinhood's prices (its book too: the well-known few are tickers the file names itself, so Robinhood's
-    // quote is still taken for them): the lines Robinhood priced, with no day's change, not a refusal
-    const cboeDown = network([["cdn-api.cboe.com", { status: 503, body: undefined, text: "" }], ...live(NOW)]);
-    const without = (await (await watched(cboeDown, NOW)).listings({ limit: 2 })) as Listing[];
+    expect(old.map((m) => [m.symbol, m.quoteFrom])).toEqual([["NVDA", NASDAQ_CLOSE_FROM], ["AAPL", NASDAQ_CLOSE_FROM]]);
+    expect(stale.sent.filter((s) => s.url.includes("/info?"))).toHaveLength(4);
+    // the daily bars refused beside Robinhood's prices: the lines Robinhood priced, with no day's change, not a refusal
+    const barsDown = network([["fromdate=", { status: 503, body: undefined, text: "" }], ...live(NOW)]);
+    const without = (await (await watched(barsDown, NOW)).listings({ limit: 2 })) as Listing[];
     expect(without.map((m) => [m.symbol, m.price, m.changePct24h])).toEqual([["NVDA", 180.5, undefined], ["AAPL", 341.82, undefined]]);
   });
 
-  it("the session on each line: pre-market and after-hours offer an extended-hours limit where a real-time source priced the line, and say whose price it is and from when; overnight only a share Robinhood priced; closed, Cboe's close", async () => {
+  it("the session on each line: pre-market and after-hours offer an extended-hours limit where a real-time source priced the line, and say whose price it is and from when; overnight only a share Robinhood priced; closed, Nasdaq's close", async () => {
     expect(ROBINHOOD_OVERNIGHT).toBe(OVERNIGHT_IN_QUOTES);
     const read = async (at: number, q: string, extra: Array<[string, HttpReply]> = []) => ((await (await watched(network(live(at, extra)), at)).listings({ q, limit: 1 })) as Listing[])[0]!;
     // pre-market, Tuesday 13 October 08:00 EDT: Robinhood's AAPL
@@ -307,12 +491,11 @@ describe("US stocks in real time: Robinhood's quote, else Nasdaq's, else Cboe's 
     const a = await read(pre, "AAPL");
     expect(a.session).toEqual({ open: false, opensAt: new Date(fromEt(2026, 10, 13, 9, 30)).toISOString(), phase: "pre", phaseEndsAt: new Date(fromEt(2026, 10, 13, 9, 30)).toISOString(), extendedHours: true });
     expect(a.note).toBe("pre-market trading is on until 09:30 New York: the price is Robinhood's real-time quote; the regular session opens Tue 13 Oct, 09:30 New York");
-    // no change beside a Robinhood price where no read says the close it is measured from: Cboe's file here is not from Monday's close
-    // (and no Nasdaq answer is kept) — the change from the right close is the next block's
-    expect([a.change24h, a.changePct24h]).toEqual([undefined, undefined]);
-    // nor at 09:35 on Wednesday from a Cboe file written in the middle of Tuesday's session: its last trade is not Tuesday's close
+    // its change from Monday's close, as the daily bars say it
+    expect([a.change24h, a.changePct24h]).toEqual([0.85, 0.2493]);
+    // at 09:35 on Wednesday, from Tuesday's close
     const opening = await read(fromEt(2026, 10, 14, 9, 35), "AAPL");
-    expect([opening.quoteFrom, opening.session!.phase, opening.change24h]).toEqual([ROBINHOOD_FROM, "regular", undefined]);
+    expect([opening.quoteFrom, opening.session!.phase, opening.change24h]).toEqual([ROBINHOOD_FROM, "regular", 1.32]);
     // after-hours, 17:00: JPM at Nasdaq — its last trade stamped 10:29, from the regular session, said so and not called the phase's live
     // quote; with a trade stamped in after-hours, it is
     const after = fromEt(2026, 10, 13, 17, 0);
@@ -323,23 +506,23 @@ describe("US stocks in real time: Robinhood's quote, else Nasdaq's, else Cboe's 
     expect(jpmAfter.note).toBe("after-hours trading is on until 20:00 New York: the price is Nasdaq's real-time quote; the regular session opens Wed 14 Oct, 09:30 New York");
     // the next morning's pre-market, JPM not yet traded: yesterday's trade, with its date
     expect((await read(fromEt(2026, 10, 14, 8, 0), "JPM")).note).toBe("pre-market trading is on until 09:30 New York: the price is Nasdaq's last trade at 10:29 New York on Tue 13 Oct (regular session); the regular session opens Wed 14 Oct, 09:30 New York");
-    // BRK.B at Cboe's close, said so — and no extended-hours order offered beside it: a paper account never fills one at Cboe's quote
+    // BRK.B at Nasdaq's close, said so — and no extended-hours order offered beside it: a paper account never fills one at a close
     const brk = await read(after, "BRK.B");
-    expect([brk.quoteFrom, brk.session!.extendedHours]).toEqual([CBOE_FROM, false]);
-    expect(brk.note).toBe("after-hours trading is on until 20:00 New York, but no real-time quote answered: Cboe's quote is from the close; the regular session opens Wed 14 Oct, 09:30 New York");
-    // overnight, 22:00: Robinhood's AAPL may take an extended-hours limit; JPM (Nasdaq keeps no overnight session) is Cboe's close and may not
+    expect([brk.quoteFrom, brk.session!.extendedHours]).toEqual([NASDAQ_CLOSE_FROM, false]);
+    expect(brk.note).toBe("after-hours trading is on until 20:00 New York, but no real-time quote answered: the price is Nasdaq's close of Tue 13 Oct, its change from the close before; the regular session opens Wed 14 Oct, 09:30 New York");
+    // overnight, 22:00: Robinhood's AAPL may take an extended-hours limit; JPM (Nasdaq keeps no overnight session) is Nasdaq's close and may not
     const night = fromEt(2026, 10, 13, 22, 0);
     const na = await read(night, "AAPL");
     expect([na.quoteFrom, na.session!.phase, na.session!.extendedHours]).toEqual([ROBINHOOD_FROM, "overnight", true]);
     expect(na.note).toBe("the overnight session is on until 04:00 New York: the price is Robinhood's real-time quote; the regular session opens Wed 14 Oct, 09:30 New York");
     const nj = await read(night, "JPM");
-    expect([nj.quoteFrom, nj.session!.phase, nj.session!.extendedHours, nj.note]).toEqual([CBOE_FROM, "overnight", false, "the US stock market is closed: it opens Wed 14 Oct, 09:30 New York; Cboe's quote is from the close"]);
-    // Saturday: closed; no real-time source is asked, Cboe's close
+    expect([nj.quoteFrom, nj.session!.phase, nj.session!.extendedHours, nj.note]).toEqual([NASDAQ_CLOSE_FROM, "overnight", false, "the US stock market is closed: it opens Wed 14 Oct, 09:30 New York; the price is Nasdaq's close of Tue 13 Oct, its change from the close before"]);
+    // Saturday: closed; no real-time source is asked, Nasdaq's last close (the bars here end on Tuesday: Tuesday's, dated so)
     const saturday = fromEt(2026, 10, 17, 12, 0);
     const sat = network(live(saturday));
     const s = ((await usStocksPublic({ pace: async () => undefined, http: sat.http, clock: () => saturday }).listings({ q: "AAPL", limit: 1 })) as Listing[])[0]!;
-    expect([s.quoteFrom, s.session!.phase, s.session!.extendedHours]).toEqual([CBOE_FROM, "closed", false]);
-    expect(sat.sent.some((x) => x.url.includes("robinhood") || x.url.includes("nasdaq"))).toBe(false);
+    expect([s.quoteFrom, s.session!.phase, s.session!.extendedHours, s.quoteAt]).toEqual([NASDAQ_CLOSE_FROM, "closed", false, closeIso(2026, 10, 13)]);
+    expect(sat.sent.some((x) => x.url.includes("/rhj/prices") || x.url.includes("/info?"))).toBe(false);
     // the day after Thanksgiving, 14:00 EST: the early close's after-hours, to 17:00
     const early = fromEt(2026, 11, 27, 14, 0);
     const e = await read(early, "AAPL");
@@ -347,78 +530,71 @@ describe("US stocks in real time: Robinhood's quote, else Nasdaq's, else Cboe's 
     expect(e.note).toBe("after-hours trading is on until 17:00 New York: the price is Robinhood's real-time quote; the regular session opens Mon 30 Nov, 09:30 New York");
   });
 
-  it("price history where Robinhood keeps none: Cboe's real minute bars and Nasdaq's one-price-a-minute samples for the minutes Cboe has none of (pre-market, the minutes since Cboe's last), asked at once and merged by time, folded into 5m and 1h bars at their real instants; a bar's volume only where every minute has one; either refusing leaves the other's; 1d Cboe's where Nasdaq has no days", async () => {
-    // Nasdaq's points on Tuesday 13 October: 04:00, 04:01 and 04:07 in pre-market; 09:31, which Cboe has (its own bar is taken); 09:38 and
-    // 10:28, after Cboe's last minute (09:36), fifteen minutes behind (x written as New York's wall clock)
+  it("price history where Robinhood keeps none: Nasdaq's one-price-a-minute samples alone, folded into 5m and 1h bars at their real instants, no volume said; Nasdaq refusing, or keeping no minutes, is a refusal; nothing is asked of Cboe", async () => {
+    // Nasdaq's points on Tuesday 13 October: 04:00, 04:01 and 04:07 in pre-market, 09:31 and 09:38 in the session, 10:28 (x written as New York's wall clock)
     const wall = (h: number, m: number) => Date.UTC(2026, 9, 13, h, m);
     const chart = json({ data: { symbol: "AAPL", timeAsOf: "Oct 13, 2026 10:30 AM ET", chart: [[4, 0, 342.21], [4, 1, 341.77], [4, 7, 343.08], [9, 31, 346.97], [9, 38, 347.9], [10, 28, 349]].map(([h, m, y]) => ({ z: { dateTime: `${h}:${String(m).padStart(2, "0")} AM ET`, value: String(y) }, x: wall(h!, m!), y })) } });
     const net = network(live(NOW, [[nq("AAPL", "stocks", "chart"), chart]]));
     const src = usStocksPublic({ http: net.http, clock: () => NOW, pace: async () => undefined });
-    const five = ((await src.candles!("AAPL", "5m", { since: fromEt(2026, 10, 13, 0, 0) })) as CandlePage).bars;
-    expect(five).toEqual([
+    const p = (await src.candles!("AAPL", "5m", { since: fromEt(2026, 10, 13, 0, 0) })) as CandlePage;
+    expect(p.bars).toEqual([
       { t: fromEt(2026, 10, 13, 4, 0), o: 342.21, h: 342.21, l: 341.77, c: 341.77 },
       { t: fromEt(2026, 10, 13, 4, 5), o: 343.08, h: 343.08, l: 343.08, c: 343.08 },
-      // Cboe's 09:31 and 09:32, their real range and volume (Nasdaq's 09:31 sample left out)
-      { t: fromEt(2026, 10, 13, 9, 30), o: 344.665, h: 347.61, l: 344.665, c: 346.8, v: 2137693 },
-      // Cboe's 09:36 and Nasdaq's 09:38 sample: no volume said for a bar with a sampled minute in it
-      { t: fromEt(2026, 10, 13, 9, 35), o: 346.8, h: 348.1, l: 346.1, c: 347.9 },
+      { t: fromEt(2026, 10, 13, 9, 30), o: 346.97, h: 346.97, l: 346.97, c: 346.97 },
+      { t: fromEt(2026, 10, 13, 9, 35), o: 347.9, h: 347.9, l: 347.9, c: 347.9 },
       { t: fromEt(2026, 10, 13, 10, 25), o: 349, h: 349, l: 349, c: 349 },
     ]);
+    expect(p.source).toBe("Nasdaq · one-price-a-minute samples · AAPL");
     const hour = ((await src.candles!("AAPL", "1h", { since: fromEt(2026, 10, 13, 0, 0) })) as CandlePage).bars;
-    expect(hour).toEqual([
-      { t: fromEt(2026, 10, 13, 4, 0), o: 342.21, h: 343.08, l: 341.77, c: 343.08 },
-      { t: fromEt(2026, 10, 13, 9, 0), o: 344.665, h: 348.1, l: 344.665, c: 347.9 },
-      { t: fromEt(2026, 10, 13, 10, 0), o: 349, h: 349, l: 349, c: 349 },
-    ]);
-    // both asked once (kept), at the same time — Nasdaq's after its turn in its line, so in either order — the days are Cboe's
-    // (Cboe's month of ten-minute bars, the hourly fallback first, has no file here)
-    expect(net.sent.filter((s) => s.url.includes("/chart")).map((s) => s.url.replace(/^https:\/\/[^/]+/, "")).sort()).toEqual(["/api/global/delayed_quotes/charts/intraday/AAPL.json", "/api/global/delayed_quotes/charts/one_month/AAPL.json", "/api/quote/AAPL/chart?assetclass=stocks"]);
-    expect(((await src.candles!("AAPL", "1d", { since: fromEt(2026, 10, 1) })) as CandlePage).bars.map((b) => b.c)).toEqual([341, 340.97]);
-    // Nasdaq's edge refusing: Cboe's regular-session minutes alone
+    expect(hour.map((b) => b.v)).toEqual([undefined, undefined, undefined]);
+    expect(hour.map((b) => b.t)).toEqual([fromEt(2026, 10, 13, 4, 0), fromEt(2026, 10, 13, 9, 0), fromEt(2026, 10, 13, 10, 0)]);
+    expect(cboeSent(net)).toEqual([]);
+    // Nasdaq's edge refusing, and Robinhood: Robinhood's refusal, the source asked first
     const refused = network(live(NOW, [["/chart?", { status: 403, body: undefined, text: "<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD></HTML>" }]]));
-    const cboe = ((await usStocksPublic({ http: refused.http, clock: () => NOW, pace: async () => undefined }).candles!("AAPL", "5m", { since: NOW - 3_600_000 })) as CandlePage).bars;
-    expect(cboe[0]).toEqual({ t: fromEt(2026, 10, 13, 9, 30), o: 344.665, h: 347.61, l: 344.665, c: 346.8, v: 2137693 });
-    // Cboe refusing: Nasdaq's samples alone; both refusing: Cboe's refusal
-    const noCboe = network([["/charts/intraday/", { status: 503, body: undefined, text: "" }], ...live(NOW, [[nq("AAPL", "stocks", "chart"), chart]])]);
-    expect(((await usStocksPublic({ http: noCboe.http, clock: () => NOW, pace: async () => undefined }).candles!("AAPL", "1h", { since: fromEt(2026, 10, 13, 0, 0) })) as CandlePage).bars.map((b) => b.v)).toEqual([undefined, undefined, undefined]);
-    const neither = network([["/charts/intraday/", { status: 503, body: undefined, text: "" }], ["/chart?", { status: 403, body: undefined, text: "<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD></HTML>" }], ...live(NOW)]);
-    // both refusing: Robinhood's refusal, the source asked first
+    const r = (await usStocksPublic({ http: refused.http, clock: () => NOW, pace: async () => undefined }).candles!("AAPL", "5m", { since: NOW - 3_600_000 })) as Refusal;
+    expect(isRefusal(r)).toBe(true);
+    expect(cboeSent(refused)).toEqual([]);
+    const neither = network([["/chart?", { status: 403, body: undefined, text: "<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD></HTML>" }], ...live(NOW)]);
     expect(((await usStocksPublic({ http: neither.http, clock: () => NOW, pace: async () => undefined }).candles!("AAPL", "1h", { since: NOW - 3_600_000 })) as Refusal).message).toBe("Robinhood keeps no history of AAPL");
   });
 
-  it("a ticker the market does not list under that name — SATS, EchoStar's Robinhood token; the share trades as ECHO — takes no Robinhood quote and no dead Cboe file once the book has answered: not listed, and ECHO is the share", async () => {
-    // SATS.json as Cboe's store served it on 2026-10-14: written in September, a last trade in June, no previous close, no book
-    const satsFile = json({ timestamp: "2026-09-26 14:14:54", data: { symbol: "SATS", security_type: "stock", exchange_id: 2, current_price: 103.3, price_change: 0.0, price_change_percent: null, bid: 0.0, ask: 0.0, bid_size: 0, ask_size: 0, open: 0.0, high: 0.0, low: 0.0, close: 103.915, prev_day_close: 0.0, volume: 0, last_trade_time: "2026-06-23T15:59:59", tick: "up" }, symbol: "SATS" });
-    const book = json({ timestamp: "2026-10-14 13:00:03", data: [{ name: "AAPL", company_name: "Apple Inc" }, { name: "ECHO", company_name: "EchoStar Corp" }] });
-    // Robinhood's SATS book seen moving and fresh: only the ticker keeps it out
-    const routesOf = (bookReply: HttpReply): Array<[string, HttpReply | (() => HttpReply)]> => [["/rhj/prices", seenMoving(rhAnswer(NOW - 5_000, [["SATS", "87.87", "87.93"], ["AAPL", "341.80", "341.84"]]))], [nq("ECHO"), nqInfo("ECHO", "87.90", "87.88", "87.92", "Oct 13, 2026 10:29 AM ET")], ["api.nasdaq.com", NQ_NONE], ["/quotes/SATS.json", satsFile], ["/quotes/ECHO.json", quoteOf("ECHO", 87.94)], ["/symbol_book/", bookReply]];
-    const net = network(routesOf(book));
+  it("SATS takes no Robinhood quote, AAPL does: the gate is the directory's name beside the token's — SATS is EchoStar's token, while the directory's SATS is Strive's preferred stock; EchoStar's share is ECHO", async () => {
+    // Robinhood's SATS book seen moving and fresh: only the names keep it out
+    const routesOf = (dir: Array<[string, HttpReply]>): Array<[string, HttpReply | ((url: string) => HttpReply)]> => [["/rhj/prices", seenMoving(rhAnswer(NOW - 5_000, [["SATS", "87.87", "87.93"], ["AAPL", "341.80", "341.84"]]))], [nq("ECHO"), nqInfo("ECHO", "87.90", "87.88", "87.92", "Oct 13, 2026 10:29 AM ET")], days(OCT), ["api.nasdaq.com", NQ_NONE], ...dir];
+    const net = network(routesOf(dirRoutes()));
     const src = await watched(net, NOW);
-    expect(await src.listings({ q: "SATS", limit: 5 })).toEqual([]);
-    expect(net.sent.some((s) => s.url.endsWith("/quotes/SATS.json"))).toBe(false);
-    expect(((await src.listings({ q: "ECHO", limit: 5 })) as Listing[]).map((m) => [m.symbol, m.name, m.quoteFrom, m.price])).toEqual([["ECHO", "EchoStar Corp", NASDAQ_FROM, 87.9]]);
-    // the book not answering (a first search, or the book refused): still no Robinhood quote for a ticker typed. Cboe's dead file is then
-    // all there is: shown as Cboe's, stamped June, with no change (the file gives no previous close) — and no paper fill takes a stamp so old
-    const noBook = network(routesOf({ status: 500, body: undefined, text: "" }));
-    const dead = ((await (await watched(noBook, NOW)).listings({ q: "SATS", limit: 5 })) as Listing[])[0]!;
-    expect([dead.quoteFrom, dead.price, dead.quoteAt, dead.change24h, dead.bid]).toEqual([CBOE_FROM, 103.3, new Date(fromEt(2026, 6, 23, 15, 59) + 59_000).toISOString(), undefined, undefined]);
+    // SATS: the directory lists it, but "EchoStar" and "Strive, Inc. … SATS Preferred Stock" name two companies — not Robinhood's price
+    const sats = (await src.listings({ q: "SATS", limit: 5 })) as Listing[];
+    expect(sats.map((m) => m.quoteFrom)).not.toContain(ROBINHOOD_FROM);
+    expect(sats.some((m) => m.price === 87.9)).toBe(false);
+    expect(((await src.listings({ q: "AAPL", limit: 1 })) as Listing[]).map((m) => [m.symbol, m.name, m.quoteFrom, m.price])).toEqual([["AAPL", "Apple Inc.", ROBINHOOD_FROM, 341.82]]);
+    expect(((await src.listings({ q: "ECHO", limit: 5 })) as Listing[]).map((m) => [m.symbol, m.name, m.quoteFrom, m.price])).toEqual([["ECHO", "EchoStar Corporation", NASDAQ_FROM, 87.9]]);
+    // one share's line says the same
+    expect(await src.line!("SATS")).toBeNull();
+    expect(((await src.line!("AAPL")) as Listing).quoteFrom).toBe(ROBINHOOD_FROM);
+    // the directory not answering: Robinhood's quote only for the well-known few (US_SHARES), so still none for SATS — nothing prices it,
+    // and the directory's refusal says why no name was found
+    const noDir = network(routesOf([["/SymDir/", { status: 500, body: undefined, text: "" }], ["/rhj/assets", TOKEN_NAMES]]));
+    const dead = await (await watched(noDir, NOW)).listings({ q: "SATS", limit: 5 });
+    expect(isRefusal(dead) ? dead.venue : dead.map((m) => m.quoteFrom)).toBe("nasdaqtrader");
   });
 
-  it("the real-time chain and Cboe are asked at the same time: Robinhood and Nasdaq hanging leave Cboe's lines within RT_WAIT_MS; Cboe hanging leaves the chain's lines, without a change, within the callers' four seconds", async () => {
+  it("the real-time chain hanging leaves Nasdaq's closes within RT_WAIT_MS; the daily bars hanging leave the chain's lines, without a change, within CLOSE_WAIT_MS — inside the callers' four seconds", async () => {
+    expect(CLOSE_WAIT_MS).toBe(2_500);
     const hang = () => new Promise<HttpReply>(() => undefined);
     const base = network(live(NOW));
     const t0 = Date.now();
-    const quiet = (await usStocksPublic({ pace: async () => undefined, http: (url, init) => (url.includes("robinhood") || url.includes("nasdaq") ? hang() : base.http(url, init)), clock: () => NOW }).listings({ q: "AAPL", limit: 5 })) as Listing[];
+    const quiet = (await usStocksPublic({ pace: async () => undefined, http: (url, init) => (url.includes("/rhj/prices") || url.includes("/info?") ? hang() : base.http(url, init)), clock: () => NOW }).listings({ q: "AAPL", limit: 5 })) as Listing[];
     expect(Date.now() - t0).toBeLessThan(RT_WAIT_MS + 500);
-    expect(quiet.map((m) => [m.symbol, m.quoteFrom])).toEqual([["AAPL", CBOE_FROM]]);
-    const slowSrc = await watched({ http: (url, init) => (url.includes("/quotes/") ? hang() : base.http(url, init)) }, NOW);
+    expect(quiet.map((m) => [m.symbol, m.quoteFrom])).toEqual([["AAPL", NASDAQ_CLOSE_FROM]]);
+    const slowSrc = await watched({ http: (url, init) => (url.includes("fromdate=") ? hang() : base.http(url, init)) }, NOW);
     const t1 = Date.now();
     const slow = (await slowSrc.listings({ q: "AAPL", limit: 5 })) as Listing[];
-    expect(Date.now() - t1).toBeLessThan(3_500);
+    expect(Date.now() - t1).toBeLessThan(CLOSE_WAIT_MS + 500);
     expect(slow.map((m) => [m.symbol, m.quoteFrom, m.change24h])).toEqual([["AAPL", ROBINHOOD_FROM, undefined]]);
   });
 
-  it("NASDAQ ANSWERS ONCE AND THEN SAYS TO WAIT (a 429, for minutes): the line falls back to Cboe's quote, said as fifteen minutes delayed — never Nasdaq's answer from before, said as real time — and so does one share's line (what a paper account prices by)", async () => {
+  it("NASDAQ ANSWERS ONCE AND THEN SAYS TO WAIT (a 429, for minutes): never Nasdaq's answer from before, said as real time — with no close held for the share, the 429 is the answer, for the listing and for one share's line (what a paper account prices by)", async () => {
     let t = NOW;
     let refuse = false;
     const base = network(live(NOW));
@@ -426,23 +602,20 @@ describe("US stocks in real time: Robinhood's quote, else Nasdaq's, else Cboe's 
     const src = usStocksPublic({ pace: async () => undefined, http, clock: () => t });
     expect(((await src.listings({ q: "JPM", limit: 1 })) as Listing[])[0]).toMatchObject({ symbol: "JPM", price: 334.82, quoteFrom: NASDAQ_FROM, delayMs: 0 });
     refuse = true;
-    // ten seconds on, and three minutes on (the answer before then older than FRESH_MS as well): Cboe's line, its own stamp and delay
+    // ten seconds on, and three minutes on (the answer before then older than FRESH_MS as well)
     for (const later of [10_000, 3 * 60_000]) {
       t = NOW + later;
-      const cboe = { symbol: "JPM", price: 334.1, quoteAt: new Date(fromEt(2026, 10, 13, 10, 15) + 44_000).toISOString(), delayMs: CBOE_DELAY_MS, quoteFrom: CBOE_FROM };
-      expect(((await src.listings({ q: "JPM", limit: 1 })) as Listing[])[0]).toMatchObject(cboe);
-      expect(await src.line!("JPM")).toMatchObject(cboe);
+      const r = (await src.listings({ q: "JPM", limit: 1 })) as Refusal;
+      expect([isRefusal(r), r.message]).toEqual([true, "Nasdaq is rate-limiting this machine: try again in a minute"]);
+      expect(((await src.line!("JPM")) as Refusal).message).toBe("Nasdaq is rate-limiting this machine: try again in a minute");
     }
   });
+
   describe("the day's change outside the regular session, and early in it, whoever priced the line (why-it-moved task 6)", () => {
-    /** Cboe's file for AAPL written `stamp` (UTC, as Cboe writes it), its last trade `last` (New York), at `price` beside `prev` */
-    const cboeAapl = (price: number, prev: number, last: string, stamp: string) =>
-      json({ timestamp: stamp, data: { symbol: "AAPL", security_type: "stock", exchange_id: 2, current_price: price, price_change: round2(price - prev), price_change_percent: 0.5, bid: 0, ask: 0, open: prev, high: price, low: prev, close: price, prev_day_close: prev, volume: 50000000, last_trade_time: last, tick: "up" }, symbol: "AAPL" });
     const round2 = (v: number) => Math.round(v * 100) / 100;
-    /** Tuesday 13 October's regular session as Cboe's file has it once the close is fifteen minutes behind: last trade 15:59:59, 340.50 */
-    const tuesdayClosed = (stamp: string) => cboeAapl(340.5, 338, "2026-10-13T15:59:59", stamp);
-    /** a source watched at `at` (Robinhood's AAPL at 341.80/341.84, so 341.82), read for AAPL twice: Cboe, asked at the same time as the
-     * chain, has answered by the second read (a Robinhood line never waits for it) */
+    /** AAPL's daily bars without Tuesday's (as right after the close, before Nasdaq's chart has the day's bar) */
+    const noTuesday: [string, HttpReply] = ["/quote/AAPL/chart?assetclass=stocks&fromdate=", daysOf("AAPL", [["10/09/2026", 341], ["10/12/2026", 340.97]])];
+    /** a source watched at `at` (Robinhood's AAPL at 341.80/341.84, so 341.82), read for AAPL twice */
     const settled = async (at: number, extra: Array<[string, HttpReply]>, q = "AAPL") => {
       const net = network(live(at, extra));
       const src = await watched(net, at);
@@ -452,38 +625,37 @@ describe("US stocks in real time: Robinhood's quote, else Nasdaq's, else Cboe's 
     };
 
     it("a Robinhood-priced row in after-hours carries its change from that day's close", async () => {
-      // Tuesday 17:00: Cboe's file written 16:59:31 New York, fifteen minutes behind, so its last trade (15:59:59, 340.50) is the session's
-      const { line, net } = await settled(fromEt(2026, 10, 13, 17, 0), [["/quotes/AAPL.json", tuesdayClosed("2026-10-13 20:59:31")]]);
+      // Tuesday 17:00: Nasdaq's daily bars have Tuesday's (340.50)
+      const { line, net } = await settled(fromEt(2026, 10, 13, 17, 0), []);
       expect([line.quoteFrom, line.session!.phase, line.price]).toEqual([ROBINHOOD_FROM, "after", 341.82]);
-      // 341.82 - 340.50 — not from Cboe's previous close (338, Monday's), which the regular session's change is measured from
+      // 341.82 - 340.50 — not from Monday's close (340.97), which the regular session's change is measured from
       expect([line.change24h, line.changePct24h]).toEqual([1.32, 0.3877]);
       // the price less the change is the reference close, as the face reads it (prev_close = price - change)
       expect(round2(line.price! - line.change24h!)).toBe(340.5);
-      // no read was added for it: Nasdaq is not asked for a share Robinhood priced
-      expect(net.sent.some((s) => s.url.includes("/quote/AAPL/"))).toBe(false);
+      // Nasdaq's quote page is not asked for a share Robinhood priced, nor its bars a second time
+      expect(net.sent.some((s) => s.url.includes("/quote/AAPL/info"))).toBe(false);
+      expect(dailySent(net)).toEqual(["AAPL"]);
     });
 
     it("a Robinhood-priced row in pre-market carries its change from the previous close", async () => {
-      // Wednesday 08:00: Cboe's file is still Tuesday's, written 07:59:30 New York — its last trade is Tuesday's close
-      const { line } = await settled(fromEt(2026, 10, 14, 8, 0), [["/quotes/AAPL.json", tuesdayClosed("2026-10-14 11:59:30")]]);
+      const { line } = await settled(fromEt(2026, 10, 14, 8, 0), []);
       expect([line.quoteFrom, line.session!.phase]).toEqual([ROBINHOOD_FROM, "pre"]);
       expect([line.change24h, line.changePct24h]).toEqual([1.32, 0.3877]);
     });
 
-    it("a Robinhood-priced row at 09:35, before Cboe's first trade of the day, carries its change from the previous close", async () => {
-      const { line } = await settled(fromEt(2026, 10, 14, 9, 35), [["/quotes/AAPL.json", tuesdayClosed("2026-10-14 13:34:30")]]);
+    it("a Robinhood-priced row early in the regular session, and later in it, carries its change from the previous close", async () => {
+      const { line } = await settled(fromEt(2026, 10, 14, 9, 35), []);
       expect([line.quoteFrom, line.session!.phase]).toEqual([ROBINHOOD_FROM, "regular"]);
       expect([line.change24h, line.changePct24h]).toEqual([1.32, 0.3877]);
-      // from Cboe's first trade of the day on, the close is the file's previous close (Tuesday's, 340.50) as before
-      const later = await settled(fromEt(2026, 10, 14, 10, 30), [["/quotes/AAPL.json", cboeAapl(341, 340.5, "2026-10-14T10:15:44", "2026-10-14 14:30:46")]]);
+      const later = await settled(fromEt(2026, 10, 14, 10, 30), []);
       expect([later.line.quoteFrom, later.line.change24h, later.line.changePct24h]).toEqual([ROBINHOOD_FROM, 1.32, 0.3877]);
     });
 
-    it("Nasdaq's kept answer for the share wins over Cboe's file where they disagree: its change is measured from the official close", async () => {
+    it("Nasdaq's kept answer for the share wins over the daily bars where they disagree: its change is measured from the official close", async () => {
       // the first read, 15 s before, finds Robinhood's book first seen (not taken) and asks Nasdaq, which answers: 341.70, +3.39 from
       // the close, so 338.31; the second, Robinhood's book moved, is Robinhood's — and Nasdaq's answer is still recent
       const at = fromEt(2026, 10, 13, 17, 0);
-      const net = network(live(at, [[nq("AAPL"), nqInfo("AAPL", "341.70", "341.65", "341.75", "Oct 13, 2026 4:58 PM ET")], ["/quotes/AAPL.json", tuesdayClosed("2026-10-13 20:59:31")]]));
+      const net = network(live(at, [[nq("AAPL"), nqInfo("AAPL", "341.70", "341.65", "341.75", "Oct 13, 2026 4:58 PM ET")]]));
       let t = at - 15_000;
       const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => t });
       const first = ((await src.listings({ q: "AAPL", limit: 1 })) as Listing[])[0]!;
@@ -492,41 +664,40 @@ describe("US stocks in real time: Robinhood's quote, else Nasdaq's, else Cboe's 
       t = at;
       const line = ((await src.listings({ q: "AAPL", limit: 1 })) as Listing[])[0]!;
       expect(line.quoteFrom).toBe(ROBINHOOD_FROM);
-      // 341.82 - 338.31, not 341.82 - 340.50 (Cboe's last trade, beside it in the same read)
+      // 341.82 - 338.31, not 341.82 - 340.50 (the daily bars' close)
       expect(line.change24h).toBe(3.51);
       expect(line.changePct24h).toBe(1.0375);
-      // a Nasdaq trade stamped 4:00 PM may be the regular session's closing print, its change from Monday's close: not taken, Cboe's is
-      const closing = network(live(at, [[nq("AAPL"), nqInfo("AAPL", "341.70", "341.65", "341.75", "Oct 13, 2026 4:00 PM ET")], ["/quotes/AAPL.json", tuesdayClosed("2026-10-13 20:59:31")]]));
+      // a Nasdaq trade stamped 4:00 PM may be the regular session's closing print, its change from Monday's close: not taken, the bars' is
+      const closing = network(live(at, [[nq("AAPL"), nqInfo("AAPL", "341.70", "341.65", "341.75", "Oct 13, 2026 4:00 PM ET")]]));
       t = at - 15_000;
       const again = usStocksPublic({ pace: async () => undefined, http: closing.http, clock: () => t });
       await again.listings({ q: "AAPL", limit: 1 });
       await new Promise((go) => setTimeout(go, 0));
       t = at;
-      const fromCboe = ((await again.listings({ q: "AAPL", limit: 1 })) as Listing[])[0]!;
-      expect([fromCboe.quoteFrom, fromCboe.change24h]).toEqual([ROBINHOOD_FROM, 1.32]);
+      const fromBars = ((await again.listings({ q: "AAPL", limit: 1 })) as Listing[])[0]!;
+      expect([fromBars.quoteFrom, fromBars.change24h]).toEqual([ROBINHOOD_FROM, 1.32]);
     });
 
     it("a Nasdaq-priced after-hours row keeps Nasdaq's change from that day's close", async () => {
-      // JPM traded at 16:58: Nasdaq's own change (+3.39, +1.02%), not one worked out from Cboe's JPM file beside it
+      // JPM traded at 16:58: Nasdaq's own change (+3.39, +1.02%), not one worked out from the daily bars
       const { line } = await settled(fromEt(2026, 10, 13, 17, 0), [[nq("JPM"), nqInfo("JPM", "334.90", "334.85", "334.95", "Oct 13, 2026 4:58 PM ET")]], "JPM");
       expect([line.quoteFrom, line.session!.phase, line.change24h, line.changePct24h]).toEqual([NASDAQ_FROM, "after", 3.39, 1.02]);
     });
 
-    it("a Robinhood row right after the close, before Cboe's file has it, takes its close from one Nasdaq read, kept for the close", async () => {
-      // Tuesday 16:03: Cboe's file written 16:02, fifteen minutes behind (last trade 15:47) — not yet the close
+    it("a Robinhood row right after the close, before the daily bars have the day, takes its close from one Nasdaq read, kept for the close", async () => {
+      // Tuesday 16:03: Nasdaq's chart has no bar of Tuesday's yet
       const at = fromEt(2026, 10, 13, 16, 3);
-      const cboeEarly: [string, HttpReply] = ["/quotes/AAPL.json", cboeAapl(340.4, 338, "2026-10-13T15:47:10", "2026-10-13 20:02:00")];
       const nqAsked = (net: { sent: Array<{ url: string }> }) => net.sent.filter((x) => x.url.includes("/quote/AAPL/info")).length;
       // Nasdaq's last trade stamped 4:00 PM — the closing print, its change from Monday's close — is the session's close: 340.75
-      const print = await settled(at, [[nq("AAPL"), nqInfo("AAPL", "340.75", "340.70", "340.80", "Oct 13, 2026 4:00 PM ET")], cboeEarly]);
+      const print = await settled(at, [[nq("AAPL"), nqInfo("AAPL", "340.75", "340.70", "340.80", "Oct 13, 2026 4:00 PM ET")], noTuesday]);
       expect([print.line.quoteFrom, print.line.session!.phase, print.line.change24h, print.line.changePct24h]).toEqual([ROBINHOOD_FROM, "after", 1.07, 0.314]);
       expect(nqAsked(print.net)).toBe(1);
       // secondaryData's close wins over a later after-hours trade's price less its change (341.70 - 3.39)
-      const closed = await settled(at, [[nq("AAPL"), nqInfo("AAPL", "341.70", "341.65", "341.75", "Oct 13, 2026 4:02 PM ET", { secondaryData: { lastSalePrice: "$340.60", netChange: "+2.10", percentageChange: "+0.62%", lastTradeTimestamp: "Closed at Oct 13, 2026 4:00 PM ET", isRealTime: false } })], cboeEarly]);
+      const closed = await settled(at, [[nq("AAPL"), nqInfo("AAPL", "341.70", "341.65", "341.75", "Oct 13, 2026 4:02 PM ET", { secondaryData: { lastSalePrice: "$340.60", netChange: "+2.10", percentageChange: "+0.62%", lastTradeTimestamp: "Closed at Oct 13, 2026 4:00 PM ET", isRealTime: false } })], noTuesday]);
       expect([closed.line.change24h, closed.line.changePct24h]).toEqual([1.22, 0.3582]);
       // the close is kept: later reads within the hour ask Nasdaq no more
       let t = at;
-      const net = network(live(at, [[nq("AAPL"), nqInfo("AAPL", "340.75", "340.70", "340.80", "Oct 13, 2026 4:00 PM ET")], cboeEarly]));
+      const net = network(live(at, [[nq("AAPL"), nqInfo("AAPL", "340.75", "340.70", "340.80", "Oct 13, 2026 4:00 PM ET")], noTuesday]));
       const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => t });
       t = at - 15_000;
       await src.listings({ q: "#", limit: 1 });
@@ -540,83 +711,78 @@ describe("US stocks in real time: Robinhood's quote, else Nasdaq's, else Cboe's 
         await new Promise((go) => setTimeout(go, 0));
       }
       expect(nqAsked(net)).toBe(1);
+      // the daily read that lacked the day is not asked again within DAYS_RETRY_MS
+      expect(dailySent(net)).toEqual(["AAPL"]);
       // Nasdaq refusing: no change, as before — and not asked again within the minute
-      const down = await settled(at, [[nq("AAPL"), { status: 500, body: undefined, text: "" }], cboeEarly]);
+      const down = await settled(at, [[nq("AAPL"), { status: 500, body: undefined, text: "" }], noTuesday]);
       expect([down.line.quoteFrom, down.line.change24h, down.line.changePct24h]).toEqual([ROBINHOOD_FROM, undefined, undefined]);
       expect(nqAsked(down.net)).toBe(1);
     });
 
-    it("Cboe's file past the close: its close field where it gives one, else its last trade", async () => {
-      const after = fromEt(2026, 10, 13, 17, 0);
-      const withClose = json({ timestamp: "2026-10-13 20:59:31", data: { symbol: "AAPL", security_type: "stock", current_price: 340.5, close: 340.62, prev_day_close: 338, bid: 0, ask: 0, last_trade_time: "2026-10-13T15:59:59" }, symbol: "AAPL" });
-      expect((await settled(after, [["/quotes/AAPL.json", withClose]])).line.change24h).toBe(1.2);
-      const noClose = json({ timestamp: "2026-10-13 20:59:31", data: { symbol: "AAPL", security_type: "stock", current_price: 340.5, close: 0, prev_day_close: 338, bid: 0, ask: 0, last_trade_time: "2026-10-13T15:59:59" }, symbol: "AAPL" });
-      expect((await settled(after, [["/quotes/AAPL.json", noClose]])).line.change24h).toBe(1.32);
-    });
-
     it("a row whose reference close no source answers has no change, as today", async () => {
       const after = fromEt(2026, 10, 13, 17, 0);
-      // Cboe refusing the share's file, no Nasdaq answer kept: Robinhood's price, no change
-      const down = await settled(after, [["/quotes/AAPL.json", { status: 503, body: undefined, text: "" }]]);
+      // the daily bars refused, no Nasdaq answer kept, Nasdaq's quote page knowing none: Robinhood's price, no change
+      const down = await settled(after, [["/quote/AAPL/chart?assetclass=stocks&fromdate=", { status: 503, body: undefined, text: "" }]]);
       expect([down.line.quoteFrom, down.line.change24h, down.line.changePct24h]).toEqual([ROBINHOOD_FROM, undefined, undefined]);
-      // Cboe's file written at 16:05 New York, its last trade 15:50 (fifteen minutes behind): not yet the session's last trade
-      const early = await settled(after, [["/quotes/AAPL.json", cboeAapl(340.4, 338, "2026-10-13T15:50:02", "2026-10-13 20:05:10")]]);
+      // the bars without the session's own bar: no change from the day before said beside an after-hours price
+      const early = await settled(after, [noTuesday]);
       expect([early.line.quoteFrom, early.line.change24h]).toEqual([ROBINHOOD_FROM, undefined]);
-      // a last trade after the close is an extended-hours print, not the close
-      const late = await settled(after, [["/quotes/AAPL.json", cboeAapl(340.9, 338, "2026-10-13T16:30:00", "2026-10-13 20:59:31")]]);
-      expect(late.line.change24h).toBeUndefined();
-      // overnight (not this plan's): no change from the after-hours file
-      const night = await settled(fromEt(2026, 10, 13, 22, 0), [["/quotes/AAPL.json", tuesdayClosed("2026-10-14 01:59:31")]]);
+      // overnight (not this plan's): no change, though the bars have the day
+      const night = await settled(fromEt(2026, 10, 13, 22, 0), []);
       expect([night.line.quoteFrom, night.line.session!.phase, night.line.change24h]).toEqual([ROBINHOOD_FROM, "overnight", undefined]);
+      expect(dailySent(night.net)).toEqual([]);
     });
   });
-
 });
 
 describe("one share's line, asked alone (line) — what a paper account prices a share it knows by — and a line said again at a newer quote (usLineAt)", () => {
-  /** Cboe's symbol book with V and forty-five more tickers that start with it (VA… VZ, VAA…): a search of "V" lists forty */
+  /** a directory with V and forty-five more tickers that start with it (VA… VZ, VAA…) in nasdaqlisted's shape: a search of "V" lists forty */
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  const many = json({ timestamp: "2026-10-13 13:00:03", data: [{ name: "V", company_name: "Visa Inc" }, ...Array.from({ length: 45 }, (_, i) => ({ name: `V${letters[i % 26]}${i >= 26 ? letters[i - 26] : ""}`, company_name: `V company ${i}` }))] });
-  const anyQuote = (url: string) => quoteOf(decodeURIComponent(url.split("/quotes/")[1]!.replace(/\.json$/, "")), 330);
+  const rows = [["V", "Visa Inc. - Common Stock"], ...Array.from({ length: 45 }, (_, i) => [`V${letters[i % 26]}${i >= 26 ? letters[i - 26] : ""}`, `V company ${i} - Common Stock`])];
+  const many = dirRoutes([NASDAQ_LISTED.split("\n")[0]!, ...rows.map(([sym, name]) => `${sym}|${name}|Q|N|N|100|N|N`), "File Creation Time: 1123202608:30|||||||"].join("\r\n"), OTHER_LISTED.split("\n")[0]!);
+  const anyDays: [string, (url: string) => HttpReply] = ["fromdate=", () => oct(329, 330, 331)];
 
-  it("P16: a short ticker's line asks Cboe for that one share — one GET, where a search of the same ticker reads forty — with the real-time chain at the same time; a line the chain priced never waits for Cboe", async () => {
-    const searched = network([["/symbol_book/", many], ["/quotes/", anyQuote], ...noRealTime()]);
-    const search = (await usStocksPublic({ pace: async () => undefined, http: searched.http, clock: () => NOW }).listings({ q: "V", limit: 40 })) as Listing[];
-    expect(search).toHaveLength(40);
-    expect(cboeSent(searched).filter((u) => u.includes("/quotes/"))).toHaveLength(40);
-    // the line: one quote of Cboe's, the share's own; Nasdaq (at the same time as Robinhood) for it alone
-    const alone = network([["/symbol_book/", many], ["/quotes/", anyQuote], ...noRealTime()]);
+  it("P16: a short ticker's line asks Nasdaq's daily bars for that one share — one read, where a search of the same ticker starts eight at a time — with the real-time chain first", async () => {
+    const searched = network([...many, anyDays, ...noRealTime()]);
+    const src0 = usStocksPublic({ pace: async () => undefined, http: searched.http, clock: () => NOW });
+    // a search of forty lines starts eight daily reads, and lists the lines those priced; the next search eight more
+    expect((await src0.listings({ q: "V", limit: 40 })) as Listing[]).toHaveLength(8);
+    expect(dailySent(searched)).toHaveLength(8);
+    expect((await src0.listings({ q: "V", limit: 40 })) as Listing[]).toHaveLength(16);
+    expect(dailySent(searched)).toHaveLength(16);
+    // the line: one daily read, the share's own; Nasdaq's quote page (at the same time as Robinhood) for it alone
+    const alone = network([...many, anyDays, ...noRealTime()]);
     const src = usStocksPublic({ pace: async () => undefined, http: alone.http, clock: () => NOW });
     const line = (await src.line!("v")) as Listing;
-    expect(line).toMatchObject({ symbol: "V", name: "Visa Inc", kind: "stock", price: 330, quoteFrom: CBOE_FROM, delayMs: CBOE_DELAY_MS, venueName: US_STOCKS_NAME });
-    expect(cboeSent(alone).filter((u) => u.includes("/quotes/"))).toEqual(["https://cdn-api.cboe.com/api/global/delayed_quotes/quotes/V.json"]);
-    expect(alone.sent.filter((x) => x.url.includes("api.nasdaq.com")).map((x) => x.url.split("/quote/")[1])).toEqual(["V/info?assetclass=stocks", "V/info?assetclass=etf"]);
-    // Cboe hanging: a line Robinhood prices answers at once, without the day's change — never waiting for Cboe
+    expect(line).toMatchObject({ symbol: "V", name: "Visa Inc.", kind: "stock", price: 330, quoteFrom: NASDAQ_CLOSE_FROM, delayMs: US_CLOSE_DELAY_MS, venueName: US_STOCKS_NAME, note: "no real-time quote answered: the price is Nasdaq's close of Mon 12 Oct, its change from the close before" });
+    expect(dailySent(alone)).toEqual(["V"]);
+    expect(alone.sent.filter((x) => x.url.includes("/info?")).map((x) => x.url.split("/quote/")[1])).toEqual(["V/info?assetclass=stocks", "V/info?assetclass=etf"]);
+    expect(cboeSent(alone)).toEqual([]);
+    // the daily bars hanging: a line Robinhood prices answers within CLOSE_WAIT_MS, without the day's change
     const hang = () => new Promise<HttpReply>(() => undefined);
-    const base = network([["/rhj/prices", seenMoving(rhAnswer(NOW - 5_000, [["AAPL", "341.80", "341.84"]]))], ["/symbol_book/", BOOK], ["api.nasdaq.com", NQ_NONE]]);
-    const rh = await watched({ http: (url, init) => (url.includes("/quotes/") ? hang() : base.http(url, init)) }, NOW);
+    const base = network([["/rhj/prices", seenMoving(rhAnswer(NOW - 5_000, [["AAPL", "341.80", "341.84"]]))], ...dirRoutes(), ["api.nasdaq.com", NQ_NONE]]);
+    const rh = await watched({ http: (url, init) => (url.includes("fromdate=") ? hang() : base.http(url, init)) }, NOW);
     const t0 = Date.now();
     const fast = (await rh.line!("AAPL")) as Listing;
-    expect(Date.now() - t0).toBeLessThan(100);
+    expect(Date.now() - t0).toBeLessThan(CLOSE_WAIT_MS + 300);
     expect([fast.quoteFrom, fast.price, fast.change24h]).toEqual([ROBINHOOD_FROM, 341.82, undefined]);
   });
 
-  it("a ticker the loaded book does not list is asked of Nasdaq alone (no dead Cboe file); not a ticker, nothing is asked; nothing priced and Cboe refusing is Cboe's refusal", async () => {
+  it("a ticker Nasdaq does not know has no line; not a ticker, nothing is asked; nothing priced and Nasdaq refusing is Nasdaq's refusal", async () => {
     const net = network([...routes(), ...noRealTime()]);
     const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => NOW });
     expect(await src.line!("ZZZZ")).toBeNull();
-    expect(net.sent.some((x) => x.url.endsWith("/quotes/ZZZZ.json"))).toBe(false);
     const asked = net.sent.length;
     expect(await src.line!("BTC/USD")).toBeNull();
     expect(net.sent).toHaveLength(asked);
-    const blocked = network([["cdn-api.cboe.com", { status: 451, body: undefined, text: "unavailable for legal reasons" }], ...noRealTime()]);
+    const blocked = network([["api.nasdaq.com", { status: 451, body: undefined, text: "unavailable for legal reasons" }], ...dirRoutes(), ...noRealTime()]);
     expect(((await usStocksPublic({ pace: async () => undefined, http: blocked.http, clock: () => NOW }).line!("AAPL")) as Refusal).code).toBe("E_VENUE_GEOBLOCKED");
   });
 
   it("usLineAt: the line at a newer real-time quote — its price, bid, ask, stamp, delay and source, never another's bid beside it; the session and words as the line says them with that quote; the day's change from the same close within one regular session, else none", () => {
     const at = fromEt(2026, 10, 13, 10, 31);
     const cboeLine: Listing = { symbol: "AAPL", name: "Apple Inc", kind: "stock", base: "AAPL", quote: "USD", price: 341.81, bid: 341.76, ask: 341.87, quoteAt: new Date(fromEt(2026, 10, 13, 10, 15) + 44_000).toISOString(), delayMs: CBOE_DELAY_MS, quoteFrom: CBOE_FROM, open: true, types: [], change24h: 0.84, changePct24h: 0.2464, venueName: US_STOCKS_NAME };
-    // Robinhood's quote at 10:31: from the close Cboe's change was measured from (341.81 - 0.84 = 340.97)
+    // Robinhood's quote at 10:31: from the close the listing's change was measured from (341.81 - 0.84 = 340.97)
     const rh = usLineAt(cboeLine, { symbol: "AAPL", price: 342.0, bid: 341.98, ask: 342.02, at: at - 2_000, delayMs: 0, from: ROBINHOOD_FROM }, at);
     expect(rh).toMatchObject({ symbol: "AAPL", name: "Apple Inc", price: 342, bid: 341.98, ask: 342.02, quoteAt: new Date(at - 2_000).toISOString(), delayMs: 0, quoteFrom: ROBINHOOD_FROM, change24h: 1.03, venueName: US_STOCKS_NAME, session: { open: true, phase: "regular" } });
     expect(rh.changePct24h).toBeCloseTo((1.03 / 340.97) * 100, 3);
@@ -633,3 +799,72 @@ describe("one share's line, asked alone (line) — what a paper account prices a
   });
 });
 
+describe("the final review's fixes: a cold listing's deadline, Nasdaq late, and the slots of shares that cannot be read", () => {
+  /** Monday 23 November 2026, 21:58 New York: off-hours, every line a close */
+  const MON_NIGHT = fromEt(2026, 11, 23, 21, 58);
+  const hang = () => new Promise<HttpReply>(() => undefined);
+
+  it("a cold directory whose lane really waits, and the daily bars hanging: the listing answers within LISTING_MS of its own start — and, nothing listed, says Nasdaq did not answer in time, never []", async () => {
+    expect(LISTING_MS).toBe(3_500);
+    const base = network([...dirRoutes(), ...noRealTime()]);
+    // the nasdaqtrader lane never lets the directory's read go: DIR_WAIT_MS is spent waiting on it
+    const pace = async (lane: string) => (lane === "nasdaqtrader" ? new Promise<void>(() => undefined) : undefined);
+    const src = usStocksPublic({ pace, http: (url, init) => (url.includes("fromdate=") ? hang() : base.http(url, init)), clock: () => MON_NIGHT });
+    const t0 = Date.now();
+    const got = await src.listings({ limit: 2 });
+    const took = Date.now() - t0;
+    expect(took).toBeGreaterThanOrEqual(DIR_WAIT_MS);
+    expect(took).toBeLessThan(LISTING_MS + 250);
+    expect(isRefusal(got) ? [got.code, got.message] : got).toEqual(["E_VENUE_UNREACHABLE", "Nasdaq did not answer in time: no close of these shares yet, try again shortly"]);
+  });
+
+  it("off-hours, Nasdaq's daily bars hanging past the deadline: the listing and one share's line are a refusal in the market's words, not an empty list or null", async () => {
+    const base = network([...dirRoutes(), ...noRealTime()]);
+    const src = usStocksPublic({ pace: async () => undefined, http: (url, init) => (url.includes("fromdate=") ? hang() : base.http(url, init)), clock: () => MON_NIGHT });
+    const got = await src.listings({ q: "AAPL", limit: 5 });
+    expect(isRefusal(got) ? got.code : got).toBe("E_VENUE_UNREACHABLE");
+    const one = await src.line!("NVDA");
+    expect(one && isRefusal(one) ? one.message : one).toBe("Nasdaq did not answer in time: no close of these shares yet, try again shortly");
+    // a ticker Nasdaq answers it does not know is still no line, not a refusal
+    const known = network([...dirRoutes(), ...noRealTime(), days(NOV)]);
+    expect(await usStocksPublic({ pace: async () => undefined, http: known.http, clock: () => MON_NIGHT }).listings({ q: "ZZZZ", limit: 5 })).toEqual([]);
+  });
+
+  it("a share whose daily read answered null, its retry not due, takes none of Nasdaq's eight reads: the next eight shares are read", async () => {
+    // NOV holds NVDA, AAPL, BRK.B and SPY: MSFT to AVGO answer "Symbol not exists." on the first listing
+    const net = network([days(NOV), ...dirRoutes(), ...noRealTime()]);
+    const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => MON_NIGHT });
+    await src.listings({ limit: 17 });
+    // (a share Nasdaq does not know is asked as a stock, then as an ETF: one read, two requests)
+    const read = () => [...new Set(dailySent(net))];
+    expect(read()).toEqual(US_SHARES.slice(0, 8));
+    net.sent.splice(0);
+    await src.listings({ limit: 17 });
+    expect(read()).toEqual(US_SHARES.slice(8, 16));
+  });
+
+  it("in session, a share Nasdaq said it does not know keeps no slot among Nasdaq's eight once its peers' answers have aged: the ninth share is asked", async () => {
+    const at = fromEt(2026, 11, 23, 10, 0);
+    let t = at;
+    const stamp = (ms: number) => {
+      const m = Math.floor((ms - fromEt(2026, 11, 23, 0, 0)) / 60_000);
+      const h = Math.floor(m / 60);
+      return `Nov 23, 2026 ${h > 12 ? h - 12 : h}:${String(m % 60).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"} ET`;
+    };
+    const info = (url: string) => {
+      const s = symOf(url);
+      if (s === "NVDA") return NQ_NONE;
+      return json({ data: { symbol: s, primaryData: { lastSalePrice: "$100.50", netChange: "+1.00", percentageChange: "+1.00%", lastTradeTimestamp: stamp(t - 60_000), isRealTime: true, bidPrice: "$100.49", askPrice: "$100.51" }, secondaryData: null }, message: null, status: { rCode: 200 } });
+    };
+    const net = network([["/info?", info], days(NOV), ...dirRoutes(), ["/rhj/prices", rhAnswer(at - 5_000, [["CRM", "234.98", "235.12"]])]]);
+    const src = usStocksPublic({ pace: async () => undefined, http: net.http, clock: () => t });
+    const first = (await src.listings({ limit: 9 })) as Listing[];
+    expect(first.find((m) => m.symbol === "SPY")?.quoteFrom).toBe(NASDAQ_CLOSE_FROM);
+    // three minutes on: the seven priced answers are past FRESH_MS, NVDA's "unknown" is kept ten minutes — it goes behind them, and SPY,
+    // ninth on the list, gets the eighth slot
+    t = at + 3 * 60_000;
+    const later = (await src.listings({ limit: 9 })) as Listing[];
+    expect(later.find((m) => m.symbol === "SPY")?.quoteFrom).toBe(NASDAQ_FROM);
+    expect(later.find((m) => m.symbol === "NVDA")?.quoteFrom).toBe(NASDAQ_CLOSE_FROM);
+  });
+});

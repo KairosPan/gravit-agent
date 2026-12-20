@@ -1,0 +1,16 @@
+{
+  "plist": {
+    "port": 3090,
+    "home": "/h/.dsh",
+    "log": "/h/.dsh/face/service/face.log",
+    "errLog": "/h/.dsh/face/service/face.err.log"
+  },
+  "plistWithPort": {
+    "port": 3555
+  },
+  "link": "http://127.0.0.1:3090/?token=Zm9vYmFy",
+  "ground": {
+    "light": "#f3f6f7",
+    "dark": "#0b151b"
+  }
+}

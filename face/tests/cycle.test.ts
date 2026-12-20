@@ -8,7 +8,7 @@ import { ROLES_ROOT, readRoles } from "../src/roles.ts";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { PERSONA_PATH } from "../src/persona.ts";
-import { LUNHUI_MODULE_PATH, LUNHUI_RUN_PATH } from "../src/protocols.ts";
+import { MEMORY_PATH } from "../src/protocols.ts";
 
 test("the shipped cycle.md reads, fits its budget, and carries the six steps and the cap", () => {
   const text = readCycle(CYCLE_PATH);
@@ -31,7 +31,7 @@ test("the mounted cycle names no role and runs on a forward paper trade", () => 
 });
 
 /* cycle.md names the roles it delegates to by tool name, and nothing else ties the two: a role
- * renamed or removed under roles/ would leave Gravit told to call a tool that does not exist.
+ * renamed or removed under roles/ would leave gravit told to call a tool that does not exist.
  * The text names none today, so the check holds vacuously; it fails the day cycle.md names a
  * role that roles/ does not ship. */
 test("every role_* tool cycle.md names is a role the shipped library has", () => {
@@ -106,17 +106,18 @@ test("readCycle: the limit is inclusive and counts raw bytes - CYCLE_MAX_BYTES a
 });
 
 /* The desk's contract (`dsh/profile/desk.md`, the `gravit:desk` section) sits beside the cycle's, under
- * its own 3,000-byte budget. Each phrase is a rule it must state: inform and never order; a quiet turn
+ * its own 3,200-byte budget. Each phrase is a rule it must state: inform and never order; a quiet turn
  * is one line; the two desk tools; the four files a desk turn never writes; the names that must not
  * appear under its directory; the bracketed lines that say where a message came from (since one entry's plan 3 the
  * phone's two forms only as the case with the one conversation off); what a standing order's message carries; and
  * what desk_state knows of the standing orders and of the watch; the batch's and the desk state's bracketed lines. */
-test("the shipped desk.md reads, fits 3,000 bytes and states the desk rules", () => {
-  assert.equal(DESK_MAX_BYTES, 3000);
+test("the shipped desk.md reads, fits 3,200 bytes and states the desk rules", () => {
+  assert.equal(DESK_MAX_BYTES, 3_200);
   assert.equal(dirname(DESK_PATH), dirname(CYCLE_PATH), "desk.md sits beside cycle.md, resolved from the module the same way");
   const text = readDesk(DESK_PATH);
   assert.ok(Buffer.byteLength(text, "utf8") <= DESK_MAX_BYTES);
   for (const phrase of ["You inform", "never place, cancel or propose an order", "one line", "desk_quotes", "desk_state",
+    "desk_headlines is the Market's headlines for up to ten US tickers, each with its time and outlet.",
     "STANDING.md", "levels.yml", "rules.yml", "holdings.yml", "GRAVIT.md", ".git", "[telegram · operator", "[slack · operator · 14:03 ET]", "[schedule ·", "[alert ·",
     "[alerts ·", "[desk · state ·", "its producer's output", "its standing orders and their last outcomes",
     "and the watch: its files, its symbols and today's alerts",
@@ -124,16 +125,25 @@ test("the shipped desk.md reads, fits 3,000 bytes and states the desk rules", ()
     assert.ok(text.includes(phrase), phrase);
   assert.ok(!text.includes("{{"));
   assert.ok(text.includes("You are on the desk: the market clock's standing orders and the watch's alerts reach you here."), "the desk is the firings' contract");
-  assert.ok(text.split("\n").includes("- [telegram · operator · 14:03 ET] or [slack · operator · 14:03 ET] is the operator on their phone; it reaches you only while Gravit's one conversation is off."),
+  assert.ok(text.split("\n").includes("- [telegram · operator · 14:03 ET] or [slack · operator · 14:03 ET] is the operator on their phone; it reaches you only while gravit's one conversation is off."),
     "the phone's forms only as the router-off case");
   assert.equal(text.includes("the operator's phone and the market clock reach you here"), false, "the old opening is gone");
   assert.ok(text.includes("While the conversation is off, a message with no bracketed line is the operator at the browser, where your answer stays."),
     "the browser's answer stays in the browser, router off");
 });
 
+/* The pre-close brief carries the memory's state when the face reads one (src/memory-brief.ts); the desk holds none of
+ * the memory's tools, so the contract's one sentence is all it is told of it, in the lines that say what it reports. */
+test("desk.md tells the desk to say the brief's memory line, within its cap", () => {
+  const text = readDesk(DESK_PATH);
+  assert.ok(Buffer.byteLength(text, "utf8") <= DESK_MAX_BYTES);
+  assert.ok(text.split("\n").includes("When nothing happened, say so in one line. When a brief carries `memory`, say it in one line."),
+    "the sentence sits beside the quiet turn's, where the desk's report is said");
+});
+
 /** The one conversation's contract (one entry's plan 3 task 6): a phone text's provenance line is the operator on the
  * phone, answered short; the desk's [schedule · …] and [alert · …] lines are context, fenced as data like a task's report. */
-test("the shipped router.md reads the phone and the desk's lines, within 2,000 bytes", () => {
+test("the shipped router.md reads the phone and the desk's lines, within ROUTER_MAX_BYTES", () => {
   const text = readRouter();
   assert.ok(Buffer.byteLength(text, "utf8") <= ROUTER_MAX_BYTES);
   for (const phrase of [
@@ -203,13 +213,13 @@ test("router.md names bot tasks and debates", () => {
   assert.ok(text.includes("`bot`"), "task_start's bot field");
   assert.ok(text.includes("dispatch"), "the worker hosts a debate with dispatch");
   assert.ok(/debate/i.test(text), "a debate is named");
-  assert.ok(text.includes("A debate's task names no `bot`"), "a debate's task takes no bot: its worker is Gravit, who hosts the bots");
+  assert.ok(text.includes("A debate's task names no `bot`"), "a debate's task takes no bot: its worker is gravit, who hosts the bots");
 });
 
 /** Since one entry's plan 4 there are no channels and no rooms: no prompt any agent reads names them. */
 test("no prompt names channels", () => {
   const repo = (path: string) => fileURLToPath(new URL(`../../${path}`, import.meta.url));
-  const files = [repo("GRAVIT.md"), PERSONA_PATH, CYCLE_PATH, DESK_PATH, LUNHUI_RUN_PATH, LUNHUI_MODULE_PATH,
+  const files = [repo("GRAVIT.md"), PERSONA_PATH, CYCLE_PATH, DESK_PATH, MEMORY_PATH,
     ...readRoles(ROLES_ROOT).map((role) => join(ROLES_ROOT, role.id, "ROLE.md")), repo("bots/news-scout/SOUL.md")];
   for (const file of files) assert.doesNotMatch(readFileSync(file, "utf8"), /channel|频道/i, file);
   assert.doesNotMatch(readRouter(), /channel|频道/i, "router.md");

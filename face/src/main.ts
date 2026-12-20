@@ -24,19 +24,32 @@ import { installBotRuntime, registerBotRuntimeRoutes } from "./bot-runtime.ts";
 import { readBotJournal } from "./bot-journal.ts";
 import { BOTS_ROOT, faceBind } from "./overlay.ts";
 import { isTrustedDataRequest } from "./http.ts";
-import { registerLunhuiViewRoute, type LunhuiViewService } from "./lunhui-view.ts";
 import { registerAnalogViewRoute, type AnalogViewService } from "./analog-view.ts";
 import { registerAccountProxy } from "./account-proxy.ts";
 import { registerMarketProxy } from "./market-proxy.ts";
 import { composedMarketRow } from "./market-row.ts";
+import { composedMemoryRow } from "./memory-row.ts";
+import { memoryOpener } from "./memory.ts";
+import { createAlertLessons } from "./memory-alert.ts";
+import { readBriefMemory } from "./memory-brief.ts";
+import { installMemoryClock, memoryClockEnabled, type MemoryClock } from "./memory-clock.ts";
+import { createMemoryGate, followAnswers, gateAccount, type GateNote, type MemoryGate } from "./memory-gate.ts";
+import { registerMemoryGateRoutes } from "./memory-gate-routes.ts";
+import { createMemoryScreen } from "./memory-screen.ts";
+import { registerMemoryScreenRoutes } from "./memory-screen-routes.ts";
+import { createStrategyReads, registerStrategyRoutes } from "./strategy-routes.ts";
+import { createMemoryActs } from "./memory-acts.ts";
+import { registerMemoryActsRoutes } from "./memory-acts-routes.ts";
+import { priceFacts } from "./memory-facts.ts";
 import { composedSeatRow, seatUrl, type SeatEntryLike } from "./account-seat.ts";
 import { registerSeatRoute } from "./seat.ts";
-import { claimsOf, deskDir, installDesk, type DeskHandle } from "./desk.ts";
+import { claimsOf, deliverAs, deskDir, installDesk, phoneSentRecorder, type DeskHandle } from "./desk.ts";
 import type { DeliverOpts, DeskConversationCtxLike } from "./desk-conversation.ts";
 import { resolveDeskRoute } from "./desk-session.ts";
 import { conversationDir, conversationFence, installConversation, type ConversationCtxLike, type ConversationHandle } from "./conversation.ts";
 import { installRouter, installTasks, phoneConversation, routerEnabled, type TasksCtxLike, type TasksHandle } from "./tasks.ts";
 import { rosterBots } from "./task-worker.ts";
+import { callStrategy, reportStatusReader, workerStrategy } from "./strategy-memory.ts";
 import { createPhoneClient, type PhoneClient } from "./phone.ts";
 import { announceCard } from "./card-notice.ts";
 import { marketQuotes } from "./market-quotes.ts";
@@ -48,7 +61,8 @@ import { registerFileRoutes } from "./files.ts";
 import { makeSearch, readEventsFrom, registerSearchRoutes, unavailableSearch, type StoredSession } from "./search.ts";
 import type { StoredEvent } from "./search-text.ts";
 import { listSessionHeads, registerChannelRoutes, type RegistryLike } from "./channels.ts";
-import { hasExec, lunhuiMounted, panelDeps, readAgentsMeta, registerPanelRoutes } from "./panels.ts";
+import { hasExec, panelDeps, readAgentsMeta, registerPanelRoutes } from "./panels.ts";
+import { PLUGINS_ROOT, readAbilities, registerAbilityRoutes } from "./abilities.ts";
 import { installRoom, placeOf, registerRoomRoutes, type RoomContextLike } from "./room.ts";
 import { ensureRoster } from "./roster.ts";
 import { registerRosterRoutes } from "./roster-routes.ts";
@@ -129,6 +143,31 @@ let disposeProxy: (() => void) | undefined;
 let searchIndex: SearchIndex | undefined;
 /** The market proxy's own unwind (src/market-proxy.ts), run beside the account's, for the same reason. */
 let disposeMarketProxy: (() => void) | undefined;
+/** The memory gate (src/memory-gate.ts), disposed beside the proxies it reads through: its kept calls and races. */
+let memoryGate: MemoryGate | undefined;
+/** The gate's following of the owner's answers and the seat's results (src/memory-gate.ts `followAnswers`), undone
+ * right before the gate is disposed. */
+let stopFollowingAnswers: (() => void) | undefined;
+/** The memory's reconcile clock (src/memory-clock.ts), unless `FACE_MEMORY_RECONCILE=0`: both exits clear its timers
+ * first, before anything is torn down, and wait for no run. */
+let memoryClock: MemoryClock | undefined;
+/** The `phone-sent` lines' writer (desk.ts phoneSentRecorder), once the account's client is built: both exits wait for
+ * the lines it was handed - bounded by {@link PHONE_SENT_WAIT_MS} - so `process.exit` drops no count of a text the
+ * account took. */
+let phoneSent: { settled(): Promise<void> } | undefined;
+/** The longest an exit waits for the `phone-sent` lines still being written: one second, inside the release's 2 s. */
+const PHONE_SENT_WAIT_MS = 1_000;
+/** The `phone-sent` lines handed so far written or their failure logged, waited for at most `ms`: a ledger that does
+ * not answer must not hold an exit. Never rejects. */
+async function phoneSentSettled(ms: number): Promise<void> {
+  if (phoneSent === undefined) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    phoneSent.settled().catch(() => undefined),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); timer.unref?.(); }),
+  ]);
+  clearTimeout(timer);
+}
 
 /** Tear the tree down, then leave with `code`. A dispose that rejects still
  * exits, and says why: a signal the process has already acknowledged must not
@@ -137,10 +176,13 @@ let disposeMarketProxy: (() => void) | undefined;
  * beats waiting on an unbounded teardown. */
 async function shutdown(code: number): Promise<void> {
   try {
+    memoryClock?.dispose();
     /* the phone first: no text is taken that a disposed conversation would refuse; the outlet stays for its last answers */
     await desk?.quiesce();
     await tasks?.dispose();
     await conversation?.dispose();
+    /* the counts of what the conversation's last answers sent, before the ledger's shutdown line */
+    await phoneSentSettled(PHONE_SENT_WAIT_MS);
     await desk?.dispose(code);
     disposeRoom?.();
     disposeData?.();
@@ -148,10 +190,14 @@ async function shutdown(code: number): Promise<void> {
     await dispose?.();
     disposeProxy?.();
     disposeMarketProxy?.();
+    stopFollowingAnswers?.();
+    memoryGate?.dispose();
   } catch (err) {
     console.error(`${BIN}: dispose failed during shutdown:`, err);
     code ||= 1;
   }
+  /* and of whatever the desk's own dispose still sent */
+  await phoneSentSettled(PHONE_SENT_WAIT_MS);
   process.exit(code);
 }
 
@@ -173,10 +219,12 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
  * under a 2 s bound, and exits 1 (:679-728). `release` unwinds what this entry
  * installed on the tree before the tree itself. */
 installFailLoud(BIN, process, async () => {
+  memoryClock?.dispose();
   /* the phone first: no text is taken that a disposed conversation would refuse; the outlet stays for its last answers */
   await desk?.quiesce();
   await tasks?.dispose();
   await conversation?.dispose();
+  await phoneSentSettled(PHONE_SENT_WAIT_MS);
   await desk?.dispose(1);
   disposeRoom?.();
   disposeData?.();
@@ -184,6 +232,8 @@ installFailLoud(BIN, process, async () => {
   await dispose?.();
   disposeProxy?.();
   disposeMarketProxy?.();
+  stopFollowingAnswers?.();
+  memoryGate?.dispose();
 });
 
 /* A `StartupError` is dsh's own grouped diagnostic for a required entry that
@@ -199,8 +249,8 @@ let booted: BootedFace;
  * scratch home (FACE_DESK=0) never does. The notice is words only (src/card-notice.ts): no button, no link. */
 const deskEnabled = process.env.FACE_DESK !== "0";
 let cardPhone: PhoneClient | undefined;
-/** The Account the gate stages orders on. Reassigned once the composed seat row is known, before the gateway admits a client. */
-let accountBase = seatUrl();
+/** Stage only on the seat the tree actually mounted, once its URL and name are known. */
+let stageSeat: { url: string; seatName: string } | undefined;
 try {
   /* `deferReady`: the gateway admits no `/api/remote.mux` stream until this
    * entry calls `booted.commitReady()` - LAST, after every route below is
@@ -212,11 +262,10 @@ try {
     profileName,
     port,
     deferReady: true,
-    ...(deskEnabled ? { onCardAsked: (name: string, args: unknown) => announceCard(cardPhone, name, args) } : {}),
-    stageOrder: (_name, args) => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), STAGE_DEADLINE_MS);
-      return stageLiveOrder(accountBase, args, controller.signal).finally(() => clearTimeout(timer));
+    ...(deskEnabled ? { onCardAsked: (name: string, args: unknown, note?: GateNote) => announceCard(cardPhone, name, args, note) } : {}),
+    stageOrder: async (_name, args) => {
+      if (!stageSeat) return undefined;
+      return stageLiveOrder(stageSeat.url, args, AbortSignal.timeout(STAGE_DEADLINE_MS), stageSeat.seatName);
     },
   });
 } catch (err) {
@@ -240,21 +289,15 @@ if (connection === undefined) {
 registerStatic(booted.ctx.webServer, clientDir, connection);
 /* The face reaches no market host of its own: quotes, search, the China
  * ranking and candles are the Account's, read through the proxy below
- * (tests/no-market-hosts.test.ts pins it). A sealed Lunhui run's view model
- * (src/lunhui-view.ts), read through the plugin's `lunhuiRuns` service as
+ * (tests/no-market-hosts.test.ts pins it). A stored analog view
+ * (src/analog-view.ts), read through the plugin's `analogViews` service as
  * provided at the moment of each request — the face imports nothing from
  * plugins/. Behind http.ts's `/data` fence. */
-const disposeView = registerLunhuiViewRoute(booted.ctx.webServer, {
-  isTrusted: isTrustedDataRequest,
-  runs: () => booted.ctx.get("lunhuiRuns") as LunhuiViewService | undefined,
-});
-/* A stored analog view (src/analog-view.ts), read through the plugin's
- * `analogViews` service as provided at the moment of each request. */
 const disposeAnalogView = registerAnalogViewRoute(booted.ctx.webServer, {
   isTrusted: isTrustedDataRequest,
   views: () => booted.ctx.get("analogViews") as AnalogViewService | undefined,
 });
-disposeData = () => { disposeView(); disposeAnalogView(); };
+disposeData = disposeAnalogView;
 /* The Account's reads for the screens (src/account-proxy.ts) and the seat's
  * standing for its box (src/seat.ts): loopback reads of the Account at the URL
  * of the `mcp-account` row AS COMPOSED — an operator patch may have pointed it
@@ -266,8 +309,10 @@ disposeData = () => { disposeView(); disposeAnalogView(); };
  * key or a home. */
 const seatLoader = booted.ctx.get("loader") as { entries(): Iterable<SeatEntryLike> } | undefined;
 const seatRow = seatLoader === undefined ? undefined : composedSeatRow(seatLoader.entries());
-if (seatRow && !seatRow.disabled) accountBase = seatRow.url;
-registerOrderStageRoutes(booted.ctx.webServer, () => accountBase);
+if (seatRow && !seatRow.disabled) {
+  stageSeat = seatRow;
+  registerOrderStageRoutes(booted.ctx.webServer, () => seatRow.url);
+}
 const proxy = registerAccountProxy(booted.ctx.webServer, seatRow === undefined ? {} : seatRow.disabled ? { disabled: true } : { url: seatRow.url });
 disposeProxy = proxy.dispose;
 registerSeatRoute(
@@ -282,6 +327,48 @@ registerSeatRoute(
 const marketRow = seatLoader === undefined ? undefined : composedMarketRow(seatLoader.entries());
 const marketProxy = registerMarketProxy(booted.ctx.webServer, marketRow === undefined ? {} : marketRow.disabled ? { disabled: true } : { url: marketRow.url });
 disposeMarketProxy = marketProxy.dispose;
+/* The memory as the tree composed its `mcp-memory` row (src/memory-row.ts): an operator patch may have re-pointed its
+ * install or its home, or disabled it, and the face's own reads follow the row, not the environment. Built once, for
+ * the owner-name fence's binding right after it, the reconcile clock below and the brief. */
+const openMemory = memoryOpener(seatLoader === undefined ? undefined : composedMemoryRow(seatLoader.entries()));
+/* The memory's owner-name fence (src/memory-guard.ts) was armed inside the boot's `prepare` (boot.ts divergence 11),
+ * with nothing in place and nothing checkable; its parts are bound here, where they first exist. It reads the
+ * conversation when each call arrives, so with no conversation (FACE_ROUTER=0, or not yet opened) nothing qualifies. */
+booted.bindMemoryFence({ conversation: () => conversation, open: openMemory });
+/* The memory gate (src/memory-gate.ts): before Gate 2 asks a seat write's card it asks the memory which lessons apply
+ * to the order, over the Account proxy's in-process reads and the price facts from the Market's quote and daily bars
+ * (src/memory-facts.ts); Gate 2 reads it through the parts bound here (boot.ts divergence 12), and its two routes serve
+ * the kept view and take the owner's override. It follows the root's session events and tool results, so the owner's
+ * answer to each card it checked is registered in the memory by the face's own code; it watches a Guard-mode card
+ * through the account reader's pending cards, and reads the Account's overview in process once a card leaves them. */
+const gateFactReads = { quotes: marketQuotes({ explore: marketProxy.explore, quotes: marketProxy.quotes }), candles: marketProxy.candles };
+const gate = createMemoryGate({
+  open: openMemory,
+  facts: (symbol, market, opts) => priceFacts(gateFactReads, symbol, market, opts),
+  account: gateAccount({ reader: proxy.reader, positions: proxy.positions, market: proxy.market, overview: proxy.overview }),
+  log: (line) => { console.error(`${BIN}: ${line}`); },
+  /* the owner's answer carries the strategy the session works under: its cwd's, when the memory has opened it. The
+   * live session's header first, else the persisted one; both listings are declared below and read only when an
+   * answer is written, after the boot. */
+  strategyOf: callStrategy({ open: openMemory, root: process.cwd(), cwdOf: sessionCwd }),
+});
+memoryGate = gate;
+booted.bindOrderRecall(gate);
+stopFollowingAnswers = followAnswers(booted.ctx, gate);
+registerMemoryGateRoutes(booted.ctx.webServer, { gate: () => gate });
+/* The owner's memory screen (src/memory-screen.ts): four reads of the memory through the same opener, each bounded,
+ * none of them writing; a fault or a late read is the route's fixed refusal and one line here. */
+const memoryScreen = createMemoryScreen({ open: openMemory });
+registerMemoryScreenRoutes(booted.ctx.webServer, { screen: () => memoryScreen, log: (line) => { console.error(`${BIN}: ${line}`); } });
+/* The Desk Memory panel's strategies (src/strategy-routes.ts): the cards and one strategy's record from the memory, each
+ * bounded as the screen's reads are, with the working folder's runs and files (never made here) and the tasks under it. */
+const strategyReads = createStrategyReads({ open: openMemory, root: process.cwd(), tasks: () => (tasks === undefined ? Promise.resolve([]) : tasks.ops.list()) });
+registerStrategyRoutes(booted.ctx.webServer, { reads: () => strategyReads, log: (line) => { console.error(`${BIN}: ${line}`); } });
+/* The owner's acts on the memory (src/memory-acts.ts): what an act acts on and the attest to sign, then the signed
+ * envelope forwarded to the Account through the proxy's in-process exchange, and on its yes the memory's own act over
+ * the same opener; the face holds no key and checks no signature. */
+const memoryActs = createMemoryActs({ open: openMemory, exchange: proxy.exchange, log: (line) => { console.error(`${BIN}: ${line}`); } });
+registerMemoryActsRoutes(booted.ctx.webServer, { acts: () => memoryActs, log: (line) => { console.error(`${BIN}: ${line}`); } });
 /* The channel picker's data (sidebar + landing page) and the new-channel copy
  * action. `process.cwd()` is the workbench repo root — the chdir above put it
  * there. `dshHome` is resolved the same way every other route family here
@@ -326,7 +413,7 @@ const sessions = booted.ctx.get("sessions") as {
  * their `agentPreset` field at 0.2.0 (NEW packages/api/session-controller/src/
  * types.ts:177-188), and a cold pre-upgrade session's projection cache holds
  * only the title hint, so the persisted header is the client's fallback for
- * bucketing bots vs Gravit (PLAN S8 "Server support for the client":
+ * bucketing bots vs gravit (PLAN S8 "Server support for the client":
  * `/data/channels.json` gains `presets: Record<sessionId, agentPreset>` built
  * from these heads). A header's preset is the one it was CREATED with; a live
  * re-selection shows in the projection, which the client prefers. */
@@ -337,6 +424,13 @@ const sessionPersistence = booted.ctx.get("sessionPersistence") as {
     [Symbol.asyncDispose](): Promise<void>;
   }>;
 };
+/** The working folder of session `id`: the live session's header, else the persisted header's; undefined when
+ *  neither lists it. Read by the memory gate's `strategyOf` above. */
+async function sessionCwd(id: string): Promise<string | undefined> {
+  const live = sessions.list().find((s) => String(s.id) === id);
+  if (live !== undefined) return live.header.cwd;
+  return (await sessionPersistence.list()).find((s) => String(s.header.id) === id)?.header.cwd;
+}
 /* Bots: the preset roster's view comes from the live service the overlay
  * mounted (boot.ts asserts it is there); the directories are read from disk. */
 const agentPresets = booted.ctx.get("agentPresets") as { list(): Promise<{ id: string; broken?: string }[]> };
@@ -374,12 +468,6 @@ registerChannelRoutes(booted.ctx.webServer, {
     () => sessions.list().map((s) => ({ sessionId: String(s.id), cwd: s.header.cwd, agentPreset: s.header.agentPreset })),
     (err) => console.error(`${BIN}: the durable session listing failed; this listing groups only live sessions:`, err),
   ),
-  /* the same live row tree panelDeps wraps, read on each request: whether include:lunhui-runs
-   * is active now, not at boot */
-  lunhuiMounted: () => {
-    const loader = booted.ctx.get("loader") as { entries(): Parameters<typeof lunhuiMounted>[0] } | undefined;
-    return loader === undefined ? false : lunhuiMounted(loader.entries());
-  },
 });
 /* Delete + archive, which the host's own Remote surface still lacks a delete
  * for (no delete Remote in session-controller or workspace-controller at
@@ -444,9 +532,20 @@ disposeRoom = () => { room.dispose(); botRuntime.dispose(); };
 registerRoomRoutes(booted.ctx.webServer, room);
 /* The master rail's feeds: in-process reads of the booted tree (skills /
  * tools / loader), plus the local-agent roster — awaited, because every agent
- * already on the roster is registered as a tool for Gravit before the face
+ * already on the roster is registered as a tool for gravit before the face
  * reports itself up. */
 await registerPanelRoutes(booted.ctx.webServer, deps);
+/* Discover's abilities (abilities.ts): every `face/plugins/<folder>/ability.json`, read once
+ * here; a refused declaration is one stderr line and left out, never a stopped boot. The
+ * listing reads the same tree as the panels, beside the declarations and the ids of the roles
+ * under roles/ (the library bootFace read, `booted.roles`, not read again). */
+const declared = readAbilities(PLUGINS_ROOT);
+for (const { file, field, rule } of declared.refused) console.error(`${BIN}: ability left out - ${file}: ${field} - ${rule}`);
+registerAbilityRoutes(booted.ctx.webServer, {
+  ...deps,
+  abilities: declared.abilities,
+  roleIds: new Set(booted.roles.map((role) => role.id)),
+});
 /* The desk (desk.ts): `/data/desk/status`, the Desk panel's
  * `POST /data/desk/pause` (it only pauses; a terminal resumes) and the two
  * desk tools always - every `gravit-desk` agent gets `desk_quotes` over the
@@ -466,7 +565,7 @@ await registerPanelRoutes(booted.ctx.webServer, deps);
  * as none, it is started without being awaited: the desk session - cwd
  * `desk/journal/` under the repo root this process chdir'd to - is ensured and
  * supervised, and answers the phone. Otherwise (`router`) the phone waits for
- * `desk.bindRouter` below and reaches Gravit's one conversation, and the desk
+ * `desk.bindRouter` below and reaches gravit's one conversation, and the desk
  * session is never opened. Its
  * model route is `FACE_DESK_MODEL`, validated as a bot's route is and falling
  * back to the default with one line (`resolveDeskRoute`); only a desk that is on
@@ -483,8 +582,13 @@ await registerPanelRoutes(booted.ctx.webServer, deps);
  * With the desk on, the standing orders' clock (schedule.ts) runs on that
  * conversation too, loaded on first use: `standing.yml` beside the ledger, fired
  * on the XNYS calendar (src/market-clock.ts). */
-/* The account's inbox and send for the desk's phone: the same URL the proxy reads, and none when the row is disabled. */
-const phone = seatRow === undefined ? createPhoneClient({ url: seatUrl() }) : seatRow.disabled ? undefined : createPhoneClient({ url: seatRow.url });
+/* The account's inbox and send for the desk's phone: the same URL the proxy reads, and none when the row is disabled. Every
+ * text the face sends the phone goes through this one client - the desk's outlet, the bridge's own replies, Gate 2's card
+ * notices - so each one the account takes is one `phone-sent` line in the desk's ledger (desk.ts phoneSentRecorder),
+ * which the status counts as `phoneToday`. */
+const onSent = phoneSentRecorder(dshHome, { log: (line) => { console.error(line); } });
+phoneSent = onSent;
+const phone = seatRow === undefined ? createPhoneClient({ url: seatUrl(), onSent }) : seatRow.disabled ? undefined : createPhoneClient({ url: seatRow.url, onSent });
 cardPhone = phone;
 const deskRoute = deskEnabled
   ? await resolveDeskRoute(booted.ctx as unknown as RoomContextLike, process.env.FACE_DESK_MODEL, console.log)
@@ -493,11 +597,16 @@ const deskRoute = deskEnabled
  * desk's own symbols and the XNYS clock whether the desk is on or off, so a task's `read_through` works either way. */
 const quotes = marketQuotes({ explore: marketProxy.explore, quotes: marketProxy.quotes });
 wireReadThrough(booted.ctx, { quotes, root: process.cwd() });
+/* The owner's lessons on a price alert (src/memory-alert.ts), asked by the watch as `gravit-face` once the alert is
+ * sent, over the memory and the Market's bars; handed to the desk whether it is on or off. */
+const lessons = createAlertLessons({ open: openMemory, candles: marketProxy.candles, log: (line) => { console.error(`${BIN}: ${line}`); } });
 desk = installDesk(booted.ctx.webServer, {
   home: dshHome,
   enabled: deskEnabled,
   ctx: booted.ctx,
   quotes,
+  memory: () => readBriefMemory(openMemory),
+  strategyStatus: reportStatusReader(openMemory),
   root: process.cwd(),
   route: deskRoute,
   sessionCtx: booted.ctx as unknown as DeskConversationCtxLike,
@@ -506,16 +615,31 @@ desk = installDesk(booted.ctx.webServer, {
   /* the one conversation is coming: the phone waits for it (desk.bindRouter below), and the desk session is never
    * opened unless its install fails */
   router: routerEnabled(process.env),
-  /* the watch (src/watch.ts) on the production defaults: the wall clock, the face's calendars, and SEC's filings
-   * only once ALPHA_EDGAR_USER_AGENT names a contact */
+  /* the watch (src/watch.ts) on the production defaults: the wall clock, the face's calendars, SEC's filings only once
+   * ALPHA_EDGAR_USER_AGENT names a contact, and the news step over the Market's news reads and the desk's route */
   watchRow: {},
+  /* the news step's quiet window: the Account's identity, read in process through its route's cache */
+  identity: () => proxy.identity(""),
+  /* the news rule's holdings: the Account's holdings and seat reads, in process through their routes' caches, and the
+   * seat's name as the tree composed its row - reads only (src/news-holdings.ts); none for a disabled row, as the phone,
+   * and the rule's holdings are then the file's alone */
+  ...(seatRow?.disabled === true ? {} : { account: { holdings: proxy.holdings, account: proxy.reader, ...(seatRow === undefined ? {} : { seatName: seatRow.seatName }) } }),
+  /* a follow listed abroad, its price: the Market's quotes read, in process (src/follow-listing.ts) */
+  listing: { explore: marketProxy.explore, quotes: marketProxy.quotes },
+  lessons,
 });
 console.log(`${BIN}: desk: ${desk.enabled ? `ledger at ${deskDir(dshHome)}` : "rows disabled (FACE_DESK=0)"}`);
+/* The memory's reconcile clock (src/memory-clock.ts), beside the desk: two minutes from now and every eight hours, as
+ * `gravit-face`, each run one line on the face's stderr; it never holds up or fails anything. */
+if (memoryClockEnabled()) {
+  memoryClock = installMemoryClock({ open: openMemory, log: (line) => { console.error(`${BIN}: ${line}`); } });
+}
 /* The conversation and its tasks (docs/superpowers/specs/2026-11-08-one-entry-router-design.md), unless
- * `FACE_ROUTER=0`: Gravit's one router session on `gravit-router` in `$DSH_HOME/face/conversation/`, found again
+ * `FACE_ROUTER=0`: gravit's one router session on `gravit-router` in `$DSH_HOME/face/conversation/`, found again
  * through the desk's ledger and supervised (src/conversation.ts), ensured here before any route can use it - a
  * conversation the face cannot open or trust is one line and the face starts without it (installRouter) - then the tasks over its
- * workers (src/tasks.ts): the five task tools, `task_report`, `GET /data/tasks`, the relays, the boot's recovery notes,
+ * workers (src/tasks.ts): the five task tools, the two routine tools, the two follow tools (`follow_propose`,
+ * `follow_list`) and `news_stories` (src/news-tools.ts), `task_report`, `GET /data/tasks`, the relays, the boot's recovery notes,
  * the stalls. Its route is `FACE_ROUTER_MODEL`, read as `FACE_DESK_MODEL` is; the workers run on the same route. The
  * root is this process's cwd, as the desk's is. */
 if (routerEnabled(process.env)) {
@@ -529,8 +653,9 @@ if (routerEnabled(process.env)) {
       route: routerRoute,
       installModelSelection: routerInstall,
       /* the desk's deliver, the pause's choke point: a phone turn's answer and a phone task's report go back to the
-       * phone through it; with the desk off there is none, and nothing is sent */
-      ...(deskConversation === undefined ? {} : { deliver: (text: string, opts: DeliverOpts) => deskConversation.deliver(text, opts) }),
+       * phone through it, counted as answers unless the conversation names a report or a restart line; with the desk off
+       * there is none, and nothing is sent */
+      ...(deskConversation === undefined ? {} : { deliver: deliverAs("answer", (text: string, opts: DeliverOpts) => deskConversation.deliver(text, opts)) }),
       /* what a turn claimed and has not logged, for the carry over a shutdown */
       onClaimed: claimsOf(booted.ctx),
     }),
@@ -542,7 +667,13 @@ if (routerEnabled(process.env)) {
       conversation: held,
       /* a bot task's bot: on the one roster, listed and unbroken (src/task-worker.ts `rosterBots`) */
       bots: rosterBots(dshHome, allBots),
+      /* a strategy task's strategy: one the memory knows, its folder strategies/<name> made on demand */
+      strategy: workerStrategy(openMemory, process.cwd()),
       ...(desk?.enabled ? { deskLines: () => desk!.lines() } : {}),
+      /* the routine and follow tools' stores, the desk's home, the desk on or off */
+      home: dshHome,
+      /* a listed follow is checked against the Market's own reads, in process */
+      listing: { explore: marketProxy.explore, quotes: marketProxy.quotes },
       isTrusted: isTrustedDataRequest,
     }),
     fence: () => conversationFence(conversationDir(dshHome)),

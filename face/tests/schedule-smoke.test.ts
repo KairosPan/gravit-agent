@@ -20,24 +20,26 @@
  * Then the book is the strategies' (docs/superpowers/plans/2026-11-01-desk-p4-premarket.md, Task 5), on Monday
  * 2026-11-30 - Beijing's first, then New York's - in clock order:
  * 11. an A-share report (`builtin:report`, `market: cn`, `open-90m`) fires on its Beijing date in its strategy's
- *     directory, its block naming the screen that ran, the close print and its TENCENT stamp;
+ *     directory, its block naming no screen though an old analysis/ sits there, the close print and its TENCENT stamp;
  * 13. the canary in a strategy: a poisoned turn rewrites its STANDING.md and levels.yml - the one line naming both -
  *     and the next order is refused by each pin in turn until each file is restored;
- * 12. two US reports at one anchor run in file order, a's block naming no screen and the pre-market print;
+ * 12. two US reports at one anchor run in file order, a's block naming its strategy and the pre-market print;
  * 14. the fence in a strategy: an instruction file in its directory refuses its firing;
  * 15. a producer-only strategy order runs its script alone;
  * 4b. last, since it stops the clock: the clock row's dispose cuts a firing waiting in a long tool, and settles.
  *
  * WHAT STANDS IN. The model is a stub on `stub/echo`, the tree's default route, so a firing's own route; its every
  * reply - text or tool call - reports all four token buckets, as in tests/desk-smoke.test.ts, and it answers each
- * firing by the order id on its wake message's provenance line. The clock row runs on a WallClock (tests/desk-fakes.ts)
- * that moves only when told, over a fake calendar holding the one session; its tick is a day, so only the test's own
- * `tick()` calls tick. `builtin:brief` answers `BRIEF-BLOCK`; a script producer runs under node (process.execPath)
- * for python, so `scripts/p.py` holds JavaScript. The phone is a recorder set as the conversation's outlet; the face's
- * lines go to the test's own log, printed when the test fails. A long tool is `mcp__smoke__daily_bars`, a global
- * stand-in the desk's `mcp__*__daily_bars` admits, which answers nothing but its call's abort. AKShare is off; the
- * quote source is one fake over two tables, a market each, that only `builtin:report` asks; the calendars are fakes
- * too, the A-share one on Beijing dates. No watch runs. Nothing leaves the machine.
+ * firing by the order id on its wake message's provenance line. The clock row runs on a WallClock
+ * (tests/desk-fakes.ts) that moves only when told, over a fake calendar holding the one session; its tick is a day, so
+ * only the test's own `tick()` calls tick. The routines' clock row (src/routine-clock.ts) runs on that clock too, on
+ * its own 30 s tick; no routine is stored, so its ticks run nothing. `builtin:brief` answers `BRIEF-BLOCK`; a script
+ * producer runs under node (process.execPath) for python, so `scripts/p.py` holds JavaScript. The phone is a recorder
+ * set as the conversation's outlet; the face's lines go to the test's own log, printed when the test fails. A long
+ * tool is `mcp__smoke__daily_bars`, a global stand-in the desk's `mcp__*__daily_bars` admits, which answers nothing
+ * but its call's abort. AKShare is off; the quote source is one fake over two tables, a market each, that only
+ * `builtin:report` asks; the calendars are fakes too, the A-share one on Beijing dates. No watch runs. Nothing leaves
+ * the machine.
  *
  * WHERE IT RUNS. `tests/tmp/schedule-smoke-<pid>/`, inside the repository and without a `.git` of its own, as
  * tests/desk-smoke.test.ts explains - the harness home and the bots root there too, since the OS temp areas are
@@ -52,6 +54,7 @@
  * @module
  */
 import "./helpers/no-market.ts";
+import "./helpers/no-memory.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -75,6 +78,8 @@ import { bjDate } from "../src/et.ts";
 import type { MarketSession } from "../src/market-clock.ts";
 import type { MarketQuote, MarketQuoteIdentity, MarketQuotePayload, MarketQuoteSource } from "../src/market-quotes.ts";
 import { defaultProducerRunner } from "../src/producer.ts";
+import type { StrategyStatusRead } from "../src/report.ts";
+import { ROUTINE_TICK_MS } from "../src/routine-clock.ts";
 import { setupFaceProfile } from "../src/setup.ts";
 import { parseStanding, rehashOrder, renderOrder, STANDING_FILE, writeStanding, type ArmEntry } from "../src/standing.ts";
 import type { Market } from "../src/symbols.ts";
@@ -212,10 +217,8 @@ const CN_DAYS: Readonly<Record<string, MarketSession>> = {
   "2026-12-01": { date: "2026-12-01", open: "2026-12-01T01:30:00Z", close: "2026-12-01T07:00:00Z", early: false },
 };
 
-/** The repository's strategy template: each strategy's `STANDING.md`, and demo-b's `status.yaml`. */
-const TEMPLATE_DIR = join(HERE, "..", "..", "strategies", "_template");
-const TEMPLATE = readFileSync(join(TEMPLATE_DIR, "STANDING.md"), "utf8");
-const TEMPLATE_STATUS = readFileSync(join(TEMPLATE_DIR, "status.yaml"), "utf8");
+/** The repository's report example order, copied to each strategy's `STANDING.md`. */
+const TEMPLATE = readFileSync(join(HERE, "..", "..", "desk", "STANDING.report.example.md"), "utf8");
 
 /** demo-a, a US strategy: an NVDA target, a filled status, no analysis/. */
 const LEVELS_A = [
@@ -228,8 +231,13 @@ const LEVELS_A = [
   "  expires: 2026-12-31",
   "",
 ].join("\n");
-const STATUS_A = "status: researching\none_line: NVDA holds its base into the earnings\nnext: re-test the target after the earnings\nnumbers:\n  hit_rate: 0.54\n";
-/** demo-b, an A-share strategy: a 600519 stop, the template's status, one sealed Lunhui run for the previous session. */
+/** The strategies' statuses as the stand-in memory answers them: demo-a researching, demo-b an idea. */
+const STATUSES: Readonly<Record<string, StrategyStatusRead>> = {
+  "demo-a": { from: "memory", status: "researching", one_line: "NVDA holds its base into the earnings", next: "re-test the target after the earnings", numbers: { hit_rate: 0.54 } },
+  "demo-b": { from: "memory", status: "idea", one_line: null, next: null, numbers: {} },
+};
+/** demo-b, an A-share strategy: a 600519 stop, an idea's status, and an old analysis/ holding one sealed run, which
+ * nothing reads any more. */
 const LEVELS_B = [
   '- symbol: "600519"',
   "  kind: stop",
@@ -438,15 +446,15 @@ test("schedule smoke: a real firing end to end, its deadline, refusals, missed a
     await writeFile(join(BASE, "package.json"), '{ "type": "commonjs" }\n');
     await writeFile(join(ROOT, "scripts", "p.py"), P_SCRIPT);
     for (const o of ORDERS) await writeFile(join(ROOT, "desk", o.file), o.text);
-    /* the strategies, before the boot: each on the template's text, its levels, its status; demo-b's one sealed run */
+    /* the strategies, before the boot: each on the template's text and its levels (its status is the stand-in
+     * memory's, STATUSES); demo-b's old analysis/ */
     const demoA = join(ROOT, "strategies", "demo-a");
     const demoB = join(ROOT, "strategies", "demo-b");
     await mkdir(demoA, { recursive: true });
     await mkdir(join(demoB, "analysis", RUN_B), { recursive: true });
-    for (const [dir, levels, status] of [[demoA, LEVELS_A, STATUS_A], [demoB, LEVELS_B, TEMPLATE_STATUS]] as const) {
+    for (const [dir, levels] of [[demoA, LEVELS_A], [demoB, LEVELS_B]] as const) {
       await writeFile(join(dir, "STANDING.md"), TEMPLATE);
       await writeFile(join(dir, "levels.yml"), levels);
-      await writeFile(join(dir, "status.yaml"), status);
     }
     await writeFile(join(demoB, "analysis", RUN_B, "run.json"), JSON.stringify(RUN_B_MANIFEST));
     await writeFile(join(ROOT, "scripts", "capture_fixture.py"), CAPTURE_SCRIPT);
@@ -560,6 +568,7 @@ test("schedule smoke: a real firing end to end, its deadline, refusals, missed a
     desk = installDesk(ctx.webServer, {
       home: HOME, enabled: true, root: ROOT, route: STUB, sessionCtx, installModelSelection: install, ctx,
       quotes,
+      strategyStatus: async (name) => STATUSES[name] ?? { from: "missing", why: `the memory has no strategy named ${name}` },
       python: process.execPath,
       schedule: {
         clock, calendar, calendars: { cn }, tickMs: TICK_MS, runScript: defaultProducerRunner(process.execPath, []),
@@ -730,7 +739,11 @@ test("schedule smoke: a real firing end to end, its deadline, refusals, missed a
     assert.equal(follow.turn?.outcome, "ended");
     heard(at.sent, [SLOW_LINE, done("follow")], "the cut turn's line, then the next firing's text");
     assert.equal(created.length - at.created, 2, "a session each");
-    assert.equal(clock.pending(), 1, "and no firing left a timer behind: the clock's one timer is the clock row's own next tick");
+    /* the clock's two timers are its two rows' own next ticks: the standing orders' a day after the boot, and the
+     * routines' (src/routine-clock.ts, on the schedule's clock by design) within its 30 s tick of now */
+    const routinesNext = clock.due().find((t) => t > clock.now() && t <= clock.now() + ROUTINE_TICK_MS);
+    assert.deepEqual(clock.due(), [routinesNext, Date.parse(BOOT_AT) + TICK_MS],
+      `and no firing left a timer behind: the clock's timers are its two rows' own next ticks; saw ${clock.due().map((t) => new Date(t).toISOString()).join(", ")}`);
     const slowTurns = await deskTurns(slowId);
     assert.deepEqual(slowTurns.map((e) => [e.source, e.outcome, e.usage]), [["schedule", "timed-out", usageOf(1)]],
       "the cut turn reaches events.jsonl, its one model call's tokens with it");
@@ -953,9 +966,10 @@ test("schedule smoke: a real firing end to end, its deadline, refusals, missed a
     assert.ok(sessionLineB.includes("open 09:30 Beijing (20:30 ET)"), `the session line, in Beijing's wall clock with New York's beside it; saw ${sessionLineB}`);
     quotesTemplate(reportBWake, "strategies/demo-b");
     const blockB = blockOf(reportBWake);
-    for (const part of ['"screen":{"wired":true,"ran":true', '"market":"cn"', '"print":"close"', "TENCENT 2026-11-27 15:00:03 Beijing"]) {
+    for (const part of ['"statusFrom":"memory","status":{"status":"idea","numbers":{}}', '"market":"cn"', '"print":"close"', "TENCENT 2026-11-27 15:00:03 Beijing"]) {
       assert.ok(blockB.includes(part), `the block holds ${part}; saw ${blockB}`);
     }
+    assert.equal(/screen|analysis/.test(blockB), false, `the block names no screen and no analysis/; saw ${blockB}`);
     assert.equal(/Account/.test(reportBWake.text), false, "and nowhere in the wake message the word Account");
     assert.deepEqual(snapshots, [[{ id: "cn:600519", market: "cn", symbol: "600519" }]], "one snapshot, of the A-share market alone");
     assert.equal(await readFile(join(demoB, REPORT_FILE), "utf8"), reportBody("demo-b-report"), "the turn saved its report under its strategy");
@@ -1049,11 +1063,12 @@ test("schedule smoke: a real firing end to end, its deadline, refusals, missed a
     quotesTemplate(reportAWake, "strategies/demo-a");
     const blockA = blockOf(reportAWake);
     for (const part of [
-      '"screen":{"wired":false', "no screen is wired for this strategy", '"print":"pre-market"', "ROBINHOOD 07:58:03 ET",
-      '"strategy":"strategies/demo-a"', '"crossedSinceClose":true', '"statusFile":"read"',
+      '"print":"pre-market"', "ROBINHOOD 07:58:03 ET",
+      '"strategy":"strategies/demo-a"', '"crossedSinceClose":true', '"statusFrom":"memory"', '"one_line":"NVDA holds its base into the earnings"',
     ]) {
       assert.ok(blockA.includes(part), `a's block holds ${part}; saw ${blockA}`);
     }
+    assert.equal(/screen/.test(blockA), false, `a's block names no screen; saw ${blockA}`);
     assert.equal(/Account/.test(reportAWake.text), false, "and nowhere in a's wake message the word Account");
     assert.deepEqual(snapshots.slice(snapshotsBefore), [[{ id: "us:NVDA", market: "us", symbol: "NVDA" }], [{ id: "us:NVDA", market: "us", symbol: "NVDA" }]],
       "one US snapshot each");

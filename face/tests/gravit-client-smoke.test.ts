@@ -1,7 +1,10 @@
 /** The new client on a real boot: the page gravit-face serves at `/`, its
  * modules under `/client`, and the host layer (js/host/live.js over the page's
  * own api.js + mapper.js) listing, opening and reading a session over the
- * real wire — the stage-1 wiring of spec 2026-10-19 end to end. And, over the
+ * real wire — the stage-1 wiring of spec 2026-10-19 end to end. The Desk
+ * screen (desk-page plan 1, desk-feed plan 3): `GET /data/desk/feed` on the
+ * booted face, and `#/desk` drawn from it - the switch and the Feed - with its
+ * nav item current. And, over the
  * Account's own stand-in when its install is there (`npm ci` in account/), the
  * page's Account › Identity (plan B1b): the identity read through the face's
  * proxy, drawn as its three cards, and Connect Telegram's modules served.
@@ -12,6 +15,7 @@
  * @module
  */
 import "./helpers/no-market.ts";
+import "./helpers/no-memory.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -33,6 +37,12 @@ import { registerAccountProxy } from "../src/account-proxy.ts";
 import { freePort, standinSkip, startStandin, stopStandin, type Standin } from "./helpers/standin.ts";
 import { renderAccountScreen } from "../client/js/render/account.js";
 import { renderConnectDrawer } from "../client/js/render/identity.js";
+import { installDesk } from "../src/desk.ts";
+import { parseHash } from "../client/js/router.js";
+import { renderNav } from "../client/js/render/rail.js";
+import { renderDeskScreen } from "../client/js/render/desk-page.js";
+import { renderBox } from "../client/js/render/box.js";
+import { pageTagOf } from "../client/js/host/page-tag.js";
 
 const gated = process.env.FACE_SMOKE !== "1";
 
@@ -79,9 +89,9 @@ test("gravit client smoke: the page at /, its modules under /client, and the liv
     const page = await realFetch(`${base}/`, { headers: { cookie } });
     assert.equal(page.status, 200);
     const body = await page.text();
-    assert.match(body, /<title>Gravit<\/title>/);
+    assert.match(body, /<title>gravit<\/title>/);
     assert.match(body, /src="\/client\/js\/app\.js"/);
-    for (const [path, type] of [["/client/js/host/live.js", "text/javascript"], ["/client/js/wire/api.js", "text/javascript"], ["/client/js/host/markets.js", "text/javascript"], ["/client/js/host/explore-join.js", "text/javascript"], ["/client/js/wire/market-stream.js", "text/javascript"], ["/client/js/host/modules-view.js", "text/javascript"], ["/client/js/host/modules.js", "text/javascript"], ["/client/js/render/modules.js", "text/javascript"], ["/client/js/host/run-sheet-view.js", "text/javascript"], ["/client/js/host/run-sheet.js", "text/javascript"], ["/client/js/render/run-sheet.js", "text/javascript"], ["/client/js/host/identity.js", "text/javascript"], ["/client/js/host/sheet-identity.js", "text/javascript"], ["/client/js/render/identity.js", "text/javascript"], ["/client/css/app.css", "text/css"]] as const) {
+    for (const [path, type] of [["/client/js/host/live.js", "text/javascript"], ["/client/js/wire/api.js", "text/javascript"], ["/client/js/host/markets.js", "text/javascript"], ["/client/js/host/explore-join.js", "text/javascript"], ["/client/js/wire/market-stream.js", "text/javascript"], ["/client/js/host/identity.js", "text/javascript"], ["/client/js/host/sheet-identity.js", "text/javascript"], ["/client/js/render/identity.js", "text/javascript"], ["/client/css/app.css", "text/css"]] as const) {
       const res = await realFetch(base + path);
       assert.equal(res.status, 200, path);
       assert.match(res.headers.get("content-type") ?? "", new RegExp(type), path);
@@ -134,7 +144,48 @@ test("gravit client smoke: the page at /, its modules under /client, and the liv
     assert.ok(Array.isArray(opened.messages));
     assert.equal(state().status.line, "", "no complaint on the status line");
 
-    // 6. Account › Identity over the stand-in: the identity read through the face's proxy (past its cache too), drawn as the three cards
+    /* 6. the Desk screen (desk-page plan 1, desk-feed plan 3): `installDesk` mounts `/data/desk/status` and `/data/desk/feed`
+     * (a bare bootFace mounts no /data route); the Feed read answers on this fresh home, and `#/desk` draws the Desk nav item
+     * current and the screen's switch - Feed and Routines - from the two reads as the host layer would dispatch them */
+    const desk = installDesk(ctx.webServer, { home, enabled: true, log: () => {} });
+    try {
+      await desk.ready;
+      const feedRes = await realFetch(`${base}/data/desk/feed`, { headers: { cookie } });
+      assert.equal(feedRes.status, 200);
+      const feed = await feedRes.json();
+      assert.deepEqual(feed, { ok: true, items: [], hasMore: false }, "a fresh home has an empty Feed");
+      assert.equal((await realFetch(`${base}/data/desk/feed?limit=0`, { headers: { cookie } })).status, 400, "the query reaches the route through the real server");
+      const status = await (await realFetch(`${base}/data/desk/status`, { headers: { cookie } })).json();
+      assert.equal(status.ok, true);
+      const deskStore = createStore({ initial: emptyState(), reducers });
+      deskStore.dispatch("nav", parseHash("#/desk"));
+      deskStore.dispatch("deskLoaded", { data: status, at: Date.now() });
+      deskStore.dispatch("deskFeedLoaded", { data: feed, at: Date.now() });
+      const nav = renderNav(deskStore.get());
+      assert.match(nav, /<a[^>]*href="#\/desk"[^>]*aria-current="page"|<a[^>]*aria-current="page"[^>]*href="#\/desk"/, "the Desk nav item is current");
+      assert.match(nav, />Desk</);
+      const screen = renderDeskScreen(deskStore.get(), Date.now());
+      assert.match(screen, /role="tablist"/);
+      for (const id of ["dk-tab-feed", "dk-tab-routines"]) assert.match(screen, new RegExp(`id="${id}"`), id);
+      assert.match(screen, /role="tabpanel" aria-labelledby="dk-tab-feed"/, "the Feed's panel by default");
+      // the gravit box on the Desk: opened on the same store, it draws its panel and composer, and the page tag names the Desk
+      deskStore.dispatch("tasksLoaded", { conversation: "conv", tasks: [], at: Date.now() });
+      deskStore.dispatch("boxOpen");
+      const boxHtml = renderBox(deskStore.get(), Date.now());
+      assert.match(boxHtml, /class="gbox-panel"/);
+      assert.match(boxHtml, /id="say"/);
+      assert.equal(pageTagOf(deskStore.get()), "[on screen · Desk]");
+      // the page module, the box's modules and its two host modules are served to the browser too
+      for (const path of ["/client/js/render/desk-page.js", "/client/js/host/desk-page-view.js", "/client/js/render/desk-feed.js", "/client/js/host/desk-feed.js",
+        "/client/js/host/desk-feed-view.js", "/client/js/host/desk-feed-items.js", "/client/js/render/box.js", "/client/js/host/box-view.js", "/client/js/host/page-tag.js"]) {
+        const res = await realFetch(base + path);
+        assert.equal(res.status, 200, path);
+      }
+    } finally {
+      await desk.dispose(0);
+    }
+
+    // 7. Account › Identity over the stand-in: the identity read through the face's proxy (past its cache too), drawn as the three cards
     if (standin) {
       const read = await realFetch(`${base}/data/account/identity?fresh=1`, { headers: { cookie } });
       assert.equal(read.status, 200);
@@ -144,7 +195,7 @@ test("gravit client smoke: the page at /, its modules under /client, and the liv
       shown.dispatch("nav", { screen: "account", tab: "identity" });
       shown.dispatch("identityLoaded", identity);
       const html = renderAccountScreen(shown.get(), Date.now());
-      for (const card of ["Gravit", "What reaches you where", "Not you"]) assert.match(html, new RegExp(`<section class="cardbox" aria-label="${card}">`), card);
+      for (const card of ["gravit", "What reaches you where", "Not you"]) assert.match(html, new RegExp(`<section class="cardbox" aria-label="${card}">`), card);
       assert.match(html, /Telegram/);
       assert.match(html, /Not connected/, "a fresh stand-in has no connection");
       assert.match(html, /data-network="slack"/);
@@ -164,7 +215,7 @@ test("gravit client smoke: the page at /, its modules under /client, and the liv
       assert.match(row, /Speaks as @gravit/);
       // Disconnect… asks first (sign-only-money: Identity without a signature, its own sheet), no signed action drawn on the row
       assert.match(row, /data-action="askIdentityDisconnect" data-network="slack"/);
-      assert.match(drawn, /<input type="checkbox" aria-label="Chat with Gravit on Slack" checked data-action="identityTick" data-row="chat" data-network="slack">/);
+      assert.match(drawn, /<input type="checkbox" aria-label="Chat with gravit on Slack" checked data-action="identityTick" data-row="chat" data-network="slack">/);
       signed.dispatch("identityConnectOpen", "slack");
       const sheet = renderConnectDrawer(signed.get());
       assert.match(sheet, /Connect Slack · 1 of 3 · App tokens/);

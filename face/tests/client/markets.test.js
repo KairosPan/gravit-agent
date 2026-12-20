@@ -10,7 +10,9 @@ import { renderMarketsScreen, marketPage, mkAv } from '../../client/js/render/ma
 import { candlesSvg } from '../../client/js/render/chart.js';
 import { reducers as R } from '../../client/js/reducers/index.js';
 import { emptyState } from '../../client/js/data/empty.js';
-import { rowsOf, CANDLE_RANGES } from '../../client/js/host/market-view.js';
+import { rowsOf, CANDLE_RANGES, exploreQueryOf } from '../../client/js/host/market-view.js';
+import * as MV from '../../client/js/host/market-view.js';
+import { optionChainOf } from '../../client/js/wire/options.js';
 import { fmtClock, fmtDate, sameDay } from '../../client/js/time.js';
 import { createStore } from '../../client/js/store.js';
 import { startMarkets } from '../../client/js/host/markets.js';
@@ -18,7 +20,9 @@ import { getJsonVia } from '../../client/js/app.js';
 import { withTable } from '../../client/js/i18n/words.js';
 import { ZH } from '../../client/js/i18n/zh.js';
 import { nyDay } from '../../client/js/host/event-window.js';
+import { localQuoteOf } from '../../client/js/wire/local.js';
 import { EVENT_VIEW_ID, EVENT_VIEW_WITH_B, WYNN_B_CASE } from './helpers/event-view.js';
+import { cryptoOptionsList, usOptionsList, btcChain, aaplChain, NO_OPTIONS } from './helpers/options.js';
 
 // the renderer's clock: the stand-in's day — its statement is from that morning, its events close after it
 const NOW = Date.parse('2026-10-22T12:00:00.000Z');
@@ -64,12 +68,17 @@ const conv = (id, over = {}) => ({ id, title: 'T ' + id, kind: 'gravit', members
 function screen({
   route = { screen: 'markets', id: null }, all = fx('explore-all'), predictions = null, tab = null, sort = null, q = '', results = null,
   cn = [], quotes = {}, connection = 'polling', status = null, watch = [], asked = {}, live = [], candles = null, account = false,
-  conversations = [], watchError = null, role = null, here, scope = 'more',
+  conversations = [], watchError = null, role = null, here, source = null,
 } = {}) {
-  let s = R.nav(emptyState(), route);
-  s = { ...s, markets: { ...s.markets, scope } };
-  if (all) s = R.exploreLoaded(s, { tab: 'all', data: all, at: NOW });
-  if (predictions) s = R.exploreLoaded(s, { tab: 'predictions', data: predictions, at: NOW });
+  // the tab on screen (Crypto unless one is given) and, when given, its Source; `all` is the Watchlist's unscoped read and the
+  // tab's own read for its query, `predictions` Macro & events' (market-view.js exploreQueryOf: a read is drawn for its query)
+  const shown = tab ?? 'crypto';
+  let s = R.setMarketsTab(R.nav(emptyState(), route), shown);
+  if (source) s = R.setMarketsSource(s, source);
+  if (all) s = R.exploreLoaded(s, { tab: 'watchlist', data: all, at: NOW, query: exploreQueryOf({ ...s.markets, tab: 'watchlist' }) });
+  if (predictions && shown !== 'macro') s = R.exploreLoaded(s, { tab: 'macro', data: predictions, at: NOW, query: exploreQueryOf({ ...s.markets, tab: 'macro', source: 'main', form: '' }) });
+  const own = shown === 'macro' && predictions ? predictions : all;
+  if (own && shown !== 'watchlist') s = R.exploreLoaded(s, { tab: shown, data: own, at: NOW, query: exploreQueryOf(s.markets) });
   s = R.accountWatchLoaded(s, { items: watch, error: null });
   s = R.watchlistLoaded(s, { items: cn, error: watchError });
   for (const [faceId, key] of Object.entries(asked)) s = R.askedOfAccount(s, { faceId, key });
@@ -87,7 +96,6 @@ function screen({
   // reads; `here` another body, or null for none landed
   const sheet = here !== undefined ? here : account && route.id ? assetSheet(route.id) : null;
   if (sheet) s = R.depthLoaded(s, { id: route.id, part: 'here', data: sheet, at: NOW });
-  if (tab) s = R.setMarketsTab(s, tab);
   if (q) s = R.setMarketsQuery(s, q);
   if (results) s = R.resultsLoaded(s, { data: results, at: NOW });
   if (sort) s = R.setMarketsSort(s, sort);
@@ -108,7 +116,7 @@ const linesOf = sec => sec.split('<div class="mk-line">').slice(1);
 // a statement line's time as the screen says it: the clock today, the day and the clock before it
 const stamp = at => { const t = Date.parse(at); return sameDay(t, NOW) ? fmtClock(t) : `${fmtDate(t)} ${fmtClock(t)}`; };
 
-test('the table: the Account tabs, rows with source words, cents for an event, contracts for Kalshi, Closed past end', () => {
+test('the table: the tabs, rows with source words, cents for an event, contracts for Kalshi, Closed past end', () => {
   const { s, html } = screen({
     all: withEvents(),
     // the latest quote at NVDA's broker: its price leads the row; its own 24 hours and volume do not
@@ -117,11 +125,11 @@ test('the table: the Account tabs, rows with source words, cents for an event, c
   assert.match(html, /^<main class="main mkts">/);
   assert.match(html, /<h1 class="head-title">Markets<\/h1>/);
   assert.match(html, /id="mq" type="search" autocomplete="off" placeholder="Search markets" data-action="mkQuery" value=""/);
-  // More's categories carry only its own counts; Watching and Desk are separate global controls.
-  const tabs = [...html.matchAll(/<button type="button" class="mk-category" data-action="mkCategory" data-scope="more" data-value="([^"]+)" aria-pressed="(true|false)">([^<]+)<\/button>/g)].map(m => [m[1], m[2], m[3]]);
+  // the tabs: the Watchlist's star, then the eight classes, Crypto pressed, no counts
+  const tabs = [...html.matchAll(/<button type="button" class="mk-tab" data-action="mkTab" data-value="([^"]+)" aria-pressed="(true|false)">([^<]+)<\/button>/g)].map(m => [m[1], m[2], m[3]]);
   assert.deepEqual(tabs, [
-    ['all', 'true', 'All · 30'], ['crypto', 'false', 'Crypto · 6'], ['stocks', 'false', 'Stocks · 4'], ['rwas', 'false', 'RWAs · 4'],
-    ['perps', 'false', 'Perps · 6'], ['preipo', 'false', 'Pre-IPO · 1'], ['predictions', 'false', 'Predictions · 9'], ['china', 'false', 'China'],
+    ['crypto', 'true', 'Crypto'], ['stocks', 'false', 'Stocks'], ['indices', 'false', 'Indices'], ['commodities', 'false', 'Commodities'],
+    ['compute', 'false', 'Compute'], ['fx', 'false', 'FX'], ['preipo', 'false', 'Pre-IPO'], ['macro', 'false', 'Macro &amp; events'],
   ]);
   assert.match(html, /<th scope="col" class="r">Price<\/th><th scope="col" class="r mk-c-chg">24h<\/th><th scope="col" class="r mk-c-vol">Volume<\/th><th scope="col" class="r mk-c-st">Source<\/th>/);
   // every row of the tab, each by its key, in the view's order: Most traded, the events' smaller volumes last
@@ -142,7 +150,7 @@ test('the table: the Account tabs, rows with source words, cents for an event, c
   // a coin only a paper account trades says so; its price to its own precision
   assert.match(rowOf(html, 'coin:DOGE'), /<span class="mk-sub">DOGE <span class="mk-tag">Paper<\/span><\/span>/);
   assert.deepEqual(cells(rowOf(html, 'coin:DOGE')).slice(2).map(text), ['$0.1214', '▲up 12.40%', '$787.3M', 'Stand-in Public Exchange']);
-  assert.match(rowOf(html, 'perp:BTC'), /<span class="mk-av" aria-hidden="true">BTC<\/span><span class="mk-nm"><b>BTC perpetual<\/b><span class="mk-sub">BTC · Perpetual<\/span>/);
+  assert.match(rowOf(html, 'perp:BTC'), /<span class="mk-av" aria-hidden="true">BTC<\/span><span class="mk-nm"><b>BTC perpetual<\/b><span class="mk-sub">BTC · Perp<\/span>/, "the fixture's name as the Account gave it; the sub in the face's word, Perp");
   assert.doesNotMatch(rowOf(html, 'stock:NVDA'), /mk-tag/, 'its broker is real money');
 
   // an event: its category for its sub and its tile, its price and its move in cents
@@ -177,14 +185,14 @@ test('sorts: Most traded, Biggest moves, Closing soonest only with events', () =
   assert.deepEqual(rowIds(movers.html).slice(-2), ['stock:AAPL', 'stock:SPY']);
   // the events' tab: Closing soonest too, the soonest first; an event's move in cents ranks under Biggest moves
   const predictions = fx('explore-predictions');
-  const events = screen({ predictions, tab: 'predictions' });
-  assert.match(events.html, /data-value="predictions" aria-pressed="true">Predictions · 9</);
+  const events = screen({ predictions, tab: 'macro' });
+  assert.match(events.html, /data-value="macro" aria-pressed="true">Macro &amp; events</);
   assert.deepEqual(sortsOf(events.html), [['volume', 'Most traded'], ['movers', 'Biggest moves'], ['closing', 'Closing soonest']]);
-  const closing = screen({ predictions, tab: 'predictions', sort: 'closing' });
+  const closing = screen({ predictions, tab: 'macro', sort: 'closing' });
   assert.match(closing.html, /class="seg-item pressed" aria-pressed="true" data-action="mkSort" data-value="closing">Closing soonest</);
   assert.deepEqual(rowIds(closing.html).slice(0, 2), ['event:predict:SI-BTC15-2610220730', 'event:paper-momentum:SX-YIELD-FRI']);
-  assert.equal(rowIds(screen({ predictions, tab: 'predictions', sort: 'movers' }).html)[0], 'event:predict:SI-ETH-WEEK', 'its 6¢ the biggest move');
-  // All with an event among its rows offers it too
+  assert.equal(rowIds(screen({ predictions, tab: 'macro', sort: 'movers' }).html)[0], 'event:predict:SI-ETH-WEEK', 'its 6¢ the biggest move');
+  // a tab with an event among its rows offers it too
   assert.deepEqual(sortsOf(screen({ all: withEvents() }).html).map(x => x[0]), ['volume', 'movers', 'closing']);
   // one row needs no sort
   const one = fx('explore-all');
@@ -192,64 +200,64 @@ test('sorts: Most traded, Biggest moves, Closing soonest only with events', () =
   assert.doesNotMatch(screen({ all: one }).html, /data-action="mkSort"/);
 });
 
-test('a cn row beside the Account rows under All, not under Stocks; Not listed line with Remove for a missed star', () => {
+test('a cn star on the Watchlist beside the Account stars, never under a tab; Not listed line with Remove for a missed star', () => {
   const cnState = (over = {}) => screen({ cn: [MOUTAI, ZED], asked: { 'us:ZZZZ': null }, quotes: { 'cn:600519': moutaiQuote() }, ...over });
   const stocks = cnState({ tab: 'stocks' }).html;
-  // Source counts come from its All read; local A-share stars do not change the public source count.
-  assert.match(stocks, /data-scope="more" data-value="all" aria-pressed="false">All · 30</);
-  assert.match(stocks, /data-value="stocks" aria-pressed="true">Stocks · 4</);
-  assert.match(stocks, /data-value="watching" aria-pressed="false">Watching</);
-  assert.deepEqual(rowIds(stocks), ['stock:NVDA', 'stock:SPY', 'stock:AAPL', 'us:ZZZZ']);
-  const all = cnState().html;
-  const [star, name, px, move, volume, source] = cells(rowOf(all, 'cn:600519'));
-  assert.match(star, /^<button type="button" class="mk-star" data-action="toggleWatch" data-id="cn:600519" aria-pressed="true" aria-label="Stop watching Kweichow Moutai">/);
+  assert.match(stocks, /data-value="stocks" aria-pressed="true">Stocks</);
+  assert.match(stocks, /data-value="watchlist" aria-pressed="false" title="Watchlist">/);
+  assert.doesNotMatch(stocks, /cn:600519|us:ZZZZ/, "a tab draws its own read's rows alone");
+  assert.doesNotMatch(stocks, /mk-note/);
+  const list = cnState({ tab: 'watchlist' }).html;
+  assert.deepEqual(rowIds(list), ['cn:600519', 'us:ZZZZ']);
+  // the Watchlist's rows carry no star column (G6)
+  const [name, px, move, volume, source] = cells(rowOf(list, 'cn:600519'));
+  assert.doesNotMatch(list, /class="mk-star"|<span class="sr-only">Watch<\/span>/);
   assert.match(name, /data-action="openMarket" data-id="cn:600519"><span class="mk-av" aria-hidden="true">K<\/span><span class="mk-nm"><b>Kweichow Moutai<\/b><span class="mk-sub">600519 · SH<\/span>/);
   assert.equal(px, '¥1,688.00');
   assert.equal(text(move), '▲up 0.48%');
   assert.equal(volume, '2M shares');
   assert.equal(text(source), 'Tencent', "the face's provider by its name, never the wire's own words");
-  // the old star the Account could not find: Not listed, every figure a dash, Remove where the star would be, no page to open
-  const zed = rowOf(stocks, 'us:ZZZZ');
+  // the old star the Account could not find: Not listed, every figure a dash, Remove after its name, no page to open
+  const zed = rowOf(list, 'us:ZZZZ');
   const z = cells(zed);
-  assert.equal(z[0], '<button type="button" class="mk-clear" data-action="removeAsked" data-id="us:ZZZZ" aria-label="Remove Zed Corp">Remove</button>');
-  assert.match(z[1], /^<span class="mk-who"><span class="mk-av" aria-hidden="true">Zed<\/span><span class="mk-nm"><b>Zed Corp<\/b><span class="mk-sub">Not listed at the Account<\/span><\/span><\/span>$/);
-  assert.deepEqual(z.slice(2).map(text), ['—', '—', '—', '']);
+  assert.equal(z[0], '<span class="mk-who"><span class="mk-av" aria-hidden="true">Zed</span><span class="mk-nm"><b>Zed Corp</b><span class="mk-sub">Not listed at the Account</span></span><button type="button" class="mk-clear" data-action="removeAsked" data-id="us:ZZZZ" aria-label="Remove Zed Corp">Remove</button></span>');
+  assert.deepEqual(z.slice(1).map(text), ['—', '—', '—', '']);
   assert.doesNotMatch(zed, /mk-star|openMarket/);
   // the A shares' quotes read's state, only where a cn row is drawn: polling, as it always is, says nothing; a failed read is said
-  assert.match(cnState({ connection: 'error' }).html, /<p class="mk-note">Quotes unavailable<\/p>/);
-  assert.doesNotMatch(cnState().html, /mk-note/, 'polling says nothing');
-  assert.doesNotMatch(stocks, /mk-note/);
+  assert.match(cnState({ tab: 'watchlist', connection: 'error' }).html, /<p class="mk-note">Quotes unavailable<\/p>/);
+  assert.doesNotMatch(list, /mk-note/, 'polling says nothing');
   assert.doesNotMatch(cnState({ tab: 'crypto', connection: 'error' }).html, /Quotes unavailable/, 'no cn row on Crypto');
   assert.match(cnState({ tab: 'stocks', watchError: 'full' }).html, /<p class="mk-note">The watchlist is full<\/p>/);
-  // Watching: every star — the Account's found in the read, a key no read lists as a placeholder, the A share, the Not listed line
-  const watching = cnState({ watch: ['coin:BTC', 'kalshi:KXGONE-26'], tab: 'watching' }).html;
-  assert.match(watching, /data-value="watching" aria-pressed="true">Watching</);
+  // every star — the Account's found in the read, a key no read lists as a placeholder with Remove, the A share, the Not listed line
+  const watching = cnState({ watch: ['coin:BTC', 'kalshi:KXGONE-26'], tab: 'watchlist' }).html;
+  assert.match(watching, /data-value="watchlist" aria-pressed="true" title="Watchlist">/);
   assert.deepEqual(rowIds(watching), ['coin:BTC', 'kalshi:KXGONE-26', 'cn:600519', 'us:ZZZZ']);
-  assert.match(rowOf(watching, 'coin:BTC'), /data-id="coin:BTC" aria-pressed="true" aria-label="Stop watching BTC"/);
   const gone = rowOf(watching, 'kalshi:KXGONE-26');
-  assert.match(cells(gone)[0], /^<button type="button" class="mk-star" data-action="toggleWatch" data-id="kalshi:KXGONE-26" aria-pressed="true"/);
-  assert.match(gone, /<span class="mk-who"><span class="mk-av" aria-hidden="true">KXGO<\/span><span class="mk-nm"><b>KXGONE-26<\/b><span class="mk-sub">Not in this read<\/span>/);
-  assert.deepEqual(cells(gone).slice(2).map(text), ['—', '—', '—', '']);
+  assert.match(gone, /<span class="mk-who"><span class="mk-av" aria-hidden="true">KXGO<\/span><span class="mk-nm"><b>KXGONE-26<\/b><span class="mk-sub">Not in this read<\/span><\/span><button type="button" class="mk-clear" data-action="toggleWatch" data-id="kalshi:KXGONE-26" aria-label="Remove KXGONE-26">Remove<\/button>/);
+  assert.deepEqual(cells(gone).slice(1).map(text), ['—', '—', '—', '']);
   assert.doesNotMatch(gone, /openMarket/, 'no read lists it: no page');
+  assert.doesNotMatch(rowOf(watching, 'coin:BTC'), /mk-clear|mk-star/, 'a row a tab or a search reaches is un-starred there');
 });
 
-test("Watching is the Account's list and the face's: a row watched at the Account alone reads Watched at the Account under its star", () => {
+test("the Watchlist is the Account's list and the face's; under a tab a row watched at the Account alone reads Watched at the Account under its star", () => {
   const AT = '<span class="mk-at">Watched at the Account</span>';
   // the page watches ex BTC/USDT and DOGE/USD at standin-pubex; the face's list has AAPL and BTC
-  const watching = screen({ account: true, watch: ['stock:AAPL', 'coin:BTC'], cn: [MOUTAI], tab: 'watching' }).html;
+  const watching = screen({ account: true, watch: ['stock:AAPL', 'coin:BTC'], cn: [MOUTAI], tab: 'watchlist' }).html;
   assert.deepEqual(rowIds(watching), ['stock:AAPL', 'coin:BTC', 'coin:DOGE', 'cn:600519']);
-  const doge = cells(rowOf(watching, 'coin:DOGE'))[0];
-  assert.equal(doge, `<button type="button" class="mk-star" data-action="toggleWatch" data-id="coin:DOGE" aria-pressed="true" aria-label="Stop watching DOGE">${doge.match(/<svg[\s\S]*<\/svg>/)[0]}</button>${AT}`);
-  for (const id of ['stock:AAPL', 'coin:BTC', 'cn:600519']) assert.doesNotMatch(rowOf(watching, id), /Watched at the Account/, `${id}: on the face's list`);
-  // All: the page's rows starred, the tab drawn for the page's list alone
+  assert.doesNotMatch(watching, /mk-at|mk-star/, 'no star column on the Watchlist');
+  // a tab: the page's rows starred, Watched at the Account under the star of one on the page's list alone
   const all = screen({ account: true }).html;
-  assert.match(all, /data-value="watching" aria-pressed="false">Watching</);
+  assert.match(all, /data-value="watchlist" aria-pressed="false"/);
+  const doge = cells(rowOf(all, 'coin:DOGE'))[0];
+  assert.equal(doge, `<button type="button" class="mk-star" data-action="toggleWatch" data-id="coin:DOGE" aria-pressed="true" aria-label="Stop watching DOGE">${doge.match(/<svg[\s\S]*<\/svg>/)[0]}</button>${AT}`);
   assert.match(cells(rowOf(all, 'coin:BTC'))[0], /aria-pressed="true" aria-label="Stop watching BTC">[\s\S]*Watched at the Account/);
   assert.match(cells(rowOf(all, 'coin:ETH'))[0], /aria-pressed="false"/);
   assert.doesNotMatch(cells(rowOf(all, 'coin:ETH'))[0], /mk-at/);
-  // no page: Watching remains available, with no star on
+  const faces = screen({ account: true, watch: ['stock:AAPL'] }).html;
+  assert.doesNotMatch(cells(rowOf(faces, 'stock:AAPL'))[0], /mk-at/, "on the face's list");
+  // no page: the Watchlist remains available, with no star on
   const none = screen().html;
-  assert.match(none, /data-value="watching"/);
+  assert.match(none, /data-value="watchlist"/);
   assert.doesNotMatch(none, /mk-at|aria-pressed="true" aria-label="Stop watching/);
   // a market's page reads it watched
   const pageHtml = screen({ account: true, route: { screen: 'markets', id: 'coin:DOGE' } }).html;
@@ -302,7 +310,7 @@ test('the page: no Buy, no Sell on a page that does not sign; the range seg; Acr
   assert.equal(btc.s.route.id, 'coin:BTC', 'the route keeps the Account key whole');
   assert.match(html, /^<main class="main mkts mk-page"><a id="page-back" class="back-link page-back" href="#\/markets">‹ Markets<\/a>/);
   assert.match(html, /<div class="mk-who"><span class="mk-av mk-av-lg" aria-hidden="true">BTC<\/span><div><h1 class="head-title">BTC<\/h1><span class="mk-sub">Crypto · BTC\/USDT<\/span><\/div><\/div>/);
-  assert.match(html, /<button type="button" class="btn" data-action="handToGravit" data-id="coin:BTC">[\s\S]*?Hand to Gravit<\/button>/);
+  assert.match(html, /<button type="button" class="btn" data-action="handToGravit" data-id="coin:BTC">[\s\S]*?Hand to gravit<\/button>/);
   assert.match(html, /<button type="button" class="btn mk-on" data-action="toggleWatch" data-id="coin:BTC" aria-pressed="true">[\s\S]*?Watching<\/button>/);
   // no Buy, no Sell, no Trade: this page does not sign for the Account
   for (const word of [/>Buy</, />Sell</, />Trade</, /data-action="(buy|sell|trade)/i]) assert.doesNotMatch(html, word, String(word));
@@ -343,8 +351,8 @@ test('the page: no Buy, no Sell on a page that does not sign; the range seg; Acr
     `·${stamp('2026-10-22T07:35:46.806Z')} · Buy 0.001 BTC · BTC / USDT · limit 59,352.9 · $0.00canceled · You`,
     `·${stamp('2026-10-22T07:35:46.798Z')} · Sell 0.002 BTC · BTC / USDT · limit 63,226.6 · $0.00open · You`,
   ]);
-  // Gravit on it: the conversations that name its base as a word
-  const gravit = section(html, 'Gravit on it');
+  // gravit on it: the conversations that name its base as a word
+  const gravit = section(html, 'gravit on it');
   assert.match(gravit, /<a class="mk-line" href="#\/messages\/s1">[\s\S]*?Is BTC breaking out\?/);
   assert.doesNotMatch(gravit, /s2|cbBTC/);
   // before the Account's reads answer, nothing is claimed of what is held, working or stated: each part says Loading…
@@ -372,7 +380,7 @@ test('the page: no Buy, no Sell on a page that does not sign; the range seg; Acr
     paper: { row: { key: 'equity:NVDA', asset: 'NVDA', class: 'equity', amount: 3, usd: 547.2 }, positions: [], cost: [{ key: 'equity:NVDA', words: 'cost known for 3 of 3 NVDA' }] } } });
   assert.deepEqual(linesOf(section(papered.html, 'You here')).map(text), ['·3 NVDA · $547.20 Papercost known for 3 of 3 NVDA']);
   assert.match(section(nvda.html, 'On the statement'), /<p class="mk-empty">Nothing on the statement about it yet\.<\/p>/);
-  assert.equal(section(nvda.html, 'Gravit on it'), '');
+  assert.equal(section(nvda.html, 'gravit on it'), '');
   // a range chosen and still reading: Loading…, that range pressed; one answered with no closes: No history
   const reading = R.candlesLoading(R.setRange(nvda.s, { id: 'stock:NVDA', range: '5D' }), { id: 'stock:NVDA', range: '5D' });
   const loading = section(renderMarketsScreen(reading, NOW), 'Price history');
@@ -384,7 +392,7 @@ test('the page: no Buy, no Sell on a page that does not sign; the range seg; Acr
 
   // an event's page, opened from Predictions (the read that lists it): its outcomes under its price, in cents; its category and
   // when it closes; its position, and the fill stated
-  const fed = page('event:predict:SI-FEDCUT-DEC', { predictions: fx('explore-predictions'), tab: 'predictions' });
+  const fed = page('event:predict:SI-FEDCUT-DEC', { predictions: fx('explore-predictions'), tab: 'macro' });
   assert.match(fed.html, new RegExp(`<span class="mk-av mk-av-lg" aria-hidden="true">Econ</span><div><h1 class="head-title">Will the Fed cut rates at its December meeting\\?</h1><span class="mk-sub">Economics · closes ${fmtDate(Date.parse('2026-10-31T10:35:46.773Z'))}</span>`));
   assert.match(fed.html, /<span class="mk-big">62¢<\/span><span class="up"><span aria-hidden="true">▲<\/span><span class="sr-only">up<\/span> 4¢<\/span><span class="mk-basis">24h<\/span><\/div><div class="mk-outs"><span class="mk-out">Yes 62¢<\/span><span class="mk-out">No 38¢<\/span><\/div>/);
   assert.match(fed.html, /<dt>24h volume<\/dt><dd>\$1\.8M<\/dd>/);
@@ -405,7 +413,7 @@ test('the page: no Buy, no Sell on a page that does not sign; the range seg; Acr
   assert.match(cn, /<dt>Volume<\/dt><dd>200万股<\/dd>/);
   assert.match(cn, /class="btn mk-on" data-action="toggleWatch" data-id="cn:600519" aria-pressed="true">/);
   assert.match(cn, /data-action="handToGravit" data-id="cn:600519"/);
-  assert.match(section(cn, 'Gravit on it'), /600519 into the close/);
+  assert.match(section(cn, 'gravit on it'), /600519 into the close/);
   assert.doesNotMatch(cn, /Across venues|You hold|You here|Order book|Latest trades|Funding|On the statement/);
   // a key no read lists, and an old face id, are no page: the table
   assert.match(page('coin:GONE').html, /^<main class="main mkts">/);
@@ -417,7 +425,7 @@ test('on a page that signs, a market\'s page carries Buy, and Sell where the mar
   const page = (id, over = {}) => screen({ route: { screen: 'markets', id }, account: true, role: 'signs', ...over }).html;
   const buy = id => `<button type="button" class="btn" data-action="openTicket" data-id="${id}" data-side="buy">Buy</button>`;
   const sell = id => `<button type="button" class="btn" data-action="openTicket" data-id="${id}" data-side="sell">Sell</button>`;
-  // BTC is held: Buy and Sell before Hand to Gravit and Watch
+  // BTC is held: Buy and Sell before Hand to gravit and Watch
   const btc = keys(page('coin:BTC'));
   assert.ok(btc.startsWith(`<div class="mk-d-acts">${buy('coin:BTC')}${sell('coin:BTC')}<button type="button" class="btn" data-action="handToGravit"`), btc);
   // DOGE is not held: Buy alone
@@ -425,7 +433,7 @@ test('on a page that signs, a market\'s page carries Buy, and Sell where the mar
   assert.ok(doge.includes(buy('coin:DOGE')), doge);
   assert.doesNotMatch(doge, /data-side="sell"/);
   // a prediction held as a position
-  const fed = keys(page('event:predict:SI-FEDCUT-DEC', { predictions: fx('explore-predictions'), tab: 'predictions' }));
+  const fed = keys(page('event:predict:SI-FEDCUT-DEC', { predictions: fx('explore-predictions'), tab: 'macro' }));
   assert.ok(fed.includes(buy('event:predict:SI-FEDCUT-DEC')) && fed.includes(sell('event:predict:SI-FEDCUT-DEC')), fed);
   // a perpetual, and a pre-IPO one, are listed, not traded from the face this round: no ticket, though spot ETH is held
   const perp = keys(page('perp:ETH'));
@@ -462,7 +470,7 @@ test('candlesSvg draws closes for a range; cents for an event', () => {
   }
   // on a market's page: the Fed question's history in cents, under the range kept for it
   const read = { ok: true, venue: 'predict', venueName: 'Stand-in Predictions', symbol: 'SI-FEDCUT-DEC:YES', interval: '5m', range: '5D', candles: contract, more: false };
-  const fed = screen({ route: { screen: 'markets', id: 'event:predict:SI-FEDCUT-DEC' }, predictions: fx('explore-predictions'), tab: 'predictions', candles: { id: 'event:predict:SI-FEDCUT-DEC', range: '5D', data: read } }).html;
+  const fed = screen({ route: { screen: 'markets', id: 'event:predict:SI-FEDCUT-DEC' }, predictions: fx('explore-predictions'), tab: 'macro', candles: { id: 'event:predict:SI-FEDCUT-DEC', range: '5D', data: read } }).html;
   const history = section(fed, 'Price history');
   assert.ok(history.includes('aria-label="Closes over 5D: from 60¢ to 62¢, low 58¢, high 62¢"'), history);
   assert.match(history, /class="seg-item pressed" aria-pressed="true" data-action="setRange" data-value="5D"/);
@@ -490,7 +498,7 @@ test('no CJK, no icon URL in any rendered string', () => {
     conversations: [conv('s1', { title: 'BTC into the weekend' })],
   };
   const states = [
-    screen(base), screen({ ...base, tab: 'stocks' }), screen({ ...base, tab: 'watching' }), screen({ ...base, tab: 'predictions' }),
+    screen(base), screen({ ...base, tab: 'stocks' }), screen({ ...base, tab: 'watchlist' }), screen({ ...base, tab: 'macro' }),
     screen({ ...base, sort: 'movers' }), screen({ ...base, q: 'fed', results: predictions }), screen({ ...base, watchError: 'read' }),
     ...['coin:BTC', 'stock:NVDA', 'perp:BTC', 'event:predict:SI-FEDCUT-DEC', 'kalshi:KXFED-DEC', PARIS, 'coin:ODD', 'cn:600519'].map(id => screen({ ...base, route: { screen: 'markets', id } })),
   ];
@@ -504,31 +512,33 @@ test('no CJK, no icon URL in any rendered string', () => {
   }
 });
 
-test('empty states: Loading… before a read, No markets for an empty answer, Nothing watched yet; a refusal keeps its rows; the search line', () => {
+test('empty states: Loading… before a read, Nothing here with these filters for an empty answer, the Watchlist’s hint; a refusal keeps its rows; the search line', () => {
   const unread = screen({ all: null }).html;
   assert.match(unread, /<p class="mk-empty">Loading…<\/p>/);
-  // a count is the Account's: none is drawn before its read
-  assert.match(unread, /data-value="all" aria-pressed="true">All<\/button>/);
+  assert.match(unread, /data-value="crypto" aria-pressed="true">Crypto<\/button>/, 'no count, before a read or after');
   const none = fx('explore-all');
   none.items = [];
-  assert.match(screen({ all: none }).html, /<p class="mk-empty">No markets<\/p>/);
-  assert.match(screen({ tab: 'watching' }).html, /<p class="mk-empty">Nothing watched yet<\/p>/);
+  // on the main sources there is nothing to go back to: the sentence alone
+  assert.match(screen({ all: none }).html, /<p class="mk-empty">Nothing here with these filters\.<\/p>/);
+  assert.match(screen({ tab: 'watchlist' }).html, /<p class="mk-empty">Star a market under any tab to keep it here\.<\/p>/);
   // a read that failed before it ever answered says so, and the Account's sentence over that when it refused
-  const failed = R.exploreFailed(R.nav(emptyState(), { screen: 'markets', id: null }), { tab: 'all', at: NOW, message: null });
+  const crypto = R.setMarketsTab(R.nav(emptyState(), { screen: 'markets', id: null }), 'crypto');
+  const query = exploreQueryOf(crypto.markets);
+  const failed = R.exploreFailed(crypto, { tab: 'crypto', at: NOW, message: null, query });
   assert.match(renderMarketsScreen(failed, NOW), /<p class="mk-empty">Markets unavailable<\/p>/);
-  const busy0 = R.exploreFailed(R.nav(emptyState(), { screen: 'markets', id: null }), { tab: 'all', at: NOW, message: 'The account is busy: try again in a moment' });
+  const busy0 = R.exploreFailed(crypto, { tab: 'crypto', at: NOW, message: 'The account is busy: try again in a moment', query });
   const before = renderMarketsScreen(busy0, NOW);
   assert.match(before, /<p class="mk-note">The account is busy: try again in a moment<\/p><p class="mk-empty">Markets unavailable<\/p>/);
-  assert.match(before, /data-value="all" aria-pressed="true">All<\/button>/, 'no count it never read');
   // a refusal after an answer: the last rows stay, the Account's own sentence over them
-  const refused = R.exploreFailed(screen().s, { tab: 'all', at: NOW, message: 'The account is busy: try again in a moment' });
+  const shown = screen().s;
+  const refused = R.exploreFailed(shown, { tab: 'crypto', at: NOW, message: 'The account is busy: try again in a moment', query: exploreQueryOf(shown.markets) });
   const kept = renderMarketsScreen(refused, NOW);
   assert.equal(rowIds(kept).length, 12);
   assert.match(kept, /<p class="mk-note">The account is busy: try again in a moment<\/p>/);
-  // the search: its rows, how many for what, Clear; All results leads the tabs; Searching… until anything answers
+  // the search: its rows, how many for what, Back to the tab; the filters set aside; Searching… until anything answers
   const found = screen({ q: 'fed', results: fx('explore-predictions') }).html;
-  assert.match(found, /<p class="mk-q">9 markets for “fed” <button type="button" class="mk-clear" data-action="mkClear">Clear<\/button><\/p>/);
-  assert.match(found, /^[\s\S]*?<div class="mk-tabs" role="group" aria-label="Markets"><button type="button" class="mk-tab" data-action="mkTab" data-value="results" aria-pressed="true">All results<\/button>/);
+  assert.match(found, /<p class="mk-q">9 markets for “fed” <button type="button" class="mk-clear" data-action="mkBack">Back to Crypto<\/button><\/p>/);
+  assert.doesNotMatch(found, /mk-filters|mk-pill/);
   assert.match(found, /id="mq" type="search" autocomplete="off" placeholder="Search markets" data-action="mkQuery" value="fed"/);
   assert.match(screen({ q: 'zz' }).html, /<p class="mk-empty">Searching…<\/p>/);
   const nothing = { ...fx('explore-predictions'), items: [] };
@@ -555,7 +565,7 @@ test("while searching, an answer without China's hits says the search is unavail
   const found = screen({ q: 'mao', results: hit }).html;
   assert.doesNotMatch(found, /mk-note/);
   assert.ok(rowIds(found).includes('cn:600519'));
-  assert.match(rowOf(found, 'cn:600519'), /<span class="mk-sub">600519 · SH<\/span>/, 'drawn as an A share, not as an Account row');
+  assert.match(rowOf(found, 'cn:600519'), /<span class="mk-sub"><span class="mk-tag">Stocks<\/span> 600519 · SH<\/span>/, 'drawn as an A share, not as an Account row, named by its class');
   // another venue missing is not China's
   assert.doesNotMatch(screen({ q: 'fed', results: { ...missed, missing: [{ venue: 'okx' }] } }).html, /Search is unavailable/);
   // the whole search failed: said once, where the rows would be
@@ -624,20 +634,20 @@ test("a failed history read says so under the range seg — the Account's senten
   assert.doesNotMatch(again, /Loading…/);
 });
 
-test("an event's page finds the conversations that name it by its name, as Hand to Gravit names it", () => {
+test("an event's page finds the conversations that name it by its name, as Hand to gravit names it", () => {
   const fed = 'Will the Fed cut rates at its December meeting?';
   const html = screen({
-    route: { screen: 'markets', id: 'event:predict:SI-FEDCUT-DEC' }, predictions: fx('explore-predictions'), tab: 'predictions',
+    route: { screen: 'markets', id: 'event:predict:SI-FEDCUT-DEC' }, predictions: fx('explore-predictions'), tab: 'macro',
     conversations: [conv('s1', { title: `${fed} The odds into the meeting` }), conv('s2', { title: 'SI-FEDCUT-DEC sizing' })],
   }).html;
-  const gravit = section(html, 'Gravit on it');
+  const gravit = section(html, 'gravit on it');
   assert.match(gravit, /<a class="mk-line" href="#\/messages\/s1">/);
   assert.doesNotMatch(gravit, /s2/);
 });
 
 test('a kept sort the rows no longer offer gives way to Most traded: the seg presses it and the rows follow it', () => {
-  // Closing soonest kept on Watching, whose two rows close never: LINK starred first, NVDA traded most
-  const watching = R.setMarketsTab(screen({ watch: ['coin:LINK', 'stock:NVDA'] }).s, 'watching');
+  // Closing soonest kept on the Watchlist, whose two rows close never: LINK starred first, NVDA traded most
+  const watching = R.setMarketsTab(screen({ watch: ['coin:LINK', 'stock:NVDA'] }).s, 'watchlist');
   const kept = R.setMarketsSort(watching, 'closing');
   assert.equal(kept.markets.sort, 'closing', 'the slice keeps the choice');
   const html = renderMarketsScreen(kept, NOW);
@@ -646,16 +656,23 @@ test('a kept sort the rows no longer offer gives way to Most traded: the seg pre
   assert.deepEqual(rowIds(html), ['stock:NVDA', 'coin:LINK']);
 });
 
-test("the Account's sentence comes from the read the rows are from", () => {
-  // Crypto's own read still on its way: its rows are All's, and All's refusal is said over them
-  const crypto = R.setMarketsTab(screen().s, 'crypto');
-  const waiting = R.exploreLoading(R.exploreFailed(crypto, { tab: 'all', at: NOW, message: 'All refused' }), { tab: 'crypto' });
-  const html = renderMarketsScreen(waiting, NOW);
-  assert.deepEqual(rowIds(html), ['coin:BTC', 'coin:ETH', 'coin:DOGE', 'coin:SOL', 'coin:LINK']);
-  assert.match(html, /<p class="mk-note">All refused<\/p>/);
-  // once Crypto's own read answers, the rows are its own, and so is the state said over them
+test("the Account's sentence comes from the read the rows are from, and a read for other filters is never drawn", () => {
+  const main = screen().s;
+  const refused = R.exploreFailed(main, { tab: 'crypto', at: NOW, message: 'Main refused', query: exploreQueryOf(main.markets) });
+  const said = renderMarketsScreen(refused, NOW);
+  assert.match(said, /<p class="mk-note">Main refused<\/p>/);
+  assert.equal(rowIds(said).length, 12, 'its rows kept under it');
+  // All sources picked: the read kept is Main's, for another query: Loading…, none of its rows, none of its words
+  const all = R.setMarketsSource(refused, 'all');
+  const html = renderMarketsScreen(all, NOW);
+  assert.deepEqual(rowIds(html), []);
+  assert.match(html, /<p class="mk-empty">Loading…<\/p>/);
+  assert.doesNotMatch(html, /Main refused/);
+  // its own read answers: its rows, and nothing said over them
   const coins = { ...fx('explore-all'), items: fx('explore-all').items.filter(i => i.kind === 'coin') };
-  assert.doesNotMatch(renderMarketsScreen(R.exploreLoaded(waiting, { tab: 'crypto', data: coins, at: NOW }), NOW), /All refused/);
+  const landed = renderMarketsScreen(R.exploreLoaded(all, { tab: 'crypto', data: coins, at: NOW, query: exploreQueryOf(all.markets) }), NOW);
+  assert.deepEqual(rowIds(landed), ['coin:BTC', 'coin:ETH', 'coin:DOGE', 'coin:SOL', 'coin:LINK']);
+  assert.doesNotMatch(landed, /mk-note/);
 });
 
 test("the Account's words are text, never markup: a name, a venue, a category, a sentence and a note with tags in them", () => {
@@ -666,7 +683,7 @@ test("the Account's words are text, never markup: a name, a venue, a category, a
   all.items.push({ ...paris(), category: '<script>x</script>' });
   const candles = { id: 'coin:BTC', range: '1D', data: { ...fx('candles'), note: '<img src=x onerror=alert(1)>' } };
   const table = screen({ all, candles });
-  const refused = renderMarketsScreen(R.exploreFailed(table.s, { tab: 'all', at: NOW, message: '<u>busy</u> & "later"' }), NOW);
+  const refused = renderMarketsScreen(R.exploreFailed(table.s, { tab: 'crypto', at: NOW, message: '<u>busy</u> & "later"', query: exploreQueryOf(table.s.markets) }), NOW);
   const page = screen({ all, candles, route: { screen: 'markets', id: 'coin:BTC' } }).html;
   for (const html of [table.html, refused, page]) {
     for (const raw of ['<i>BTC</i>', '<b>Stand-in</b>', '<script', '<img', '<u>busy</u>', '"co"', '"later"']) assert.ok(!html.includes(raw), raw);
@@ -678,6 +695,141 @@ test("the Account's words are text, never markup: a name, a venue, a category, a
   assert.ok(page.includes('<p class="mk-note">&lt;img src=x onerror=alert(1)&gt;</p>'));
 });
 
+// ── Markets by underlying (spec 2026-11-19 G1–G8, §5.3): the tab row, the filters and their popovers, the chips, the empty
+// states, the search ──
+
+const pillsOf = html => [...html.matchAll(/data-action="mkFilter" data-value="([^"]+)" aria-expanded="(true|false)" aria-haspopup="listbox"><span class="mk-pill-k">([^<]+)<\/span><span class="mk-pill-v">([^<]*)<\/span>/g)].map(m => [m[1], m[3], m[4]]);
+const optionsOf = html => [...html.matchAll(/<button type="button" role="option" class="mk-opt" data-action="([^"]+)" data-value="([^"]*)" aria-selected="(true|false)"( disabled)?><span>([^<]+)<\/span>(?:<span class="mk-opt-note">([^<]+)<\/span>)?<\/button>/g)]
+  .map(m => ({ action: m[1], id: m[2], selected: m[3] === 'true', disabled: Boolean(m[4]), label: m[5], note: m[6] ?? null }));
+const chipsOf = html => [...html.matchAll(/<button type="button" class="mk-chip" data-action="mkChip" data-value="([^"]+)" aria-label="([^"]+)"><span>([^<]+)<\/span>/g)].map(m => [m[1], m[2], m[3]]);
+const open = (s, name) => R.openMarketsFilter(s, name);
+
+test("a search closes an open filter's popover, so Back to <tab> finds it closed", () => {
+  const s = open(screen().s, 'source');
+  assert.equal(s.markets.open, 'source');
+  const searching = R.setMarketsQuery(s, 'BTC');
+  assert.equal(searching.markets.open, null, 'the search closes it');
+  assert.equal(R.setMarketsQuery(searching, '').markets.open, null, 'and it stays closed after the search');
+  // a blank query (no search) leaves an open popover as it was
+  assert.equal(R.setMarketsQuery(s, '  ').markets.open, 'source');
+});
+
+test('the tab row: the star first with its word for a screen reader, then the eight classes, no counts', () => {
+  const html = screen({ tab: 'watchlist' }).html;
+  const row = html.match(/<div class="mk-tabs" role="group" aria-label="Markets">([\s\S]*?)<\/div>/)[1];
+  const tabs = [...row.matchAll(/data-value="([^"]+)" aria-pressed="(true|false)"/g)].map(m => [m[1], m[2]]);
+  assert.deepEqual(tabs, [['watchlist', 'true'], ['crypto', 'false'], ['stocks', 'false'], ['indices', 'false'], ['commodities', 'false'], ['compute', 'false'], ['fx', 'false'], ['preipo', 'false'], ['macro', 'false']]);
+  // the star: its icon and its word for a screen reader alone, no word on screen
+  assert.match(row, /^<button type="button" class="mk-tab mk-tab-star" data-action="mkTab" data-value="watchlist" aria-pressed="true" title="Watchlist"><svg [^>]*>[\s\S]*?<\/svg><span class="sr-only">Watchlist<\/span><\/button>/);
+  const words = [...row.matchAll(/class="mk-tab" data-action="mkTab" data-value="[^"]+" aria-pressed="(?:true|false)">([^<]+)<\/button>/g)].map(m => m[1]);
+  assert.deepEqual(words, ['Crypto', 'Stocks', 'Indices', 'Commodities', 'Compute', 'FX', 'Pre-IPO', 'Macro &amp; events']);
+  assert.doesNotMatch(text(row), /\d/, 'no count after a name');
+  // another tab open: the star not pressed (the CSS fills it while pressed)
+  assert.match(screen().html, /class="mk-tab mk-tab-star" data-action="mkTab" data-value="watchlist" aria-pressed="false"/);
+});
+
+test('Stocks draws Region, Form and Source; Crypto draws Form and Source; the Watchlist none', () => {
+  assert.deepEqual(pillsOf(screen({ tab: 'stocks' }).html), [['region', 'Region', 'US'], ['form', 'Form', 'All'], ['source', 'Source', 'Main · cboe']]);
+  assert.deepEqual(pillsOf(screen({ tab: 'indices' }).html).map(p => p[0]), ['region', 'form', 'source']);
+  assert.deepEqual(pillsOf(screen().html), [['form', 'Form', 'All'], ['source', 'Source', 'Main · hyperliquid']]);
+  assert.deepEqual(pillsOf(screen({ tab: 'macro' }).html), [['form', 'Form', 'All'], ['source', 'Source', 'Main · kalshi + polymarket']]);
+  const list = screen({ tab: 'watchlist', watch: ['coin:BTC', 'stock:NVDA'] }).html;
+  assert.deepEqual(pillsOf(list), []);
+  assert.doesNotMatch(list, /mk-filters|mk-chip/);
+  assert.match(list, /data-action="mkSort" data-value="volume"/, 'the sort stays');
+  assert.doesNotMatch(list, /data-value="closing"/);
+  // the sources' names from the registry's read, once it answered
+  const named = R.marketSourcesLoaded(screen().s, { data: { ok: true, value: [{ id: 'hyperliquid', name: 'Hyperliquid' }] }, at: NOW });
+  assert.deepEqual(pillsOf(renderMarketsScreen(named, NOW))[1], ['source', 'Source', 'Main · Hyperliquid']);
+});
+
+test('a popover lists its options, the greyed ones disabled with their note', () => {
+  const stocks = screen({ tab: 'stocks' }).s;
+  assert.doesNotMatch(renderMarketsScreen(stocks, NOW), /mk-pop/, 'closed until its pill is pressed');
+  const region = renderMarketsScreen(open(stocks, 'region'), NOW);
+  assert.match(region, /data-action="mkFilter" data-value="region" aria-expanded="true" aria-haspopup="listbox">/);
+  assert.match(region, /<div class="mk-pop" role="listbox" aria-label="Region">/);
+  assert.deepEqual(optionsOf(region).map(o => [o.id, o.label, o.selected, o.disabled, o.note]), [
+    ['us', 'US', true, false, null], ['cn', 'China A', false, false, null], ['hk', 'Hong Kong', false, false, null], ['jp', 'Japan', false, false, null],
+    ['kr', 'Korea', false, false, null], ['tw', 'Taiwan', false, false, null], ['in', 'India', false, false, null], ['eu', 'Europe', false, true, 'no source for European shares'],
+  ]);
+  assert.ok(optionsOf(region).every(o => o.action === 'mkRegion'));
+  // Form on Macro: every form but Event contract none here, Options none here, perp in its word
+  const form = optionsOf(renderMarketsScreen(open(screen({ tab: 'macro' }).s, 'form'), NOW));
+  assert.deepEqual(form.map(o => [o.action, o.id, o.label, o.selected, o.disabled, o.note]), [
+    ['mkForm', '', 'All', true, false, null], ['mkForm', 'spot', 'Spot &amp; shares', false, true, 'none here'], ['mkForm', 'perp', 'Perp', false, true, 'none here'],
+    ['mkForm', 'token', 'Tokenized', false, true, 'none here'], ['mkForm', 'event', 'Event contract', false, false, null], ['mkForm', 'option', 'Options', false, true, 'none here'],
+  ]);
+  // Source on Crypto: Main, All sources, then each source, the main one marked main
+  const source = optionsOf(renderMarketsScreen(open(screen().s, 'source'), NOW));
+  assert.deepEqual(source.slice(0, 4).map(o => [o.action, o.id, o.label, o.selected, o.note]), [
+    ['mkSource', 'main', 'Main · hyperliquid', true, null], ['mkSource', 'all', 'All sources', false, null],
+    ['mkSource', 'hyperliquid', 'hyperliquid', false, 'main'], ['mkSource', 'coinbase', 'coinbase', false, null],
+  ]);
+  assert.ok(source.every(o => !o.disabled));
+  // one popover at a time
+  assert.equal((renderMarketsScreen(open(open(stocks, 'region'), 'form'), NOW).match(/class="mk-pop"/g) ?? []).length, 1);
+});
+
+test('Form and a non-main Source draw a removable chip; Main draws none', () => {
+  assert.deepEqual(chipsOf(screen().html), [], 'Main and every Form: no chip');
+  const perp = R.setMarketsForm(screen().s, 'perp');
+  const html = renderMarketsScreen(perp, NOW);
+  assert.deepEqual(chipsOf(html), [['form', 'Remove Perp', 'Perp']]);
+  assert.match(html, /<button type="button" class="mk-pill mk-pill-set" data-action="mkFilter" data-value="form"/);
+  // a form the main sources lack: Source goes to All sources, a chip each
+  const spot = renderMarketsScreen(R.setMarketsForm(screen().s, 'spot'), NOW);
+  assert.deepEqual(chipsOf(spot), [['form', 'Remove Spot &amp; shares', 'Spot &amp; shares'], ['source', 'Remove All sources', 'All sources']]);
+  assert.deepEqual(chipsOf(renderMarketsScreen(R.setMarketsSource(screen().s, 'coinbase'), NOW)), [['source', 'Remove coinbase', 'coinbase']]);
+  // Region is never a chip
+  assert.deepEqual(chipsOf(renderMarketsScreen(R.setMarketsRegion(screen({ tab: 'stocks' }).s, 'cn'), NOW)), []);
+});
+
+test('an empty filtered tab says so with Back to the main sources', () => {
+  const none = { ...fx('explore-all'), items: [] };
+  let s = R.setMarketsForm(screen({ all: none }).s, 'perp');
+  s = R.exploreLoaded(s, { tab: 'crypto', data: none, at: NOW, query: exploreQueryOf(s.markets) });
+  const html = renderMarketsScreen(s, NOW);
+  assert.match(html, /<p class="mk-empty">Nothing here with these filters\. <button type="button" class="mk-clear" data-action="mkMain">Back to the main sources<\/button><\/p>/);
+  assert.deepEqual(rowIds(html), []);
+  // still asked: Loading…, not the empty state
+  assert.match(renderMarketsScreen(R.setMarketsSource(s, 'all'), NOW), /<p class="mk-empty">Loading…<\/p>/);
+});
+
+test("a search sets the filters aside, names each result's class and offers Back to <tab>", () => {
+  const nvda = itemOf(fx('explore-all'), 'stock:NVDA');
+  const results = { ...fx('explore-all'), items: [{ ...nvda, asset: 'stocks', form: 'spot', region: 'us' }, { ...itemOf(fx('explore-all'), 'perp:BTC'), asset: 'crypto', form: 'perp', region: null },
+    { ...itemOf(fx('explore-predictions'), 'event:predict:SI-FEDCUT-DEC'), asset: 'macro', form: 'event', region: null },
+    { ...itemOf(fx('explore-all'), 'coin:LINK'), asset: null, form: 'perp', region: null }] };
+  const { s, html } = screen({ tab: 'stocks', q: 'x', results });
+  assert.equal(s.markets.tab, 'stocks', 'the tab kept for Back to');
+  assert.doesNotMatch(html, /mk-filters|mk-pill|mk-chip/);
+  assert.match(html, /<p class="mk-q">4 markets for “x” <button type="button" class="mk-clear" data-action="mkBack">Back to Stocks<\/button><\/p>/);
+  assert.match(rowOf(html, 'stock:NVDA'), /<span class="mk-sub"><span class="mk-tag">Stocks<\/span> /);
+  assert.match(rowOf(html, 'perp:BTC'), /<span class="mk-sub"><span class="mk-tag">Crypto<\/span> /);
+  assert.match(rowOf(html, 'event:predict:SI-FEDCUT-DEC'), /<span class="mk-sub"><span class="mk-tag">Macro &amp; events<\/span> /);
+  assert.match(rowOf(html, 'coin:LINK'), /<span class="mk-sub"><span class="mk-tag">Perp<\/span> /, 'no class: its form');
+  assert.match(html, /class="mk-star"/, 'a result keeps its star');
+  assert.match(screen({ tab: 'watchlist', q: 'x', results }).html, /data-action="mkBack">Back to Watchlist</);
+});
+
+test('the Watchlist draws no star column', () => {
+  const html = screen({ tab: 'watchlist', watch: ['coin:BTC', 'stock:NVDA'] }).html;
+  assert.deepEqual(rowIds(html), ['stock:NVDA', 'coin:BTC']);
+  assert.doesNotMatch(html, /class="mk-star"|<span class="sr-only">Watch<\/span>/);
+  assert.match(html, /<thead><tr><th scope="col" class="mk-c-name">Market<\/th>/);
+  assert.equal(cells(rowOf(html, 'coin:BTC')).length, 5);
+  // under a tab the column is there
+  assert.match(screen().html, /<thead><tr><th scope="col"><span class="sr-only">Watch<\/span><\/th>/);
+});
+
+test('a perp row reads Perp', () => {
+  const btc = { ...itemOf(fx('explore-all'), 'perp:BTC'), name: 'BTC perp' };
+  const html = screen({ all: { ...fx('explore-all'), items: [btc] } }).html;
+  assert.match(rowOf(html, 'perp:BTC'), /<b>BTC perp<\/b><span class="mk-sub">BTC · Perp<\/span>/);
+  assert.doesNotMatch(html, /[Pp]erpetual/);
+});
+
 test('a market route keeps an Account key whole and canonicalises a face id', () => {
   const nav = id => R.nav(emptyState(), { screen: 'markets', id }).route;
   assert.deepEqual(nav('event:predict:SI-FEDCUT-DEC'), { screen: 'markets', id: 'event:predict:SI-FEDCUT-DEC' });
@@ -687,19 +839,20 @@ test('a market route keeps an Account key whole and canonicalises a face id', ()
   assert.deepEqual(nav('garbage'), { screen: 'markets', id: null });
 });
 
-// ── the China tab and the A-share page (spec 2026-10-31) ──
+// ── Stocks › China A and the A-share page (spec 2026-10-31; 2026-11-19 G2) ──
 
 const RANK = { ok: true, sort: 'volume', total: 5577, asOf: '2026-10-31T06:46:10Z', session: { phase: 'closed', lastSession: '2026-10-30' }, items: [
   { id: 'cn:300502', symbol: '300502', name: '新易盛', price: 196, change_pct: -14.19, turnover: 21_607_600_000 },
   { id: 'cn:688825', symbol: '688825', name: '长鑫科技', price: 41.8, change_pct: -2.5, turnover: 12_145_020_000 }] };
 function chinaScreen(rank = s => R.rankLoaded(s, { sort: 'volume', data: RANK, at: NOW })) {
-  const s = rank(R.setMarketsTab(screen().s, 'china'));
+  const s = rank(R.setMarketsRegion(R.setMarketsTab(screen().s, 'stocks'), 'cn'));
   return { s, html: renderMarketsScreen(s, NOW) };
 }
 
 test("the China table: Today and Turnover in its header, a row's cells, the closed line", () => {
   const { html } = chinaScreen();
-  assert.match(html, /data-scope="more" data-value="china" aria-pressed="true">China</);
+  assert.match(html, /data-value="stocks" aria-pressed="true">Stocks</);
+  assert.match(html, /data-value="region" aria-expanded="false" aria-haspopup="listbox"><span class="mk-pill-k">Region<\/span><span class="mk-pill-v">China A<\/span>/);
   assert.match(html, /<th scope="col" class="r mk-c-chg">Today<\/th>/);
   assert.match(html, /<th scope="col" class="r mk-c-vol">Turnover<\/th>/);
   assert.match(html, /<p class="mk-note">Closed · 10-30 15:00 Beijing<\/p>/);
@@ -786,7 +939,7 @@ test('a ranking 503 draws one note, not the route words under it (minor #2)', ()
 });
 
 test("a failed read right after a sort switch says China unavailable, not Loading… (minor #3)", () => {
-  const s = R.rankFailed(R.setMarketsSort(R.rankLoaded(R.setMarketsTab(screen().s, 'china'), { sort: 'volume', data: RANK, at: NOW }), 'movers'), { sort: 'movers', at: NOW });
+  const s = R.rankFailed(R.setMarketsSort(R.rankLoaded(R.setMarketsRegion(R.setMarketsTab(screen().s, 'stocks'), 'cn'), { sort: 'volume', data: RANK, at: NOW }), 'movers'), { sort: 'movers', at: NOW });
   const html = renderMarketsScreen(s, NOW);
   assert.match(html, /<p class="mk-empty">China unavailable<\/p>/);
   assert.doesNotMatch(html, /Loading…/);
@@ -819,7 +972,7 @@ test("on a page that signs for an Account that takes writes, a market's page car
   for (const id of ['ord-0010', 'ord-0004', 'ord-0002']) assert.match(sol, new RegExp(`data-kind="amend" data-venue="ex" data-order="${id}"[^>]*>Change…</button>`), id);
   assert.doesNotMatch(keys(page('coin:SOL')), /data-kind="leverage"/, 'spot sets no leverage');
   // an event held is sold
-  assert.match(section(page('event:predict:SI-FEDCUT-DEC', { predictions: fx('explore-predictions'), tab: 'predictions' }), 'You here'), /data-kind="close" data-venue="predict"[^>]*>Sell…<\/button>/);
+  assert.match(section(page('event:predict:SI-FEDCUT-DEC', { predictions: fx('explore-predictions'), tab: 'macro' }), 'You here'), /data-kind="close" data-venue="predict"[^>]*>Sell…<\/button>/);
   // a page that does not sign, or an Account that is read-only: none of the three
   const none = /data-kind="(close|amend|leverage)"/;
   for (const role of [null, 'pending', 'signed-out']) assert.doesNotMatch(page('perp:BTC', { role }) + page('coin:SOL', { role }), none, String(role));
@@ -970,41 +1123,23 @@ test('an Account that answers the book with express’s 404 page, and the trades
   assert.deepEqual(errors, [], 'no parse error reaches the console');
 });
 
-// ---- the Desk tab and a level's marks (plan 2026-11-01-desk-p3-watch Task 11)
+// ---- a level's marks (plan 2026-11-01-desk-p3-watch Task 11); the Desk is its own screen since desk-page plan 1 Task 5
 
-test('the Desk tab is listed last; on it the desk view is drawn in place of the table, with one Pause and no Resume', async () => {
+test('Markets lists no Desk tab, and setMarketsTab with desk leaves the tab as it was', async () => {
   const { deskStatus, DESK_NOW } = await import('./helpers/desk-status.js');
-  const { s } = screen({ tab: 'desk' });
+  const { s } = screen({ tab: 'watchlist' });
   const html = renderMarketsScreen(R.deskLoaded(s, { data: deskStatus(), at: DESK_NOW }), DESK_NOW);
-  const tabs = [...html.matchAll(/data-action="mkTab" data-value="([^"]+)" aria-pressed="(true|false)"/g)].map(m => [m[1], m[2]]);
-  assert.deepEqual(tabs.at(-1), ['desk', 'true']);
-  assert.doesNotMatch(html, /<table class="mk-t">/, 'no market table on the Desk tab');
-  const t = text(html);
-  for (const words of [
-    'up 3h 5m since 2026-11-02T11:55:00.000Z · desk on', 'watch: watching',
-    'watch US: polling the 2026-11-02 session, 2 symbols, last poll 09:59 ET', 'alerts today (US): 1 sent, 1 suppressed (cap 1)',
-    'watch A shares: the 2026-11-02 session has closed', 'alerts today (A shares): 1 sent, 1 suppressed (muted 1)',
-    'filings: off: set ALPHA_EDGAR_USER_AGENT', 'alerts: muted until 11:00 ET (npm run desk -- unmute)',
-    'NVDA stop · 169.8 ROBINHOOD', '1.8 s', 'suppressed (cap)', 'stop 170 · -1.30%', 'sell half on a close below 170',
-    'desk/levels.yml', '1 of 3 refused: #3 TSLA: price must be a positive number', 'next 2026-11-03 09:20 ET', 'pid 4000', 'lost', '20 min',
-  ]) assert.ok(t.includes(words), words);
-  assert.equal((html.match(/data-action="deskPause"/g) ?? []).length, 1, 'one Pause');
-  assert.doesNotMatch(html, /Resume/);
-  // before the status lands: Loading…; a failed read with nothing kept: unavailable with its message; a failed read over a
-  // view kept: the view, under the message
-  assert.match(renderMarketsScreen(s, NOW), /<p class="mk-empty">Loading…<\/p>/);
-  const failed = R.deskFailed(s, { at: NOW, message: '/data/desk/status: HTTP 503' });
-  assert.match(renderMarketsScreen(failed, NOW), /Desk status unavailable/);
-  const kept = R.deskFailed(R.deskLoaded(s, { data: deskStatus(), at: DESK_NOW }), { at: DESK_NOW, message: '/data/desk/status: HTTP 503' });
-  const keptHtml = renderMarketsScreen(kept, DESK_NOW);
-  assert.ok(text(keptHtml).includes('/data/desk/status: HTTP 503'));
-  assert.ok(text(keptHtml).includes('watch: watching'));
+  const tabs = [...html.matchAll(/data-action="mkTab" data-value="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(tabs, ['watchlist', 'crypto', 'stocks', 'indices', 'commodities', 'compute', 'fx', 'preipo', 'macro']);
+  assert.doesNotMatch(html, /data-action="deskPause"/, 'no Pause on Markets');
+  assert.equal(R.setMarketsTab(s, 'desk'), s, 'desk is no tab of Markets');
+  assert.equal(R.setMarketsTab(s, 'desk').markets.tab, 'watchlist');
 });
 
 test('a marked row draws its mark after its name; a page draws the plan and file under its price', async () => {
   const { deskStatus, DESK_NOW } = await import('./helpers/desk-status.js');
   const withDesk = st => R.deskLoaded(st, { data: deskStatus(), at: DESK_NOW });
-  const { s } = screen({ cn: [MOUTAI], quotes: { 'cn:600519': moutaiQuote() } });
+  const { s } = screen({ cn: [MOUTAI], quotes: { 'cn:600519': moutaiQuote() }, watch: ['stock:NVDA', 'coin:BTC'], tab: 'watchlist' });
   const html = renderMarketsScreen(withDesk(s), NOW);
   assert.match(rowOf(html, 'stock:NVDA'), /<b>NVIDIA[^<]*<\/b><span class="mk-level">stop 170 · -1\.30%<\/span>/);
   assert.match(rowOf(html, 'cn:600519'), /<span class="mk-level">buy_zone 1600-1650<\/span>/);
@@ -1019,19 +1154,15 @@ test('a marked row draws its mark after its name; a page draws the plan and file
   assert.doesNotMatch(renderMarketsScreen(nvda.s, NOW), /mk-plan/);
 });
 
-test('a level, an alert and a file the operator wrote are text, never markup: on the row, the page and the Desk tab', async () => {
+test('a level, its plan and its file as the operator wrote them are text, never markup: on the row and the page', async () => {
   const { deskStatus, DESK_NOW } = await import('./helpers/desk-status.js');
   const EVIL = '<img src=x onerror=alert(1)>';
   const st = deskStatus();
   st.watch.marks[0] = { ...st.watch.marks[0], kind: EVIL, level: EVIL, plan: EVIL, file: EVIL };
-  st.watch.recent[0] = { ...st.watch.recent[0], symbol: EVIL, label: EVIL, feed: EVIL, suppressed: EVIL, outcome: 'suppressed' };
-  st.watch.files[0] = { ...st.watch.files[0], file: EVIL, refusals: [{ file: EVIL, index: 0, symbol: EVIL, reason: EVIL }] };
-  st.standing.orders[0] = { ...st.standing.orders[0], id: EVIL, at: EVIL };
   const withDesk = x => R.deskLoaded(x, { data: st, at: DESK_NOW });
   const table = renderMarketsScreen(withDesk(screen().s), NOW);
   const page = renderMarketsScreen(withDesk(screen({ route: { screen: 'markets', id: 'stock:NVDA' }, account: true }).s), NOW);
-  const desk = renderMarketsScreen(withDesk(screen({ tab: 'desk' }).s), DESK_NOW);
-  for (const [name, html] of [['row', rowOf(table, 'stock:NVDA')], ['page', page], ['desk', desk]]) {
+  for (const [name, html] of [['row', rowOf(table, 'stock:NVDA')], ['page', page]]) {
     assert.doesNotMatch(html, /<img/, `${name}: no markup`);
     assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/, `${name}: the text, escaped`);
   }
@@ -1199,4 +1330,550 @@ test('choosing 1M on the event page navigates to the plain stock page and draws 
   assert.doesNotMatch(history, /data-value="event"|ew-chart/);
   assert.match(history, /class="mk-chart"/);
   markets.close();
+});
+
+// ── the local path (spec 2026-11-20 §5.6): Hong Kong, Korea, Taiwan and the cash indices drawn as China A's ranking is ──
+
+const HK_QUERY = 'asset=stocks&form=spot&region=hk&sort=volume&limit=20';
+const KR_QUERY = 'asset=stocks&form=spot&region=kr&sort=volume&limit=20';
+const EU_QUERY = 'asset=indices&form=spot&region=eu&sort=volume&limit=20';
+const localRank = (venue, query, items) => ({ ok: true, venue, query, sort: 'volume', total: items.length, asOf: '2026-11-21T02:30:00Z', session: { phase: 'trading', lastSession: '2026-11-20' },
+  status: { state: 'live', said: '' }, stale: false, items });
+const HK_RANK = localRank('hk', HK_QUERY, [
+  { id: 'hk:00700', symbol: '00700', name: 'Tencent', name_local: '騰訊控股', kind: 'share', price: 400, change_pct: 1.27, turnover: 4.8e9, currency: 'HKD', quote_from: 'Tencent' },
+  { id: 'hk:09988', symbol: '09988', name: 'Alibaba', kind: 'share', price: 80, change_pct: -0.5, turnover: 3e9, currency: 'HKD', quote_from: 'Tencent' }]);
+const EU_RANK = localRank('ix', EU_QUERY, [{ id: 'ix:eu:dax', symbol: 'dax', name: 'DAX', kind: 'index', price: 18000.5, change: 12.5, change_pct: 0.07, quote_from: 'Naver · 15 min delayed' }]);
+const onRegion = (tab, region) => R.setMarketsRegion(R.setMarketsTab(screen().s, tab), region);
+
+test('the ranking a query was not last asked for is dropped (Review Focus 5); one with no query lands as China A always did', () => {
+  let s = R.rankLoading(onRegion('stocks', 'hk'), { sort: 'volume', query: HK_QUERY });
+  s = R.rankLoading(R.setMarketsRegion(s, 'kr'), { sort: 'volume', query: KR_QUERY });
+  assert.equal(s.markets.rank.query, KR_QUERY);
+  const late = R.rankLoaded(s, { sort: 'volume', query: HK_QUERY, data: HK_RANK, at: NOW });
+  assert.equal(late, s, "Hong Kong's answer, landing after Korea was asked, changes nothing");
+  assert.equal(R.rankFailed(s, { sort: 'volume', query: HK_QUERY, at: NOW }), s, 'nor its failure');
+  const kr = localRank('kr', KR_QUERY, [{ id: 'kr:005930', symbol: '005930', name: '삼성전자', kind: 'share', price: 55000, change_pct: 1, turnover: 1e12, currency: 'KRW', quote_from: 'Naver' }]);
+  assert.equal(R.rankLoaded(s, { sort: 'volume', query: KR_QUERY, data: kr, at: NOW }).markets.rank.data, kr);
+  assert.equal(R.rankLoaded(s, { sort: 'volume', data: RANK, at: NOW }).markets.rank.data, RANK, 'no query: as it always was');
+});
+
+test("a local ranking's rows: a share's code and local name, its price and turnover in its currency, no star; an index's level", () => {
+  const s = R.rankLoaded(R.rankLoading(onRegion('stocks', 'hk'), { sort: 'volume', query: HK_QUERY }), { sort: 'volume', query: HK_QUERY, data: HK_RANK, at: NOW });
+  const rows = rowsOf(s.markets, NOW);
+  assert.deepEqual(rows.map(r => [r.id, r.name, r.sub, r.priced.unit, r.currency, r.noStar]), [
+    ['hk:00700', 'Tencent', '00700 · 騰訊控股', 'hkd', 'HKD', true], ['hk:09988', 'Alibaba', '09988', 'hkd', 'HKD', true]]);
+  const html = renderMarketsScreen(s, NOW);
+  assert.deepEqual(rowIds(html), ['hk:00700', 'hk:09988']);
+  const [name, px, move, turnover, source] = cells(rowOf(html, 'hk:00700'));
+  assert.match(name, /<b>Tencent<\/b><span class="mk-sub">00700 · 騰訊控股<\/span>/);
+  assert.equal(px, 'HK$400.00');
+  assert.equal(text(move), '▲up 1.27%');
+  assert.equal(turnover, 'HK$4.8B');
+  assert.equal(text(source), 'Tencent');
+  assert.doesNotMatch(html, /mk-star/, 'no watchlist star on a Hong Kong row');
+  // the cash indices: a level, no currency, its change %
+  const ix = R.rankLoaded(R.rankLoading(onRegion('indices', 'eu'), { sort: 'volume', query: EU_QUERY }), { sort: 'volume', query: EU_QUERY, data: EU_RANK, at: NOW });
+  const [dax] = rowsOf(ix.markets, NOW);
+  assert.deepEqual([dax.id, dax.kind, dax.name, dax.priced.unit, dax.priced.change24h, dax.currency], ['ix:eu:dax', 'index', 'DAX', 'level', 12.5, null]);
+  const ixHtml = renderMarketsScreen(ix, NOW);
+  assert.equal(cells(rowOf(ixHtml, 'ix:eu:dax'))[1], '18,000.50');
+  assert.equal(text(cells(rowOf(ixHtml, 'ix:eu:dax'))[4]), 'Naver · 15 min delayed');
+  // a ranking kept for Hong Kong is no answer on Korea's screen
+  assert.deepEqual(rowsOf(R.setMarketsRegion(s, 'kr').markets, NOW), []);
+});
+
+test('Stocks › Japan and India on Spot: the empty line says no free source lists those shares', () => {
+  for (const region of ['jp', 'in']) {
+    const html = renderMarketsScreen(onRegion('stocks', region), NOW);
+    assert.match(html, /<p class="mk-empty">No free source lists these shares; their perps are under Perp\.<\/p>/, region);
+  }
+  assert.doesNotMatch(renderMarketsScreen(R.setMarketsForm(onRegion('stocks', 'jp'), 'perp'), NOW), /No free source/);
+});
+
+// ── a local market's page (spec 2026-11-20 §5.6): a Hong Kong, Korean or Taiwanese share's, a cash index's, the A share's kind ──
+
+const localQuote = (venue, symbol, market) => localQuoteOf({ venue, symbol, market }, NOW);
+const HK_FACTS = { prevClose: 395, open: 396, high: 402.4, low: 394.2, volume: 18_200_000, turnover: 7.3e9, lastSession: '2026-11-20', phase: 'midday', quoteStatus: 'unsaid' };
+const TENCENT_Q = localQuote('hk', '00700', { symbol: '00700', name: 'Tencent', price: 400, change24h: 5, changePct24h: 1.27, quoteAt: '2026-11-21T03:30:00Z', quoteFrom: 'Tencent', currency: 'HKD', local: HK_FACTS });
+const SAMSUNG_Q = localQuote('kr', '005930', { symbol: '005930', name: '삼성전자', price: 71500, change24h: -500, changePct24h: -0.69, quoteAt: '2026-11-21T05:00:00Z', quoteFrom: 'Naver · 15 min delayed', currency: 'KRW',
+  local: { prevClose: 72000, open: 71800, high: 72100, low: 71200, volume: 9_100_000, turnover: 1.23e12, lastSession: '2026-11-21', phase: 'trading', quoteStatus: 'delayed' } });
+const DAX_Q = localQuote('ix', 'eu:dax', { symbol: 'eu:dax', name: 'DAX', price: 18000.5, change24h: 12.5, changePct24h: 0.07, quoteAt: '2026-11-21T10:00:00Z', quoteFrom: 'Naver · 15 min delayed',
+  local: { prevClose: 17988, open: 17990, high: 18050.25, low: 17950, volume: null, turnover: null, lastSession: '2026-11-20', phase: 'closed', quoteStatus: 'delayed' } });
+const localPage = (id, quote, over = {}) => screen({ route: { screen: 'markets', id }, all: null, quotes: quote ? { [id]: quote } : {}, ...over }).html;
+const factsOf = html => [...html.matchAll(/<dt>([^<]+)<\/dt><dd>([^<]+)<\/dd>/g)].map(m => [m[1], m[2]]);
+
+test("a Hong Kong share's page: its price in HK$, the eight facts, its code and local name, Hand to gravit and no star", () => {
+  const route = R.nav(emptyState(), { screen: 'markets', id: 'hk:00700' }).route;
+  assert.deepEqual(route, { screen: 'markets', id: 'hk:00700' }, 'a local key opens its page as it is');
+  const ranked = R.rankLoaded(R.rankLoading(onRegion('stocks', 'hk'), { sort: 'volume', query: HK_QUERY }), { sort: 'volume', query: HK_QUERY, data: HK_RANK, at: NOW });
+  const s = R.quotesUpdated(R.nav(ranked, { screen: 'markets', id: 'hk:00700' }), { quotes: { 'hk:00700': TENCENT_Q }, connection: 'polling' });
+  const html = renderMarketsScreen(s, NOW);
+  assert.equal(marketPage('hk:00700', s, NOW), html);
+  assert.match(html, /<h1 class="head-title">Tencent<\/h1><span class="mk-sub">Hong Kong · 00700 · 騰訊控股<\/span>/);
+  assert.match(html, /<span class="mk-big">HK\$400\.00<\/span>/);
+  assert.deepEqual(factsOf(html), [['Previous close', 'HK$395.00'], ['Open', 'HK$396.00'], ['High', 'HK$402.40'], ['Low', 'HK$394.20'],
+    ['Volume', '18.2M shares'], ['Turnover', 'HK$7.3B'], ['Session', 'Lunch break'], ['Source', 'Tencent']]);
+  assert.match(html, /aria-label="Price history"/);
+  assert.match(html, /data-action="handToGravit" data-id="hk:00700"/);
+  assert.doesNotMatch(html, /toggleWatch|openTicket|You hold|Across venues|Limit up|P\/E/);
+  // reached cold, before any quote: its code alone, every fact —
+  const cold = localPage('hk:00700', null);
+  assert.match(cold, /<h1 class="head-title">00700<\/h1>/);
+  assert.ok(factsOf(cold).every(([, v]) => v === '—'), factsOf(cold).join());
+});
+
+test("a Korean share's price prints with no decimals; an index's level has no currency sign and no share facts", () => {
+  const kr = localPage('kr:005930', SAMSUNG_Q);
+  assert.match(kr, /<span class="mk-big">₩71,500<\/span>/);
+  assert.deepEqual(factsOf(kr), [['Previous close', '₩72,000'], ['Open', '₩71,800'], ['High', '₩72,100'], ['Low', '₩71,200'],
+    ['Volume', '9.1M shares'], ['Turnover', '₩1.2T'], ['Session', 'Open'], ['Source', 'Naver · 15 min delayed']]);
+  assert.match(kr, /<span class="mk-sub">Korea · 005930<\/span>/);
+  const dax = localPage('ix:eu:dax', DAX_Q);
+  assert.match(dax, /<h1 class="head-title">DAX<\/h1><span class="mk-sub">Index · Europe<\/span>/);
+  assert.match(dax, /<span class="mk-big">18,000\.50<\/span>/);
+  assert.deepEqual(factsOf(dax), [['Previous close', '17,988.00'], ['Open', '17,990.00'], ['High', '18,050.25'], ['Low', '17,950.00'],
+    ['Session', 'Closed'], ['Source', 'Naver · 15 min delayed']]);
+  assert.doesNotMatch(dax, /\$|₩|Turnover|Volume/);
+  // a Taiwanese share's price in NT$
+  const tw = localPage('tw:2330', localQuote('tw', '2330', { symbol: '2330', name: 'TSMC', price: 1025, change24h: 10, changePct24h: 0.99, quoteAt: '2026-11-21T03:00:00Z', quoteFrom: 'TWSE', currency: 'TWD', local: HK_FACTS }));
+  assert.match(tw, /<span class="mk-big">NT\$1,025\.00<\/span>/);
+});
+
+test("a local page's price history: a refusal's sentence in the chart area; 1D and 5D the sessions, longer the closes in its currency", () => {
+  const route = { screen: 'markets', id: 'hk:00700' };
+  const refused = screen({ route, all: null, quotes: { 'hk:00700': TENCENT_Q } }).s;
+  const failed = renderMarketsScreen(R.candlesFailed(R.candlesLoading(refused, { id: 'hk:00700', range: '1D' }), { id: 'hk:00700', range: '1D', at: NOW, message: 'Tencent has no minute chart for this share' }), NOW);
+  assert.match(section(failed, 'Price history'), /<p class="mk-note">Tencent has no minute chart for this share<\/p>/);
+  assert.match(section(failed, 'Price history'), /data-action="setRange" data-value="1D"[^>]*data-id="hk:00700"|data-id="hk:00700"[^>]*data-action="setRange"/);
+  const session = (date, n = 331) => ({ date, prec: 395, price: Array.from({ length: n }, (_, i) => 395 + (i % 9)), amount: Array.from({ length: n }, () => 1e6) });
+  const one = renderMarketsScreen(R.candlesLoaded(refused, { id: 'hk:00700', range: '1D', at: NOW, data: { ok: true, range: '1D', sessions: [session('2026-11-21', 120)] } }), NOW);
+  assert.match(section(one, 'Price history'), /class="mk-chart"[\s\S]*HK\$395\.00/);
+  const m1 = R.setRange(refused, { id: 'hk:00700', range: '1M' });
+  const month = renderMarketsScreen(R.candlesLoaded(m1, { id: 'hk:00700', range: '1M', at: NOW,
+    data: { ok: true, range: '1M', candles: [{ t: Date.parse('2026-11-19T07:00:00Z'), c: 390 }, { t: Date.parse('2026-11-20T07:00:00Z'), c: 395 }] } }), NOW);
+  assert.match(section(month, 'Price history'), /class="mk-chart"[\s\S]*<span>2026-11-20<\/span>/);
+  assert.match(section(month, 'Price history'), /HK\$395\.00/);
+});
+
+test("a search's Hong Kong and Korean hits are listed beside the A shares, each drawn as its region's share, its price in its currency", () => {
+  const hk = { key: 'hk:00700', kind: 'share', name: 'Tencent', nameLocal: '騰訊控股', base: '00700', currency: 'HKD', price: 400, changePct24h: 1.27, quoteFrom: 'Tencent', tabs: ['hk'], at: [] };
+  const kr = { key: 'kr:005930', kind: 'share', name: '삼성전자', base: '005930', currency: 'KRW', price: 71500, changePct24h: -0.69, quoteFrom: 'Naver', tabs: ['kr'], at: [] };
+  const body = fx('explore-search-china');
+  body.items.push(hk, kr);
+  const { s, html } = screen({ q: 'te', results: body });
+  const s2 = R.hitQuotesLoaded(s, { quotes: { 'hk:00700': { price: 400, change_pct: 1.27 }, 'kr:005930': { price: 71500, change_pct: -0.69 } } });
+  const drawn = renderMarketsScreen(s2, NOW);
+  assert.ok(rowIds(html).includes('cn:600519'));
+  assert.deepEqual(rowIds(drawn).filter(id => /^(hk|kr):/.test(id)), ['hk:00700', 'kr:005930']);
+  assert.match(rowOf(drawn, 'hk:00700'), /<b>Tencent<\/b><span class="mk-sub"><span class="mk-tag">Stocks<\/span> 00700 · 騰訊控股<\/span>/);
+  assert.equal(cells(rowOf(drawn, 'hk:00700'))[2], 'HK$400.00');
+  assert.equal(cells(rowOf(drawn, 'kr:005930'))[2], '₩71,500');
+  assert.match(rowOf(drawn, 'hk:00700'), /data-action="openMarket" data-id="hk:00700"/);
+  assert.doesNotMatch(rowOf(drawn, 'hk:00700'), /mk-star/, 'no star on a Hong Kong share');
+});
+
+test("a region's own table: Change and Turnover for its shares, Level, Change and Change % for its indices; its source named when it fails", () => {
+  const hk = renderMarketsScreen(R.rankLoaded(R.rankLoading(onRegion('stocks', 'hk'), { sort: 'volume', query: HK_QUERY }), { sort: 'volume', query: HK_QUERY, data: HK_RANK, at: NOW }), NOW);
+  assert.match(hk, /<th scope="col" class="r">Price<\/th><th scope="col" class="r mk-c-chg">Change<\/th><th scope="col" class="r mk-c-vol">Turnover<\/th>/);
+  const ix = renderMarketsScreen(R.rankLoaded(R.rankLoading(onRegion('indices', 'eu'), { sort: 'volume', query: EU_QUERY }), { sort: 'volume', query: EU_QUERY, data: EU_RANK, at: NOW }), NOW);
+  assert.match(ix, /<th scope="col" class="r">Level<\/th><th scope="col" class="r mk-c-chg">Change<\/th><th scope="col" class="r mk-c-vol">Change %<\/th>/);
+  const [, level, change, pct] = cells(rowOf(ix, 'ix:eu:dax'));
+  assert.deepEqual([level, text(change), text(pct)], ['18,000.50', '+12.50', '▲up 0.07%']);
+  // a failed read before any answer: the source named, no Back to the main sources
+  const down = renderMarketsScreen(R.rankFailed(R.rankLoading(onRegion('stocks', 'kr'), { sort: 'volume', query: KR_QUERY }), { sort: 'volume', query: KR_QUERY, at: NOW }), NOW);
+  assert.match(down, /<p class="mk-empty">Naver is not answering: Korean shares cannot be read now<\/p>/);
+  assert.doesNotMatch(down, /mkMain|Back to the main sources/);
+  const ixDown = renderMarketsScreen(R.rankFailed(R.rankLoading(onRegion('indices', 'eu'), { sort: 'volume', query: EU_QUERY }), { sort: 'volume', query: EU_QUERY, at: NOW }), NOW);
+  assert.match(ixDown, /<p class="mk-empty">The index sources are not answering: the indices cannot be read now<\/p>/);
+  // an answer with no rows: none, said once, no key
+  const none = renderMarketsScreen(R.rankLoaded(R.rankLoading(onRegion('stocks', 'hk'), { sort: 'volume', query: HK_QUERY }), { sort: 'volume', query: HK_QUERY, data: { ...HK_RANK, items: [] }, at: NOW }), NOW);
+  assert.match(none, /<p class="mk-empty">No markets<\/p>/);
+  assert.doesNotMatch(none, /mkMain/);
+  // the session's line above the table, in the region's own words
+  const closed = renderMarketsScreen(R.rankLoaded(R.rankLoading(onRegion('stocks', 'hk'), { sort: 'volume', query: HK_QUERY }), { sort: 'volume', query: HK_QUERY, data: { ...HK_RANK, session: { phase: 'closed', lastSession: '2026-11-20' } }, at: NOW }), NOW);
+  assert.match(closed, /<p class="mk-note">Closed · last session 11-20<\/p>/);
+  assert.doesNotMatch(closed, /Beijing/);
+});
+
+test("every word of a local page and table is in the Chinese table", () => {
+  const zh = f => withTable(ZH, f);
+  const page = zh(() => localPage('hk:00700', TENCENT_Q));
+  assert.match(page, /港币|HK\$/);
+  for (const [label] of zh(() => factsOf(localPage('hk:00700', TENCENT_Q)))) assert.match(label, CJK, label);
+  const down = zh(() => renderMarketsScreen(R.rankFailed(R.rankLoading(onRegion('stocks', 'kr'), { sort: 'volume', query: KR_QUERY }), { sort: 'volume', query: KR_QUERY, at: NOW }), NOW));
+  assert.match(down, /Naver/);
+  assert.match(text(down.match(/<p class="mk-empty">[^<]*<\/p>/)?.[0] ?? ''), CJK);
+});
+
+test("a search hit's source keeps its declared delay, and a hit naming no currency is priced in its venue's", () => {
+  const kr = { key: 'kr:005930', kind: 'share', name: '삼성전자', base: '005930', price: 71500, changePct24h: -0.69, quoteFrom: 'Naver · 15 min delayed', tabs: ['kr'], at: [] };
+  const tw = { key: 'tw:2330', kind: 'share', name: 'TSMC', base: '2330', currency: 'TWD', price: 1025, changePct24h: 0.99, tabs: ['tw'], at: [] };
+  const body = { ...fx('explore-search-china'), items: [...fx('explore-search-china').items, kr, tw] };
+  const html = screen({ q: 'sa', results: body }).html;
+  const row = cells(rowOf(html, 'kr:005930'));
+  assert.equal(row[2], '₩71,500', 'no currency named: the won, the venue’s');
+  assert.equal(text(row.at(-1)), 'Naver · 15 min delayed', 'the hit’s own words, its delay in its own figure');
+  assert.equal(text(cells(rowOf(html, 'tw:2330')).at(-1)), 'TWSE', 'a hit naming no source: its venue’s name alone');
+});
+
+test("a local page says under its price when the market is not answering, or its source fails", () => {
+  const route = { screen: 'markets', id: 'hk:00700' };
+  const base = screen({ route, all: null, quotes: { 'hk:00700': TENCENT_Q } }).s;
+  assert.doesNotMatch(renderMarketsScreen(base, NOW), /mk-asof/, 'answering: nothing said');
+  const stale = renderMarketsScreen(R.quotesUpdated(base, { quotes: { 'hk:00700': TENCENT_Q }, connection: 'stale' }), NOW);
+  assert.match(stale, /<p class="mk-asof">The market is not answering · as last read<\/p>/);
+  const said = renderMarketsScreen(R.localStatusUpdated(base, { venue: 'hk', status: { state: 'unavailable', said: '', notAnswering: true } }), NOW);
+  assert.match(said, /<p class="mk-asof">The market is not answering · as last read<\/p>/);
+  const down = renderMarketsScreen(R.localStatusUpdated(base, { venue: 'hk', status: { state: 'unavailable', said: '' } }), NOW);
+  assert.match(down, /<p class="mk-asof">Tencent is not answering: Hong Kong shares cannot be read now<\/p>/);
+  const own = renderMarketsScreen(R.localStatusUpdated(base, { venue: 'hk', status: { state: 'unavailable', said: 'Tencent refused the quote' } }), NOW);
+  assert.match(own, /<p class="mk-asof">Tencent refused the quote<\/p>/);
+  // another venue's trouble is not this page's
+  assert.doesNotMatch(renderMarketsScreen(R.localStatusUpdated(base, { venue: 'kr', status: { state: 'unavailable', said: '' } }), NOW), /mk-asof/);
+});
+
+test("a US index's 1M closes are drawn on their own session dates, whichever source stamped them", () => {
+  const route = { screen: 'markets', id: 'ix:us:spx' };
+  const spx = localQuote('ix', 'us:spx', { symbol: 'us:spx', name: 'S&P 500', price: 5900.1, change24h: 10, changePct24h: 0.17, quoteAt: '2026-11-20T21:00:00Z', quoteFrom: 'Naver',
+    local: { prevClose: 5890.1, open: 5891, high: 5910, low: 5880, volume: null, turnover: null, lastSession: '2026-11-20', phase: 'closed', quoteStatus: 'unsaid' } });
+  const s = R.setRange(screen({ route, all: null, quotes: { 'ix:us:spx': spx } }).s, { id: 'ix:us:spx', range: '1M' });
+  // Eastmoney's bars: the US session's date at 15:00 Beijing (07:00Z, the night before New York's close of that date)
+  const em = renderMarketsScreen(R.candlesLoaded(s, { id: 'ix:us:spx', range: '1M', at: NOW,
+    data: { ok: true, range: '1M', candles: [{ t: Date.parse('2026-11-19T15:00:00+08:00'), c: 5880 }, { t: Date.parse('2026-11-20T15:00:00+08:00'), c: 5900.1 }] } }), NOW);
+  assert.match(section(em, 'Price history'), /<span>2026-11-19<\/span>[\s\S]*<span>2026-11-20<\/span>/);
+  // Naver's bars: the session's local date at 15:30 UTC+9
+  const naver = renderMarketsScreen(R.candlesLoaded(s, { id: 'ix:us:spx', range: '1M', at: NOW,
+    data: { ok: true, range: '1M', candles: [{ t: Date.parse('2026-11-19T15:30:00+09:00'), c: 5880 }, { t: Date.parse('2026-11-20T15:30:00+09:00'), c: 5900.1 }] } }), NOW);
+  assert.match(section(naver, 'Price history'), /<span>2026-11-19<\/span>[\s\S]*<span>2026-11-20<\/span>/);
+  assert.doesNotMatch(section(naver, 'Price history'), /2026-11-21/);
+  assert.match(section(naver, 'Price history'), /5,900\.10/);
+  assert.doesNotMatch(section(naver, 'Price history'), /\$/);
+});
+
+
+// ---- the option chains (spec 2026-11-22 §5.4)
+
+// a tab on Options with its read answered (market-view.js exploreQueryOf's query, the market's alone)
+const optionsTab = (tab, body) => {
+  const s = R.setMarketsForm(R.setMarketsTab(R.nav(emptyState(), { screen: 'markets', id: null }), tab), 'option');
+  return R.exploreLoaded(s, { tab, data: body, at: NOW, query: exploreQueryOf(s.markets) });
+};
+const headsOf = html => [...html.matchAll(/<th scope="col"[^>]*>([\s\S]*?)<\/th>/g)].map(m => text(m[1]));
+
+test('an options view: a row an underlying with its price and change, nearest expiry, volume, open interest, ATM IV and source; no star', () => {
+  const html = renderMarketsScreen(optionsTab('crypto', cryptoOptionsList()), NOW);
+  assert.deepEqual(headsOf(html), ['Underlying', 'Price', 'Nearest expiry', 'Volume', 'Open interest', 'ATM IV', 'Source']);
+  assert.deepEqual(rowIds(html), ['opt:BTC', 'opt:ETH', 'opt:HYPE'], "the market's order");
+  const btc = cells(rowOf(html, 'opt:BTC'));
+  assert.equal(btc.length, 7, 'no star column');
+  assert.match(btc[0], /data-action="openMarket" data-id="opt:BTC"/);
+  assert.match(text(btc[0]), /BTC options/);
+  assert.match(text(btc[0]), /Deribit · OKX/);
+  assert.match(text(btc[1]), /\$60,487\.12/);
+  assert.match(text(btc[1]), /1\.84%/);
+  assert.deepEqual(btc.slice(2).map(text), ['Nov 23', '$129.5M', '412.3k BTC', '41.2%', 'Deribit']);
+  // OKX's row: no dollars given, so its volume is contracts; no IV given is —
+  assert.deepEqual(cells(rowOf(html, 'opt:HYPE')).slice(2, 6).map(text), ['Nov 28', '1.2k contracts', '9.8k HYPE', '—']);
+  assert.doesNotMatch(html, /mk-star/);
+  // the market's notes under the rows, in its words
+  assert.match(html, /<p class="mk-note">Crypto options: Deribit&#39;s figures where Deribit lists the coin/);
+});
+
+test("an options view with no rows yet still says the market's notes: the list read in part", () => {
+  const html = renderMarketsScreen(optionsTab('stocks', usOptionsList({ items: [], notes: ['US options: 0 of 10 read'], stale: true })), NOW);
+  assert.match(html, /<p class="mk-note">US options: 0 of 10 read<\/p>/);
+  assert.match(html, /<p class="mk-note">As of the last read<\/p>/);
+});
+
+test('a US options view: contracts, the nearest expiry said on each row, the list read in part said under it', () => {
+  const html = renderMarketsScreen(optionsTab('stocks', usOptionsList()), NOW);
+  const nvda = cells(rowOf(html, 'opt:NVDA'));
+  assert.match(text(nvda[0]), /Nasdaq · nearest expiry/);
+  assert.deepEqual(nvda.slice(2).map(text), ['Nov 28', '1.3M contracts', '3.4M contracts', '—', 'Cboe · 15 min delayed']);
+  // a row the US line did not price: no price, no change
+  assert.equal(text(cells(rowOf(html, 'opt:SPY'))[1]).trim().startsWith('—'), true);
+  assert.match(html, /<p class="mk-note">US options: 3 of 10 read<\/p>/);
+  // a source that did not answer is said under the rows it left
+  const down = renderMarketsScreen(optionsTab('stocks', usOptionsList({ missing: [{ venue: 'nasdaq', venueName: 'Nasdaq', why: 'Nasdaq refused this address' }] })), NOW);
+  assert.match(down, /<p class="mk-note">Nasdaq refused this address<\/p>/);
+  // in Chinese, the heads and the row's words
+  const zh = withTable(ZH, () => renderMarketsScreen(optionsTab('stocks', usOptionsList()), NOW));
+  assert.deepEqual(headsOf(zh), ['标的', '价格', '最近到期', '成交量', '未平仓量', '平值隐含波动率', '来源']);
+  assert.match(zh, /NVDA 期权/);
+  assert.match(zh, /纳斯达克 · 最近到期日/);
+});
+
+// a chain's page with the chain read for `query` answered (`chain`), or failed with the market's sentence
+const chainPage = (id, { list = null, tab = 'crypto', chain = null, refusal = null, pick = null } = {}) => {
+  let s = list ? optionsTab(tab, list) : R.nav(emptyState(), { screen: 'markets', id: null });
+  s = R.nav(s, { screen: 'markets', id });
+  if (pick) s = R.chainPicked(s, pick);
+  const view = s.markets;
+  const u = id.slice(4);
+  const { chainQueryOf } = MV;
+  const query = chainQueryOf(view, id);
+  s = R.chainLoading(s, { query });
+  if (chain) s = R.chainLoaded(s, { query, data: optionChainOf({ ok: true, value: chain }), at: NOW });
+  if (refusal) s = R.chainFailed(s, { query, at: NOW, message: refusal });
+  return { s, query, u, html: renderMarketsScreen(s, NOW) };
+};
+
+test("a chain's page: the expiry tabs, the venue switch, calls | strike | puts, the ATM strike marked and the money shaded", () => {
+  const { html, query } = chainPage('opt:BTC', { list: cryptoOptionsList(), chain: btcChain() });
+  assert.equal(query, 'underlying=BTC&venue=deribit', 'Deribit first for a coin it lists, the nearest expiry');
+  assert.match(html, /<h1 class="head-title">BTC options<\/h1>/);
+  assert.match(html, /<span class="mk-big">\$60,487\.12<\/span>/);
+  assert.match(html, /<p class="mk-asof">Deribit<\/p>/);
+  // the venue switch, Deribit pressed; the expiry tabs, the nearest pressed
+  assert.match(html, /data-action="optVenue" data-value="deribit" data-id="opt:BTC">Deribit</);
+  assert.match(html, /aria-pressed="false" data-action="optVenue" data-value="okx" data-id="opt:BTC">OKX</);
+  const tabs = [...html.matchAll(/aria-pressed="(true|false)" data-action="optExpiry" data-value="([^"]+)"[^>]*>([^<]+)</g)].map(m => [m[2], m[3], m[1]]);
+  assert.deepEqual(tabs, [['2026-11-23', 'Nov 23', 'true'], ['2026-11-24', 'Nov 24', 'false'], ['2026-11-28', 'Nov 28', 'false'], ['2026-12-26', 'Dec 26', 'false'], ['2027-03-26', 'Mar 26', 'false']]);
+  // the table: two sides of seven and the strike between
+  const chain = html.match(/<table class="mk-t mk-chain">[\s\S]*?<\/table>/)[0];
+  assert.match(chain, />Calls<\/th>[\s\S]*>Strike<\/th>[\s\S]*>Puts<\/th>/);
+  const rows = [...chain.matchAll(/<tr( class="mk-atm")?>(<td[\s\S]*?)<\/tr>/g)];
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map(r => Boolean(r[1])), [false, true, false], 'the ATM strike, 60,000, marked');
+  assert.match(rows[1][2], /▸ <\/span>60,000<span aria-hidden="true"> ◂<\/span><span class="sr-only"> at the money/);
+  const tds = r => [...r.matchAll(/<td class="([^"]*)">([\s\S]*?)<\/td>/g)].map(m => [m[1], m[2]]);
+  const k58 = tds(rows[0][2]), k62 = tds(rows[2][2]);
+  assert.equal(k58.length, 14);
+  assert.ok(k58.slice(0, 7).every(([c]) => c.includes('mk-itm')), 'a call below the price is in the money');
+  assert.ok(k58.slice(7).every(([c]) => !c.includes('mk-itm')), 'a put below it is not');
+  assert.ok(k62.slice(7).every(([c]) => c.includes('mk-itm')), 'a put above it is');
+  // a crypto leg: its coin price, its dollars under it; its change a percent; its IV; a last the source gave none of is —
+  assert.equal(text(k58[0][1]), `0.0405$${(0.0405 * 60487.12).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`);
+  assert.match(k58[3][1], /class="up">\+3\.20%</);
+  assert.equal(text(k58[6][1]), '41.5%');
+  assert.equal(text(k58[9][1]), '—');
+  assert.match(html, /<p class="mk-note">Prices in BTC, US dollars under each<\/p>/);
+  assert.doesNotMatch(html, /As of the last read/);
+  // the proxy re-serving the chain it kept: said as last read, the strikes kept
+  const { s } = chainPage('opt:BTC', { list: cryptoOptionsList(), chain: btcChain() });
+  const kept = R.chainLoaded(s, { query: s.markets.chain.query, data: { ...s.markets.chain.data, stale: true }, at: NOW });
+  assert.match(renderMarketsScreen(kept, NOW), /<p class="mk-note">As of the last read<\/p>[\s\S]*mk-chain"/);
+});
+
+test("a US chain's page: Nasdaq, no venue switch, dollars and the change in dollars, no IV, its last trade under the price", () => {
+  const { html, query } = chainPage('opt:AAPL', { list: usOptionsList(), tab: 'stocks', chain: aaplChain() });
+  assert.equal(query, 'underlying=AAPL&venue=nasdaq');
+  assert.doesNotMatch(html, /optVenue/);
+  assert.match(html, /<p class="mk-asof">Nasdaq · LAST TRADE: \$342\.56 \(AS OF NOV 20, 2026\)<\/p>/);
+  const chain = html.match(/<table class="mk-t mk-chain">[\s\S]*?<\/table>/)[0];
+  assert.match(chain, /<td class="r mk-itm">\$5\.10<\/td>/, 'a dollar price, no dollars under it');
+  assert.match(chain, /class="up">\+\$0\.45</);
+  assert.doesNotMatch(html, /Prices in/);
+  // ATM 345 against 342.56: the 345 put is in the money, the 340 call is
+  assert.match(chain, /<tr class="mk-atm">/);  // the day change beside Nasdaq's last trade would be the US stocks line's: none drawn
+  assert.doesNotMatch(html, /mk-basis">24h/);
+  assert.equal(MV.optionPageOf(chainPage('opt:AAPL', { list: usOptionsList(), tab: 'stocks', chain: aaplChain() }).s.markets, 'opt:AAPL').changePct, null);
+});
+
+test("a crypto chain's money is shaded at the expiry's own underlying price, the one its ATM strike was read at", () => {
+  // the index 60,487 but the expiry's price 59,000: the 60,000 call is out of the money and the 60,000 put in it
+  const { html } = chainPage('opt:BTC', { list: cryptoOptionsList(), chain: { ...btcChain(), expiryPrice: 59000 } });
+  const chain = html.match(/<table class="mk-t mk-chain">[\s\S]*?<\/table>/)[0];
+  const rows = [...chain.matchAll(/<tr( class="mk-atm")?>(<td[\s\S]*?)<\/tr>/g)];
+  const tds = r => [...r.matchAll(/<td class="([^"]*)">/g)].map(m => m[1]);
+  const k60 = tds(rows[1][2]);
+  assert.ok(k60.slice(0, 7).every(c => !c.includes('mk-itm')), 'the 60,000 call above 59,000');
+  assert.ok(k60.slice(7).every(c => c.includes('mk-itm')), 'the 60,000 put above 59,000');
+  // the change beside a coin's price is its own row's
+  assert.match(html, /mk-basis">24h/);
+});
+
+test("a ticker Nasdaq lists no options for: the market's sentence in place of the table, never a table that looks loading", () => {
+  const { html } = chainPage('opt:BRK.A', { refusal: NO_OPTIONS });
+  assert.match(html, /<h1 class="head-title">BRK\.A options<\/h1>/);
+  assert.match(html, new RegExp(`<p class="mk-empty">${NO_OPTIONS.replace('.', '\\.')}</p>`));
+  assert.doesNotMatch(html, /mk-chain"/);
+  assert.doesNotMatch(html, /Loading/);
+  // before it answers: Loading…
+  assert.match(chainPage('opt:BRK.A').html, /<p class="mk-empty">Loading…<\/p>/);
+});
+
+test("an expiry or a venue picked: the kept chain of another is not drawn as this one's", () => {
+  const { s } = chainPage('opt:BTC', { list: cryptoOptionsList(), chain: btcChain() });
+  const picked = R.chainPicked(s, { underlying: 'BTC', expiry: '2026-11-28' });
+  const query = MV.chainQueryOf(picked.markets, 'opt:BTC');
+  assert.equal(query, 'underlying=BTC&venue=deribit&expiry=2026-11-28');
+  const asking = R.chainLoading(picked, { query });
+  const html = renderMarketsScreen(asking, NOW);
+  assert.doesNotMatch(html, /mk-chain"/, "Nov 23's strikes are not drawn under Nov 28");
+  assert.match(html, /<p class="mk-empty">Loading…<\/p>/);
+  // a late answer for the expiry left behind lands nowhere
+  const late = R.chainLoaded(asking, { query: 'underlying=BTC&venue=deribit', data: optionChainOf({ ok: true, value: btcChain() }), at: NOW });
+  assert.equal(late, asking);
+  assert.equal(R.chainFailed(asking, { query: 'underlying=BTC&venue=deribit', at: NOW, message: 'x' }), asking);
+  // OKX picked: the expiry goes back to OKX's nearest
+  const okx = R.chainPicked(picked, { underlying: 'BTC', venue: 'okx' });
+  assert.equal(MV.chainQueryOf(okx.markets, 'opt:BTC'), 'underlying=BTC&venue=okx');
+  // a coin OKX alone lists: OKX, no switch
+  assert.equal(MV.chainQueryOf(chainPage('opt:HYPE', { list: cryptoOptionsList() }).s.markets, 'opt:HYPE'), 'underlying=HYPE&venue=okx');
+  assert.doesNotMatch(chainPage('opt:HYPE', { list: cryptoOptionsList(), chain: { ...btcChain(), underlying: 'HYPE', venue: 'okx' } }).html, /optVenue/);
+  // a deep link with no row: a coin at Deribit, anything else at Nasdaq
+  assert.equal(MV.chainQueryOf(emptyState().markets, 'opt:ETH'), 'underlying=ETH&venue=deribit');
+  assert.equal(MV.chainQueryOf(emptyState().markets, 'opt:TSLA'), 'underlying=TSLA&venue=nasdaq');
+  // leaving the page drops the chain and the picks
+  const left = R.chainDropped(okx);
+  assert.deepEqual([left.markets.chain.query, left.markets.chainPick], [null, null]);
+});
+
+test("a US share's page carries Options, to its chain's page; a coin's does not", () => {
+  const aapl = screen({ route: { screen: 'markets', id: 'stock:AAPL' }, account: true }).html;
+  assert.match(aapl, /<a class="btn" href="#\/markets\/opt:AAPL">Options<\/a>/);
+  assert.doesNotMatch(screen({ route: { screen: 'markets', id: 'coin:BTC' }, account: true }).html, /#\/markets\/opt:/);
+  // a US ticker spelled as a coin the market reads options on (a fund's stock:BTC) would open the coin's chain: none
+  const named = base => ({ ...itemOf(fx('explore-all'), 'stock:AAPL'), key: `stock:${base}`, base, name: `${base} Trust` });
+  const all = { ...fx('explore-all'), items: [...fx('explore-all').items, ...['BTC', 'ETH', 'SOL', 'GLD'].map(named)] };
+  for (const id of ['stock:BTC', 'stock:ETH', 'stock:SOL']) assert.doesNotMatch(screen({ route: { screen: 'markets', id }, all, account: true }).html, /#\/markets\/opt:/, id);
+  assert.match(screen({ route: { screen: 'markets', id: 'stock:GLD' }, all, account: true }).html, /href="#\/markets\/opt:GLD">Options</, 'any other ticker has it');
+  assert.match(withTable(ZH, () => screen({ route: { screen: 'markets', id: 'stock:AAPL' }, account: true }).html), /href="#\/markets\/opt:AAPL">期权<\/a>/);
+  // the route keeps the chain's key
+  assert.equal(R.nav(emptyState(), { screen: 'markets', id: 'opt:AAPL' }).route.id, 'opt:AAPL');
+});
+
+test('a search lists the option rows the market found for it, each named Options, opening its chain', () => {
+  let s = R.setMarketsQuery(R.setMarketsTab(R.nav(emptyState(), { screen: 'markets', id: null }), 'stocks'), 'nvda');
+  s = R.resultsLoaded(s, { data: { ...fx('explore-all'), items: [itemOf(fx('explore-all'), 'stock:NVDA')] }, at: NOW });
+  s = R.optionHitsLoaded(s, { q: 'nvda', asset: 'stocks', data: { ...usOptionsList(), items: usOptionsList().items.filter(i => i.base === 'NVDA') } });
+  const html = renderMarketsScreen(s, NOW);
+  assert.deepEqual(rowIds(html), ['stock:NVDA', 'opt:NVDA']);
+  assert.match(rowOf(html, 'opt:NVDA'), /data-action="openMarket" data-id="opt:NVDA"/);
+  assert.match(text(rowOf(html, 'opt:NVDA')), /NVDA options/);
+  assert.match(rowOf(html, 'opt:NVDA'), /<span class="mk-tag">Options<\/span>/);
+  // hits for another query are not this one's
+  assert.ok(!rowIds(renderMarketsScreen(R.setMarketsQuery(s, 'nvd'), NOW)).includes('opt:NVDA'));
+});
+
+test("an expiry picked whose read fails: the tabs and the venue switch stay, the strikes give way to the sentence, the old expiry can be picked again", () => {
+  const { s } = chainPage('opt:BTC', { list: cryptoOptionsList(), chain: btcChain() });
+  const picked = R.chainPicked(s, { underlying: 'BTC', expiry: '2026-11-28' });
+  const query = MV.chainQueryOf(picked.markets, 'opt:BTC');
+  const tabsOf = html => [...html.matchAll(/aria-pressed="(true|false)" data-action="optExpiry" data-value="([^"]+)"/g)].map(m => [m[2], m[1]]);
+  const asking = renderMarketsScreen(R.chainLoading(picked, { query }), NOW);
+  assert.equal(tabsOf(asking).length, 5, 'the tabs while Nov 28 is read');
+  assert.deepEqual(tabsOf(asking).find(([e]) => e === '2026-11-28'), ['2026-11-28', 'true']);
+  assert.match(asking, /data-action="optVenue"/);
+  assert.match(asking, /<p class="mk-empty">Loading…<\/p>/);
+  const failed = renderMarketsScreen(R.chainFailed(R.chainLoading(picked, { query }), { query, at: NOW, message: 'Deribit is paused for 15 minutes' }), NOW);
+  assert.equal(tabsOf(failed).length, 5, 'the tabs after it failed');
+  assert.match(failed, /data-action="optVenue"/);
+  assert.match(failed, /<p class="mk-empty">Deribit is paused for 15 minutes<\/p>/);
+  assert.doesNotMatch(failed, /mk-chain"/);
+  assert.match(failed, /<span class="mk-big">\$60,487\.12<\/span>/, "the price kept from the venue's last chain");
+  // Nov 23 picked again: its chain, kept, is drawn at once
+  const back = R.chainPicked(R.chainFailed(R.chainLoading(picked, { query }), { query, at: NOW, message: 'x' }), { underlying: 'BTC', expiry: '2026-11-23' });
+  assert.match(renderMarketsScreen(back, NOW), /mk-chain"/);
+});
+
+test('a USDC-settled leg is dollar-priced: no dollars under it, no coin note; a missing IV is —', () => {
+  const linear = btcChain();
+  linear.underlying = 'SOL';
+  for (const k of linear.strikes) for (const l of [k.call, k.put]) { l.unit = 'USDC'; l.bid *= 1000; l.ask *= 1000; }
+  linear.strikes[0].call.iv = undefined;
+  const { html } = chainPage('opt:SOL', { chain: linear });
+  const chain = html.match(/<table class="mk-t mk-chain">[\s\S]*?<\/table>/)[0];
+  assert.doesNotMatch(chain, /mk-usd/);
+  assert.doesNotMatch(html, /Prices in/);
+  assert.match(chain, /<td class="r mk-itm">\$40\.50<\/td>/, "in dollars, its mark");
+  const first = [...chain.matchAll(/<tr( class="mk-atm")?>(<td[\s\S]*?)<\/tr>/g)][0][2];
+  assert.equal(text([...first.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)][6][1]), '—');
+});
+
+// ── Compute (spec 2026-11-22-markets-compute §5): Ornn's indices, each price with its unit, and a page per index ──
+
+const { computeSpot, computeAll, computeEvents, h100Quote, deepseekQuote, h100History } = await import('./helpers/compute.js');
+const computeOn = (form, data) => {
+  let s = R.setMarketsTab(R.nav(emptyState(), { screen: 'markets', id: null }), 'compute');
+  if (form) s = R.setMarketsForm(s, form);
+  return data ? R.exploreLoaded(s, { tab: 'compute', data, at: NOW, query: exploreQueryOf(s.markets) }) : s;
+};
+
+test('Compute › Spot: each row its price and unit — "H100 SXM $2.89 /GPU·hr", "DeepSeek tokens $0.0338 /M tokens" — no star', () => {
+  const html = renderMarketsScreen(computeOn('spot', computeSpot()), NOW);
+  const said = id => { const [name, px] = cells(rowOf(html, id)); return `${name.match(/<b>([^<]*)<\/b>/)?.[1] ?? ''} ${text(px)}`; };
+  assert.equal(said('cmp:h100'), 'H100 SXM $2.89 /GPU·hr');
+  assert.equal(said('cmp:tok-deepseek'), 'DeepSeek tokens $0.0338 /M tokens');
+  assert.equal(text(cells(rowOf(html, 'cmp:tok-anthropic'))[1]), '$0.766 /M tokens');
+  assert.doesNotMatch(html, /mk-star|toggleWatch/, 'no watchlist star on an index');
+  assert.match(html, /data-action="openMarket" data-id="cmp:h100"/);
+  assert.match(html, /<th scope="col" class="r mk-c-chg">vs previous settle<\/th>/, 'the change is against the previous settle');
+  assert.equal(text(cells(rowOf(html, 'cmp:h100'))[2]), '▼down 1.03%');
+  assert.equal(text(cells(rowOf(html, 'cmp:h100'))[4]), 'Ornn · settle 2026-11-21');
+  assert.match(html, /<p class="mk-note">Compute: Ornn/, "the market's note under the rows");
+  assert.doesNotMatch(html, /data-value="closing"/);
+  // zh: the units in Chinese
+  const zh = withTable(ZH, () => renderMarketsScreen(computeOn('spot', computeSpot()), NOW));
+  assert.equal(text(cells(rowOf(zh, 'cmp:h100'))[1]), '$2.89 每 GPU·小时');
+  assert.equal(text(cells(rowOf(zh, 'cmp:tok-deepseek'))[1]), '$0.0338 每百万 token');
+});
+
+test('Compute with no form: the indices then a compute event; under Event the event row in cents', () => {
+  const html = renderMarketsScreen(computeOn('', computeAll()), NOW);
+  const ids = rowIds(html);
+  assert.equal(ids.length, 10);
+  assert.match(ids.at(-1), /^pm:0x/);
+  assert.match(rowOf(html, 'cmp:h100'), /<span class="mk-basis">vs previous settle<\/span>/, 'beside the events, each index says what its change is against');
+  const ev = renderMarketsScreen(computeOn('event', computeEvents()), NOW);
+  const [eventId] = rowIds(ev);
+  assert.match(text(rowOf(ev, eventId)), /Will the Ornn H100 Index hit \$2\.25/);
+  assert.ok(cells(rowOf(ev, eventId)).some(c => c === '14¢'), 'its price in cents');
+});
+
+const computePageState = (id, { quote = null, quoteFailed = null, candles = null, rows = true } = {}) => {
+  let s = R.nav(rows ? computeOn('spot', computeSpot()) : computeOn('spot'), { screen: 'markets', id });
+  if (quote) s = R.computeQuoteLoaded(s, { id, data: quote, at: NOW });
+  if (quoteFailed) s = R.computeQuoteFailed(R.computeQuoteLoading(s, { id }), { id, at: NOW, message: quoteFailed });
+  if (candles) s = R.candlesLoaded(R.candlesLoading(s, { id, range: candles.range }), { id, range: candles.range, data: candles, at: NOW });
+  return s;
+};
+
+test("an index's page: its settle with its unit and the change vs the previous settle, the facts, the GPU's current value, 1M and 3M", async () => {
+  const { computeQuoteOf } = await import('../../client/js/wire/compute.js');
+  const route = R.nav(emptyState(), { screen: 'markets', id: 'cmp:h100' }).route;
+  assert.deepEqual(route, { screen: 'markets', id: 'cmp:h100' }, 'an index key opens its page as it is');
+  const s = computePageState('cmp:h100', { quote: computeQuoteOf(h100Quote()), candles: h100History('3M') });
+  const html = renderMarketsScreen(s, NOW);
+  assert.equal(marketPage('cmp:h100', s, NOW), html);
+  assert.match(html, /<h1 class="head-title">H100 SXM<\/h1><span class="mk-sub">GPU rental index · Ornn<\/span>/);
+  assert.match(html, /<span class="mk-big">\$2\.89<\/span><span class="mk-unit">\/GPU·hr<\/span>/);
+  assert.match(html, /<span class="mk-basis">vs previous settle<\/span>/);
+  assert.match(html, /<p class="mk-asof">Ornn · settle 2026-11-21<\/p>/);
+  assert.deepEqual(factsOf(html).slice(0, 4), [['Latest settle', '$2.89 · 2026-11-21'], ['Previous settle', '$2.92'], ['30-day high', '$2.95'], ['30-day low', '$2.81']]);
+  assert.equal(factsOf(html)[4][0], 'Current value');
+  assert.match(factsOf(html)[4][1], /^\$2\.69 · /, 'the current value with its time');
+  assert.match(html, /class="mk-chart"/);
+  assert.match(html, /<p class="mk-note">Ornn&#39;s free history is three months<\/p>|<p class="mk-note">Ornn's free history is three months<\/p>/);
+  assert.match(html, /data-value="1M"/);
+  assert.match(html, /data-value="3M"/);
+  assert.doesNotMatch(html, /data-value="1D"|data-value="1Y"/, 'Ornn gives three months of daily settles');
+  assert.match(html, /data-action="handToGravit" data-id="cmp:h100"/);
+  assert.doesNotMatch(html, /toggleWatch|openTicket/);
+  // zh
+  const zh = withTable(ZH, () => renderMarketsScreen(s, NOW));
+  assert.match(zh, /<span class="mk-unit">每 GPU·小时<\/span>/);
+  assert.match(zh, /<p class="mk-asof">Ornn · 结算 2026-11-21<\/p>/);
+});
+
+test("the current value not answering: its sentence, the settle facts still drawn (Review Focus 5); a token's page has none", async () => {
+  const { computeQuoteOf } = await import('../../client/js/wire/compute.js');
+  const html = renderMarketsScreen(computePageState('cmp:h100', { quote: computeQuoteOf(h100Quote({ current: null })) }), NOW);
+  assert.match(html, /<p class="mk-note">Ornn&#39;s current value did not answer: the latest settle is shown<\/p>|<p class="mk-note">Ornn's current value did not answer: the latest settle is shown<\/p>/);
+  assert.deepEqual(factsOf(html), [['Latest settle', '$2.89 · 2026-11-21'], ['Previous settle', '$2.92'], ['30-day high', '$2.95'], ['30-day low', '$2.81']]);
+  const tok = renderMarketsScreen(computePageState('cmp:tok-deepseek', { quote: computeQuoteOf(deepseekQuote()) }), NOW);
+  assert.match(tok, /<span class="mk-big">\$0\.0338<\/span><span class="mk-unit">\/M tokens<\/span>/);
+  assert.match(tok, /<span class="mk-sub">Token price index · Ornn<\/span>/);
+  assert.deepEqual(factsOf(tok).map(([k]) => k), ['Latest settle', 'Previous settle', '30-day high', '30-day low']);
+  assert.doesNotMatch(tok, /Current value|did not answer|not answering/);
+  // reached cold: the row's price before the quote; with no row, its id
+  const cold = renderMarketsScreen(computePageState('cmp:h100'), NOW);
+  assert.match(cold, /<h1 class="head-title">H100 SXM<\/h1>/);
+  assert.match(cold, /<span class="mk-big">\$2\.89<\/span>/);
+  const none = renderMarketsScreen(computePageState('cmp:b300', { rows: false }), NOW);
+  assert.match(none, /<h1 class="head-title">B300<\/h1>/);
+  // the quote refused before any answer: the market's sentence
+  const refused = renderMarketsScreen(computePageState('cmp:h100', { quoteFailed: 'Ornn is not answering: its indices cannot be read now' }), NOW);
+  assert.match(refused, /<p class="mk-note">Ornn is not answering: its indices cannot be read now<\/p>/);
 });

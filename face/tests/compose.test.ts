@@ -30,7 +30,7 @@ test("compose.yml runs the face, the account and the market as three boxes, the 
   assert.match(c.services.market.healthcheck.test.join(" "), /4821\/api\/health/);
   assert.equal(c.services.market.environment.MARKET_BIND, "0.0.0.0");
   assert.equal(c.services.market.environment.MARKET_HOSTS, "market:4821");
-  assert.deepEqual(c.services.market.env_file, [{ path: ".env.ifind", required: false }]);
+  assert.deepEqual(c.services.market.env_file, [{ path: ".env.ifind", required: false }, { path: ".env.news", required: false }]);
   assert.equal(c.services.account.env_file, undefined);
   assert.equal(c.services.account.environment.PORTFOLIO_MARKET_URL, "http://market:4821");
   assert.equal(c.services.account.depends_on.market.condition, "service_healthy");
@@ -54,6 +54,10 @@ test("compose.yml runs the face, the account and the market as three boxes, the 
   assert.equal(c.services.agent.environment.FACE_AKSHARE_MCP_COMMAND, undefined);
   assert.deepEqual(c.services.agent.env_file, [{ path: ".env.deepseek", required: false }]);
   assert.ok(Object.keys(c.services.agent.environment).every(k => !k.startsWith("IFIND")));
+  // The news keys are the market's, from its own env_file alone: no box's environment names one.
+  for (const name of ["agent", "account", "market"]) {
+    assert.ok(Object.keys(c.services[name]!.environment ?? {}).every(k => !k.startsWith("NEWS_")), `the ${name} box's environment names no NEWS_ key`);
+  }
   const agentMounts = c.services.agent.volumes.map(String);
   // An allowlist of the tree at its own host path, never the root: compose runs at the repo
   // root, so `./<name>` is the repo's and `${PWD}` is the same directory as the shell sees it.
@@ -81,7 +85,21 @@ test("compose.yml runs the face, the account and the market as three boxes, the 
   assert.match(readFileSync(new URL("../docker-entrypoint.sh", import.meta.url), "utf8"), /for dir in \.\.\/face \.\.\/account \.\.\/market/);
   assert.ok(agentMounts.every(v => !v.includes("docker.sock") && !v.includes("account-home")));
   assert.ok(agentMounts.some(v => v.startsWith("face-modules:")) && agentMounts.some(v => v.startsWith("account-modules:")));
-  assert.deepEqual(Object.keys(c.volumes).sort(), ["account-home", "account-modules", "dsh-home", "face-modules", "market-modules", "seat-home"]);
+  assert.deepEqual(Object.keys(c.volumes).sort(), ["account-home", "account-modules", "dsh-home", "face-modules", "market-modules", "memory-home", "seat-home"]);
+});
+
+/* The memory's home in the docker mode (memory plan 1): a volume the agent box alone mounts, named to the face and
+ * to the memory's own door by GRAVIT_MEMORY_HOME. The operator makes the home inside the box; the face never does. */
+test("the memory's home is a volume of the agent box alone", async () => {
+  const c = load(await readFile(composeFile, "utf8")) as Compose;
+  assert.ok(c.services.agent.volumes.map(String).includes("memory-home:/memory-home"), "the agent box mounts memory-home at /memory-home");
+  assert.equal(c.services.agent.environment.GRAVIT_MEMORY_HOME, "/memory-home");
+  assert.ok("memory-home" in c.volumes, "the volume is declared with the others");
+  for (const name of ["account", "market"]) {
+    const service = c.services[name]!;
+    assert.ok((service.volumes ?? []).map(String).every((v) => !v.includes("memory-home")), `the ${name} box mounts no memory-home`);
+    assert.equal((service.environment ?? {}).GRAVIT_MEMORY_HOME, undefined, `the ${name} box is not told of the memory's home`);
+  }
 });
 
 test("the agent image and the account image carry no AKShare, the market image carries it at the pin", async () => {
@@ -96,7 +114,7 @@ test("the agent image and the account image carry no AKShare, the market image c
   assert.ok(marketFile.indexOf("uv tool install") < marketFile.indexOf("COPY package.json"), "the install layer comes before the source copy");
 });
 
-/* Gravit reads a PDF with Poppler's command-line tools (dsh UI port spec §5.6): the agent box installs
+/* gravit reads a PDF with Poppler's command-line tools (dsh UI port spec §5.6): the agent box installs
  * them from Debian, right after FROM, in one layer that drops the apt lists it fetched. */
 test("the agent image installs poppler-utils from the distribution, in one layer that cleans its lists", async () => {
   const faceFile = await readFile(fileURLToPath(new URL("../Dockerfile", import.meta.url)), "utf8");
@@ -106,5 +124,5 @@ test("the agent image installs poppler-utils from the distribution, in one layer
   assert.ok(from >= 0, "the image has a FROM");
   assert.equal(lines.filter((line) => line.startsWith("RUN ") && line.includes("poppler-utils")).length, 1, "one layer installs Poppler");
   assert.equal(lines.slice(from + 1).find((line) => line.startsWith("RUN ")), layer, "the first RUN after FROM is the Poppler layer");
-  assert.match(lines.slice(0, from).join("\n"), /Poppler/, "the header comment names Poppler as Gravit's PDF tool");
+  assert.match(lines.slice(0, from).join("\n"), /Poppler/, "the header comment names Poppler as gravit's PDF tool");
 });

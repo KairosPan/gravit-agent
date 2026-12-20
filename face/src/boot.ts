@@ -6,7 +6,7 @@
  * the 0.2.0-rc.2 source; the chunk is byte-for-byte that logic). Re-diffed at
  * 0.2.1-rc.5 (the chunk was `profile-boot-BZ2ZjNWi.js` at 0.2.0-rc.2):
  * `runProfile`, `composeProfile` and `createAppReady` are unchanged and the
- * ten divergences below stand. The CLI now also publishes them as
+ * first ten divergences below stand (the eleventh and twelfth are later ones of the face's own). The CLI now also publishes them as
  * `@deepseek-ai/dsh/profile-boot`, a reading aid and NOT a dependency: taking
  * `runProfile` would bring `profileContext`, its own signal and fail-loud
  * handlers, an `appReady` committed before Gate 2 exists, and the whole CLI
@@ -82,6 +82,26 @@
  *    guard exists from the first moment the tool registry does, whatever order
  *    the rows activate in. Only the registrations moved: every audit still
  *    runs after `boot()`, plus {@link assertOrderGateArmed}.
+ * 11. The memory's owner-name fence (src/memory-guard.ts) arms INSIDE
+ *    `prepare` too, right after Gate 2 and for the same window: the memory
+ *    row's tools register as it activates, while unary `/api` already serves.
+ *    It needs no service to decide, so it is one plain `tools/pre-execute`
+ *    listener on the root, prepended, and leaves with the root. Its two parts,
+ *    the conversation's handle and the memory's opener, exist only after the
+ *    boot: `main.ts` binds them ({@link BootedFace.bindMemoryFence}); until
+ *    then nothing is in place and no decision can be checked, so every write
+ *    in the owner's name and every amendment of a decision is refused. Like
+ *    Gate 2's listener it is in front of nothing a later row prepends, and its
+ *    deny stands only while every outer listener hands `next()`'s decision back.
+ * 12. Gate 2 reads the memory gate (src/memory-gate.ts) through parts bound
+ *    after the boot ({@link BootedFace.bindOrderRecall}), read at each call.
+ *    On a call it is about to ask, the ask listener awaits the memory's check
+ *    inside its own `try`, bounded at {@link ORDER_RECALL_MS}, and hands its
+ *    note to `onCardAsked`; the decision is the one it made before the check.
+ *    The guard, after the grant check and only for a granted order call,
+ *    refuses a red-lined call with no override on record, and a call id kept
+ *    for another session's card or still being checked again. Unbound, or on any
+ *    fault in the memory's code, Gate 2 behaves as it does without a memory.
  * The telemetry opt-out is honored exactly as the CLI honors it.
  *
  * LAYERING, and the one place the face inverts the CLI's: {@link faceOverlay}
@@ -130,12 +150,15 @@ import { CYCLE_PATH, DESK_PATH, readCycle, readDesk, readRouter, REPO_ROOT, ROUT
 import { declareDeskPreset, deskPresetDefinition, deskRosterProblem } from "./desk-preset.ts";
 import { routerPresetDefinition } from "./router-preset.ts";
 import { installSourceReader, SOURCE_READER_ROLE } from "./source-reader.ts";
-import { readProtocols } from "./protocols.ts";
+import { readMemoryProtocol, readProtocols } from "./protocols.ts";
 import { AGENT_INSTRUCTIONS_ROW_ID, instructionsPatch } from "./instructions.ts";
 import { accountSeatPatches } from "./account-seat.ts";
 import { isLiveOrderTool, reasonWithStaged, type StagedPayload } from "./order-stage.ts";
 import { marketRowPatches } from "./market-row.ts";
-import { lunhuiPatches } from "./lunhui.ts";
+import { memoryRowPatches } from "./memory-row.ts";
+import { MEMORY_NO_HOME_NOTICE } from "./memory.ts";
+import { installMemoryGuard, type MemoryGuardCtxLike, type MemoryGuardDeps } from "./memory-guard.ts";
+import type { GateNote, MemoryGate } from "./memory-gate.ts";
 import { analogPatches } from "./analog.ts";
 import { readThroughPatches } from "./readthrough.ts";
 import { facePolicyPatches } from "./policy.ts";
@@ -143,6 +166,7 @@ import {
   auditOrderTools, effectiveApprovalPolicy, isOrderTool, orderApprovalDecision, orderGuardReasonForSession,
   type ApprovalPolicyLike, type PreToolDecision, type ToolSchemaLike,
 } from "./orders.ts";
+import { cardExpiry } from "./order-card-expiry.ts";
 
 /** Diagnostic prefix dsh-app-boot puts on every error and warning raised from
  * here. Purely a label (nothing branches on it), so it names the face rather
@@ -224,13 +248,13 @@ export interface FaceBootOptions {
   /** The bots directory (`bots/`); tests point it at a fixture. Defaults to the repository's. */
   botsRoot?: string;
   /** The role library (`roles/`); tests point it at a fixture. Defaults to the repository's.
-   * {@link composeFace} reads it and renders Gravit's default preset from it, so a MISSING
+   * {@link composeFace} reads it and renders gravit's default preset from it, so a MISSING
    * roles directory, or a role it cannot read, refuses the compose with that path (spec
    * §5.1): a face that ships `bots/` ships `roles/` beside it. */
   rolesRoot?: string;
   /** The research-cycle contract (`dsh/profile/cycle.md`); tests point it at a fixture. Defaults
    * to the repository's. {@link composeFace} reads it beside the roles and hands the text to
-   * Gravit's default preset as the `gravit` row's `cycle` (src/cycle.ts), so a MISSING, empty or
+   * gravit's default preset as the `gravit` row's `cycle` (src/cycle.ts), so a MISSING, empty or
    * oversized file refuses the compose with that path: a face that ships `roles/` ships the
    * contract they are called under. */
   cyclePath?: string;
@@ -246,8 +270,9 @@ export interface FaceBootOptions {
   routerPath?: string;
   /** The directory the run protocols are read from (`dsh/profile/`, src/protocols.ts); tests point
    * it at a fixture. Defaults to the repository's. {@link composeFace} reads them beside the cycle
-   * and hands them to Gravit's default preset as the `gravit` row's `protocols`, refusing the
-   * compose the same way, path-first. */
+   * and hands them to gravit's default preset as the `gravit` row's `protocols`, refusing the
+   * compose the same way, path-first; {@link bootFace} reads the memory's from it again for the
+   * conversation's preset. */
   protocolsDir?: string;
   /** Leave the gateway's readiness uncommitted: the caller commits it with
    * {@link BootedFace.commitReady} once its OWN routes are mounted. `main.ts`
@@ -272,8 +297,9 @@ export interface FaceBootOptions {
    * arguments, never for a call it denies or a tool it is not about ({@link armOrderGate}). Called
    * and never awaited: the card is asked whatever it does, and a throw is one line. `main.ts` sets
    * it only with the desk on (plan B1a ruling 10), to send the phone a card notice in words only
-   * (src/card-notice.ts); unset, nothing is told. */
-  onCardAsked?: (name: string, args: unknown) => void;
+   * (src/card-notice.ts); unset, nothing is told. Its third argument is the memory's note on the call, when the
+   * memory gate is bound and its check answered one in time ({@link BootedFace.bindOrderRecall}). */
+  onCardAsked?: (name: string, args: unknown, note?: GateNote) => void;
   /** Stage a live order's signable card before Gate 2 asks. Unset, the ask is the old card. */
   stageOrder?: (name: string, args: unknown) => Promise<StagedPayload | undefined>;
 }
@@ -289,6 +315,9 @@ export interface BootedFace {
    * `redeclare(id)` is what a bot save calls (main.ts `onBotChanged`), and
    * `errors` says why a bot is missing from the roster. */
   botPresets: BotPresets;
+  /** The role library `composeFace` read once for this boot (`roles/`, or
+   * {@link FaceBootOptions.rolesRoot}): the roles behind the role rows and presets. */
+  roles: readonly RoleFile[];
   /** Open the browser streams: commit the gateway's `appReady`, which admits
    * `/api/remote.mux` only once it fires (NEW packages/api/gateway/src/
    * index.ts:265-276). Idempotent. Already done by `bootFace` unless
@@ -296,7 +325,27 @@ export interface BootedFace {
    * @throws when the root stopped (disposed, or failed) since the boot - a
    * face that would never stream is refused, not committed. */
   commitReady(): void;
+  /** Bind the memory's owner-name fence (src/memory-guard.ts), armed inside `prepare` with nothing bound
+   * (divergence 11): the conversation's handle it reads for "in place", and the opener it reads a decision's
+   * owner through. `main.ts` binds it once its memory opener exists; a later bind replaces both parts. The
+   * fence itself leaves with the tree. */
+  bindMemoryFence(parts: MemoryFenceParts): void;
+  /** Bind the memory gate's parts Gate 2 reads (divergence 12): the check its ask listener awaits before a card
+   * and the red line its guard refuses a granted call on. Unbound, Gate 2 behaves as it does without a memory;
+   * a later bind replaces both parts. */
+  bindOrderRecall(parts: OrderRecallParts): void;
 }
+
+/** The two parts of the memory's owner-name fence that exist only after the boot: the conversation's handle
+ * and the memory's opener ({@link BootedFace.bindMemoryFence}). */
+export type MemoryFenceParts = Pick<MemoryGuardDeps, "conversation" | "open">;
+
+/** The fence's parts until `main.ts` binds them: no conversation, so nothing is in place, and a memory that is
+ * not connected, so no decision can be checked. */
+const UNBOUND_MEMORY_FENCE: MemoryFenceParts = {
+  conversation: () => undefined,
+  open: async () => ({ connected: false }),
+};
 
 /** Top-level row ids of the tree these layers compose to, through the include's
  * own patch algorithm — the same single `applyEntryPatches` call boot makes, so
@@ -330,11 +379,12 @@ export function globalInstructionAudit(home: string, env: Record<string, string 
 /**
  * Compose the face's full patch stack over its profile, in application order:
  * bundle layers in `dsh.profile.bundles` order, the face's policy defaults
- * (src/policy.ts), the project's rows (the Account seat, the Lunhui rows), the profile's own user
+ * (src/policy.ts), the project's rows (the Account seat, the market, the
+ * memory, the analog and read-through rows), the profile's own user
  * layer, the machine-local home layer (`$DSH_HOME/cordis.patch.yml`, which
  * outranks the per-profile one), the caller's in-memory
  * {@link FaceBootOptions.extraPatches} (usually none), the telemetry switch,
- * the hmr switch, Gravit's persona, the instructions patch (src/instructions.ts),
+ * the hmr switch, gravit's persona, the instructions patch (src/instructions.ts),
  * then the face's host rows last - among them the default preset, rendered
  * here from `roles/` (src/roles.ts), `dsh/profile/cycle.md` (src/cycle.ts) and the
  * run protocols (src/protocols.ts)
@@ -403,11 +453,15 @@ export function composeFace(opts: FaceBootOptions): { patches: FacePatchList; ro
   /* The market row (src/market-row.ts): the market's own keyless reads, the
    * same project layer, right after the seat, so a patch disables either alone. */
   const marketPatches = marketRowPatches();
-  /* The Lunhui rows (src/lunhui.ts, modules spec §5.12): the same project
-   * layer, right after the market row, below everything the operator writes. */
-  const lunhuiRows = lunhuiPatches();
+  /* The memory row (src/memory-row.ts): gravit-memory's door as the agent
+   * `gravit`, the same project layer, right after the market row, so a patch
+   * disables it alone. In a test process its home is judged here, loudly. On a
+   * scratch harness home naming no memory home there is no row, said once. */
+  const memoryPatches = memoryRowPatches(home);
+  if (memoryPatches.length === 0) process.stderr.write(`${BIN}: ${MEMORY_NO_HOME_NOTICE}\n`);
   /* The analog rows (src/analog.ts): the same project layer, right after the
-   * Lunhui rows; their views live under the harness home. */
+   * memory row, below everything the operator writes; their views live under
+   * the harness home. */
   const analogRows = analogPatches(home);
   /* The read-through rows (src/readthrough.ts): the same project layer, right
    * after the analog rows; their record lives under the harness home. */
@@ -418,7 +472,7 @@ export function composeFace(opts: FaceBootOptions): { patches: FacePatchList; ro
    * could rewrite them under the caller. */
   const extraPatches: FacePatchList = structuredClone(opts.extraPatches ?? []);
   const patches: FacePatchList = [
-    ...bundlePatches, ...policyPatches, ...seatPatches, ...marketPatches, ...lunhuiRows, ...analogRows, ...readThroughRows, ...profile.patches, ...homePatches, ...extraPatches,
+    ...bundlePatches, ...policyPatches, ...seatPatches, ...marketPatches, ...memoryPatches, ...analogRows, ...readThroughRows, ...profile.patches, ...homePatches, ...extraPatches,
   ];
   /* Both switches below are guarded on the row actually being in the composed
    * tree. A patch that matches nothing is inert and — measured, not assumed —
@@ -429,7 +483,7 @@ export function composeFace(opts: FaceBootOptions): { patches: FacePatchList; ro
    * never mounted the row. (With the policy layer disabling
    * `session-telemetry-otel` by default the env switch is redundant until an
    * operator re-enables the row - and then it still wins, composing after.) */
-  const below = composeEntries([bundlePatches, policyPatches, seatPatches, marketPatches, lunhuiRows, analogRows, readThroughRows, profile.patches, homePatches, extraPatches]);
+  const below = composeEntries([bundlePatches, policyPatches, seatPatches, marketPatches, memoryPatches, analogRows, readThroughRows, profile.patches, homePatches, extraPatches]);
   const rows = new Set(below.flatMap((row) => (typeof row.id === "string" ? [row.id] : [])));
   /* app-boot exports the CLI's own resolver now (NEW packages/boot/app-boot/
    * src/profile-context.ts:52-55): ANY non-empty value disables, and a
@@ -437,7 +491,7 @@ export function composeFace(opts: FaceBootOptions): { patches: FacePatchList; ro
   const telemetry = resolveTelemetryPatch(process.env.DSH_TELEMETRY_DISABLED, rows.has(TELEMETRY_ROW_ID));
   if (telemetry !== undefined) patches.push(telemetry);
   if (rows.has(HMR_ROW_ID)) patches.push({ id: HMR_ROW_ID, disabled: true });
-  /* Gravit's persona: the one config value dsh-base leaves empty on purpose
+  /* gravit's persona: the one config value dsh-base leaves empty on purpose
    * ("The deployment persona is a deployment choice", base :502-507, row
    * `config: { personaPrefix: '' }`). 0.2.0 renamed the key: `persona`
    * (section `deployment:persona`) became `personaPrefix`, rendered as section
@@ -494,7 +548,7 @@ export function composeFace(opts: FaceBootOptions): { patches: FacePatchList; ro
    * declares them from the `roles` this function hands back once the tree has
    * settled, since eager activation would mount their masks before the MCP
    * rows' tools exist and nothing needs them before the first role call. None
-   * of Gravit's rows masks a host tool, so Gravit's
+   * of gravit's rows masks a host tool, so gravit's
    * roster is the host's plus the role tools; no persona is shadowed. `bots/gravit`
    * supplies only the display metadata (`definitionFor`'s preset.yml read): its
    * `agent.cordis.yml` is a MIRROR of this render, for readers, held to it by
@@ -512,7 +566,7 @@ export function composeFace(opts: FaceBootOptions): { patches: FacePatchList; ro
   const cycle = readCycle(opts.cyclePath ?? CYCLE_PATH);
   /* The desk's contract, read HERE beside the cycle so a bad file refuses the
    * compose - and with it the boot, before any plugin loads - with its path,
-   * rather than listing `gravit-desk` broken once the tree is up. Gravit's own
+   * rather than listing `gravit-desk` broken once the tree is up. gravit's own
    * row never carries it: a preset carries one contract or the other. */
   const desk = readDesk(opts.deskPath ?? DESK_PATH);
   const protocols = readProtocols(opts.protocolsDir);
@@ -662,7 +716,7 @@ async function assertEntriesActive(ctx: Context): Promise<void> {
  *   index.ts:208): the room pins every member session `read-only` through it. */
 const REQUIRED_SERVICES: ReadonlyArray<readonly [service: string, consequence: string]> = [
   ["approval", "every order card would fail closed invisibly"],
-  ["userQuestions", "Gravit could not ask the operator anything"],
+  ["userQuestions", "gravit could not ask the operator anything"],
   ["typertGateway", "no approval answerer - every order would be denied 'no approval channel is available'"],
   ["permissionPresets", "room members could not be pinned read-only"],
 ];
@@ -720,7 +774,32 @@ interface GateApprovalLike {
  * the calling scope sees the tool at all. */
 interface GateToolsLike {
   get(name: string, scope?: unknown): unknown;
-  guard(check: (exec: { name: string; callId?: unknown; agent?: { session: unknown } }) => string | undefined): () => void;
+  guard(check: (exec: { name: string; callId?: unknown; agent?: { session: unknown; id?: unknown } }) => string | undefined): () => void;
+}
+
+/** The memory gate's two halves Gate 2 reads (src/memory-gate.ts): the check it awaits before a card is asked, and
+ * the red line its guard refuses a granted call on ({@link armOrderGate}, {@link BootedFace.bindOrderRecall}). */
+export type OrderRecallParts = Pick<MemoryGate, "check" | "redLineReason">;
+
+/** How long the ask listener waits on the memory's check before it asks without a note: the gate's own bound, over
+ * the check's three seconds (src/memory-gate.ts `GATE_CHECK_MS`). */
+export const ORDER_RECALL_MS = 4_000;
+
+/** A note as the check answers it: a lesson count and a red-line flag, or nothing to pass on. */
+const isGateNote = (v: unknown): v is GateNote =>
+  typeof v === "object" && v !== null &&
+  typeof (v as GateNote).lessons === "number" && typeof (v as GateNote).redLine === "boolean";
+
+/** The calling agent's session id, as the face reads it for an execution (src/memory-guard.ts reads it the same way):
+ * the same for the ask listener's check and the guard's red line. */
+const sessionIdOf = (exec: { agent?: { id?: unknown } }): string | undefined =>
+  typeof exec.agent?.id === "string" ? exec.agent.id : undefined;
+
+/** The timers Gate 2 waits with - the memory's check, and a card's life (src/order-card-expiry.ts); tests inject their
+ * own. By default a card's life runs on an unref'd `setTimeout`, so a card left waiting never holds the process. */
+export interface OrderGateTimers {
+  setTimer?: (run: () => void, ms: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
 }
 
 /** `ctx.on`, narrowed to the one event the ask listener handles, in the face's
@@ -732,7 +811,7 @@ interface GateEventsLike {
   on(
     name: "tools/pre-execute",
     listener: (
-      exec: { name: string; arguments?: unknown; agent?: { session: unknown } },
+      exec: { name: string; callId?: unknown; arguments?: unknown; agent?: { session: unknown; id?: unknown } },
       next: () => Promise<PreToolDecision>,
     ) => Promise<PreToolDecision>,
     options?: { prepend?: boolean },
@@ -791,9 +870,9 @@ interface GateEventsLike {
  * Spike 3 measured that dsh runs `tools/pre-execute` before it resolves
  * visibility, so a desk or masked-bot model that named a hidden order tool
  * raised a card that could only park, and an approved one would then fail
- * `unknown tool` at dispatch. The same held for Gravit in the default
+ * `unknown tool` at dispatch. The same held for gravit in the default
  * configuration, where Gate 1 is closed and no order tool is registered: an
- * unregistered order tool called from Gravit no longer raises a card that
+ * unregistered order tool called from gravit no longer raises a card that
  * could never dispatch. The listener reads `tools` lazily, from its own
  * context at call time; `tools` is not in its inject list, so its arming and
  * re-arming above are unchanged, and while no registry is live it decides as
@@ -804,16 +883,113 @@ interface GateEventsLike {
  * STAGED CARD. `stageOrder`, when set, is awaited before the ask. What it returns is fenced onto
  * `reason` only (`reasonWithStaged`); `displayReason` stays the line a person reads. A timeout, a
  * refusal or a throw asks with no fence, which is the old card.
+ * THE MEMORY'S CHECK. When the decision is `ask`, and only then, the listener first awaits the memory gate's
+ * `check` of the call (src/memory-gate.ts) - its id, name, arguments and the calling agent's session id - inside
+ * its own `try`, raced against {@link ORDER_RECALL_MS}, and hands the note it answers to `onCardAsked`. A recall
+ * unbound, a check that throws, rejects or does not settle in time is no note (a fault is one line), and the same
+ * `ask` follows: the decision is `orderApprovalDecision`'s whatever the check does. `recall` is read at each call.
+ * THE RED LINE. The guard's reason is the grant's own when there is one; for a granted order call it is then the
+ * memory gate's `redLineReason`, read with the execution's session id (the one its check was given): a red-lined
+ * call with no override on record is refused in the owner's lesson's words, a call id kept for another session's
+ * card or still being checked again is refused too. A recall unbound or a read that throws passes the call as
+ * before (a throw is one line). An execution with no session id is not checked.
+ * A CARD'S LIFE. On the listener's own fiber, beside it, src/order-card-expiry.ts arms the card's life: a card left
+ * unanswered for `ORDER_CARD_TTL_MS` (src/orders.ts, thirty minutes) is withdrawn and answered `cancelled`, never
+ * approved, and the seat write is refused with `expiredCardReason`'s words. Its marks are kept per boot, across a
+ * re-arm.
  * @param hostCtx - the root context `boot()` hands `prepare`.
  * @param onCardAsked - {@link FaceBootOptions.onCardAsked}, if any.
+ * @param recall - the memory gate's parts as bound now ({@link BootedFace.bindOrderRecall}), read at each call.
+ * @param timers - the timer the check is bounded with and a card's life runs on; the process's own by default.
  * @param stageOrder - stage a live order's signable card before the ask, or return nothing.
  * @returns the two fibers, for {@link assertOrderGateArmed} once `boot()` settles.
  */
 export function armOrderGate(
   hostCtx: Context,
-  onCardAsked?: (name: string, args: unknown) => void,
-  stageOrder?: (name: string, args: unknown) => Promise<StagedPayload | undefined>,
+  onCardAsked?: (name: string, args: unknown, note?: GateNote) => void,
+  recall?: () => OrderRecallParts | undefined,
+  timers: OrderGateTimers = {},
+  stageOrder?: FaceBootOptions["stageOrder"],
 ): OrderGateFibers {
+  const setTimer = timers.setTimer ?? ((run: () => void, ms: number): unknown => setTimeout(run, ms));
+  const clearTimer = timers.clearTimer ?? ((timer: unknown): void => clearTimeout(timer as ReturnType<typeof setTimeout>));
+  const cardLife = cardExpiry({
+    setTimer: timers.setTimer ?? ((run: () => void, ms: number): unknown => setTimeout(run, ms).unref()),
+    clearTimer,
+  });
+  const fault = (what: string, err: unknown): void => {
+    try {
+      console.error(`${BIN}: ${what}: ${err instanceof Error ? err.message : String(err)}`);
+    } catch {
+      /* a fault that cannot be told costs the gate nothing */
+    }
+  };
+  /* The memory's note for a call about to be carded, or undefined. A timed-out check may still turn up a red line:
+   * null keeps that call on the ordinary, guarded path. Never rejects: every fault inside is caught here,
+   * the check's own promise is always handled, and the race ends at ORDER_RECALL_MS whatever the check does. */
+  const noteFor = async (
+    exec: { name: string; callId?: unknown; arguments?: unknown; agent?: { id?: unknown } },
+  ): Promise<GateNote | undefined | null> => {
+    try {
+      const sessionId = sessionIdOf(exec);
+      /* no call id or no session id: nothing the guard could tell apart, so nothing is checked or kept */
+      if (recall === undefined || typeof exec.callId !== "string" || sessionId === undefined) return undefined;
+      const parts = recall();
+      if (parts === undefined) return undefined;
+      const checking = parts.check({ callId: exec.callId, name: exec.name, args: exec.arguments, sessionId });
+      return await new Promise<GateNote | undefined | null>((resolve) => {
+        let done = false;
+        let timer: unknown;
+        const settle = (note: GateNote | undefined | null): void => {
+          if (done) return;
+          done = true;
+          try {
+            clearTimer(timer);
+          } catch {
+            /* the timer fires into a settled race */
+          }
+          resolve(note);
+        };
+        Promise.resolve(checking).then((note) => {
+          /* a note whose field throws as it is read is no note: nothing rejects unhandled, and the race ends now */
+          try {
+            settle(isGateNote(note) ? note : undefined);
+          } catch (err) {
+            if (!done) fault("the memory's check of an order card answered a note that could not be read", err);
+            settle(undefined);
+          }
+        }, (err: unknown) => {
+          if (!done) fault("the memory's check of an order card failed", err);
+          settle(undefined);
+        });
+        try {
+          timer = setTimer(() => {
+            if (!done) fault("the memory's check of an order card", `did not settle in ${ORDER_RECALL_MS} ms`);
+            settle(null);
+          }, ORDER_RECALL_MS);
+        } catch (err) {
+          fault("the memory's check of an order card could not be timed", err);
+          settle(null);
+        }
+      });
+    } catch (err) {
+      fault("the memory's check of an order card failed", err);
+      return undefined;
+    }
+  };
+  /* The red line for a granted order call, read for the execution's own session (the id the listener gives `check`),
+   * or undefined. Never throws. */
+  const redLineFor = (exec: { callId?: unknown; agent?: { id?: unknown } }): string | undefined => {
+    try {
+      const parts = recall?.();
+      if (parts === undefined) return undefined;
+      const reason = parts.redLineReason(typeof exec.callId === "string" ? exec.callId : undefined, sessionIdOf(exec));
+      return typeof reason === "string" ? reason : undefined;
+    } catch (err) {
+      fault("the memory gate's red line could not be read", err);
+      return undefined;
+    }
+  };
   const listener = hostCtx.inject(["approval"], function orderGateAskListener(gateCtx) {
     const approval = gateCtx.get("approval") as GateApprovalLike | undefined;
     /* The inject guarantees it (a fiber runs only for the epoch its services
@@ -843,19 +1019,31 @@ export function armOrderGate(
         exec.arguments,
         visible,
       );
-      if (decision?.kind === "ask" && onCardAsked !== undefined) {
-        try {
-          onCardAsked(exec.name, exec.arguments);
-        } catch (err) {
-          console.error(`${BIN}: a card notice failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (decision?.kind === "ask") {
+        /* the memory's check, awaited before the card and never in its way (THE MEMORY'S CHECK, above) */
+        const note = await noteFor(exec);
+        if (onCardAsked !== undefined) {
+          try {
+            onCardAsked(exec.name, exec.arguments, note ?? undefined);
+          } catch (err) {
+            console.error(`${BIN}: a card notice failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
         }
-      }
-      if (decision?.kind === "ask" && stageOrder !== undefined && isLiveOrderTool(exec.name)) {
-        const staged = await stageOrder(exec.name, exec.arguments).catch(() => undefined);
-        if (staged) return { ...decision, reason: reasonWithStaged(decision.reason ?? "", staged) };
+        /* A signature can release the order before the tool guard runs, including from Account itself.
+         * A red line must go through the ordinary override and guard before any signable card exists. */
+        if (stageOrder && isLiveOrderTool(exec.name) && note !== null && !note?.redLine && redLineFor(exec) === undefined) {
+          try {
+            const staged = await stageOrder(exec.name, exec.arguments);
+            if (staged?.wouldBe === "card") return { ...decision, reason: reasonWithStaged(decision.reason ?? "", staged) };
+          } catch (err) {
+            fault("the order card could not be staged", err);
+          }
+        }
       }
       return decision ?? next();
     }, { prepend: true });
+    /* a card's life, on this fiber (A CARD'S LIFE, above) */
+    cardLife.arm(gateCtx);
   });
   const guard = hostCtx.inject(["tools"], function orderGateGuard(gateCtx) {
     const tools = gateCtx.get("tools") as GateToolsLike | undefined;
@@ -876,7 +1064,12 @@ export function armOrderGate(
      * since a full snapshot copies the log once per append and this runs on
      * every allow of every tool - and gives an UNREADABLE log its own denial,
      * distinct from a missing grant. */
-    tools.guard((exec) => orderGuardReasonForSession(exec.name, exec.agent?.session, exec.callId));
+    tools.guard((exec) => {
+      const reason = orderGuardReasonForSession(exec.name, exec.agent?.session, exec.callId);
+      /* the red line only AFTER the grant check, and only for an order call it passed (THE RED LINE, above) */
+      if (reason !== undefined || !isOrderTool(exec.name)) return reason;
+      return redLineFor(exec);
+    });
   });
   return { listener, guard };
 }
@@ -976,6 +1169,10 @@ export async function bootFace(opts: FaceBootOptions): Promise<BootedFace> {
   })();
   /* Gate 2's two fibers, set inside `prepare` and audited once boot() settles. */
   let gate: OrderGateFibers | undefined;
+  /* The memory fence's parts, read at each call; bound by the caller through `bindMemoryFence`. */
+  let memoryFence: MemoryFenceParts = UNBOUND_MEMORY_FENCE;
+  /* The memory gate's parts Gate 2 reads, at each call; bound by the caller through `bindOrderRecall`. */
+  let orderRecall: OrderRecallParts | undefined;
   try {
     const ctx = await boot(BIN, rootConfig, structuredClone(patches), async (hostCtx) => {
       app.current = hostCtx;
@@ -1004,7 +1201,20 @@ export async function bootFace(opts: FaceBootOptions): Promise<BootedFace> {
        * each will the moment its service does, instead of once boot() has
        * settled, by which time a slow row may have let unary `/api` drive a
        * turn into a live order tool with nothing listening. */
-      gate = armOrderGate(hostCtx, opts.onCardAsked, opts.stageOrder);
+      gate = armOrderGate(hostCtx, opts.onCardAsked, () => orderRecall, undefined, opts.stageOrder);
+      /* The memory's owner-name fence arms HERE too (divergence 11), for the same reason: the memory row's tools
+       * register as it activates and unary `/api` serves before boot() settles. It needs no service to decide, so
+       * it is a plain listener on the root rather than an inject fiber, and the root's disposal removes it. Its
+       * two parts are read at each call and bound later (`bindMemoryFence`); until then nothing is in place and
+       * no decision can be checked, so a write in the owner's name and an amendment of a decision are refused.
+       * ORDER as Gate 2's: prepended from here it is in front of nothing, so a row that prepends later sits outside
+       * it, and its deny stands while every outer listener hands `next()`'s decision back, as the tree's do. */
+      installMemoryGuard({
+        ctx: hostCtx as unknown as MemoryGuardCtxLike,
+        conversation: () => memoryFence.conversation(),
+        open: () => memoryFence.open(),
+        log: (line) => { console.error(`${BIN}: ${line}`); },
+      });
     });
     app.current = ctx;
     await assertEntriesActive(ctx);
@@ -1042,7 +1252,7 @@ export async function bootFace(opts: FaceBootOptions): Promise<BootedFace> {
     const tools = ctx.get("tools") as { schemas(): ToolSchemaLike[] } | undefined;
     if (tools?.schemas().some((schema) => schema.name === ASK_USER_TOOL) !== true) {
       throw new Error(
-        `${BIN}: ${ASK_USER_TOOL} is not registered - Gravit would have no way to ask the operator` +
+        `${BIN}: ${ASK_USER_TOOL} is not registered - gravit would have no way to ask the operator` +
           ` anything, silently (the \`tool-ask-user\` overlay row mounts it)`,
       );
     }
@@ -1081,13 +1291,13 @@ export async function bootFace(opts: FaceBootOptions): Promise<BootedFace> {
     }
     /* `defaultId = selectedDefault ?? default` (NEW packages/preset/
      * agent-preset-registry/src/index.ts:74): a Settings-supplied default
-     * could otherwise move every preset-less session off Gravit. Without
+     * could otherwise move every preset-less session off gravit. Without
      * `profileContext` no settings service exists, so this holds today; the
      * check keeps it from drifting silently. */
     if (presets.defaultId !== DEFAULT_PRESET) {
       throw new Error(
         `${BIN}: the preset registry's default is "${presets.defaultId}", not "${DEFAULT_PRESET}" -` +
-          ` every session that names no preset would leave the Gravit composition`,
+          ` every session that names no preset would leave the gravit composition`,
       );
     }
     /* S6: every non-default bot, declared NOW - after Gate 2 is armed, before
@@ -1114,15 +1324,19 @@ export async function bootFace(opts: FaceBootOptions): Promise<BootedFace> {
      * the roster check below. Disposed with the root, as the bots are. */
     await declareDeskPreset(ctx, deskPresetDefinition({ desk }));
     /* The conversation's preset (src/router-preset.ts), right after the desk's and for the same reason: its mask
-     * is plugins/bot.js, mounted eagerly. Its section names the repository by `<REPO>`, filled with REPO_ROOT. */
-    await declarePreset(ctx, routerPresetDefinition({ router: { text: readRouter(opts.routerPath ?? ROUTER_PATH), root: REPO_ROOT } }), "router preset");
+     * is plugins/bot.js, mounted eagerly. Its section names the repository by `<REPO>`, filled with REPO_ROOT. Its
+     * gravit row carries the memory's section alone (src/protocols.ts). */
+    await declarePreset(ctx, routerPresetDefinition({
+      router: { text: readRouter(opts.routerPath ?? ROUTER_PATH), root: REPO_ROOT },
+      protocols: [readMemoryProtocol(opts.protocolsDir)],
+    }), "router preset");
     /* One preset per role (D20/B1; src/roles.ts `rolePresetDefinition`), declared right after the desk
      * and for the same reason: each is plugins/bot.js carrying the role's persona and mask, mounted
      * eagerly at the declaration, so it must find the settled tree - a name the tree lacks is dropped
      * with one warning and admitted when it registers; a preset with none of its names is listed broken,
      * which the roster check below refuses. Not survivable either: a refused declaration throws into this
-     * try's catch. The role tools in Gravit's preset (plugins/role.mjs, D20) name `role-<id>` only when
-     * they are called, so a `session/create` racing these declarations creates Gravit as usual; a role
+     * try's catch. The role tools in gravit's preset (plugins/role.mjs, D20) name `role-<id>` only when
+     * they are called, so a `session/create` racing these declarations creates gravit as usual; a role
      * called before its preset is declared fails that call with dsh's agent-preset/not-found. Disposed
      * with the root, as the bots and the desk are. */
     for (const role of roles) await declarePreset(ctx, rolePresetDefinition(role), "role preset");
@@ -1205,7 +1419,9 @@ export async function bootFace(opts: FaceBootOptions): Promise<BootedFace> {
       appReady.commit();
     };
     if (opts.deferReady !== true) commitReady();
-    return { ctx, dispose, botPresets, commitReady };
+    const bindMemoryFence = (parts: MemoryFenceParts): void => { memoryFence = parts; };
+    const bindOrderRecall = (parts: OrderRecallParts): void => { orderRecall = parts; };
+    return { ctx, dispose, botPresets, roles, commitReady, bindMemoryFence, bindOrderRecall };
   } catch (error) {
     /* Every failure path lands here: the tree is disposed and appReady is never
      * committed. `boot()` disposes its own context before it throws; a repeat

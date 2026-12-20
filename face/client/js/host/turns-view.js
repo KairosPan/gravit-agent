@@ -3,13 +3,26 @@
 // window's `tokenUsage`, the head's two pills, and the token, duration and clock formats Usage and a job read. Pure.
 import { t, tn } from '../i18n/words.js';
 
+// a box message's page tag as dsh's outline gives it: whitespace collapsed and the prompt capped at 50 characters, so the
+// tag is on the words' line, or clipped before its ']' (then nothing of the words is left)
+const RAIL_TAG = /^\[on screen · (?:Desk|Markets|Trade|Discover|Account|Strategy)[^\]]*(?:\]\s*|$)/;
+// a Feed quote after the tag (a `> ` line) is dropped too: with its line break kept the words after it stay, collapsed to one
+// line they are lost in the 50 characters, so nothing of them is left
+const railQuote = p => (p.startsWith('> ') ? (/^[^\r\n]*\r?\n/.test(p) ? p.replace(/^[^\r\n]*\r?\n/, '') : '') : p);
+const railPrompt = p => {
+  if (typeof p !== 'string') return p;
+  const rest = p.replace(RAIL_TAG, '');
+  return rest !== p ? railQuote(rest) : p;
+};
+
 // {show, ticks: [{turn, seq, loaded, prompt, response}]}: a tick is loaded when nothing is earlier than the window or its
-// turn starts inside it (paging back through its seq brings the whole turn)
+// turn starts inside it (paging back through its seq brings the whole turn); a prompt sent from the gravit box is its words
+// without the page tag
 export function railView(conv) {
   const outline = Array.isArray(conv?.outline) ? conv.outline : [];
   const w = conv?.window;
   const ticks = outline.map(({ turn, seq, prompt, response }) => ({
-    turn, seq, loaded: !w || w.hasMore !== true || seq >= w.start, prompt, response,
+    turn, seq, loaded: !w || w.hasMore !== true || seq >= w.start, prompt: railPrompt(prompt), response,
   }));
   return { show: conv?.loaded === true && ticks.length >= 2, ticks };
 }

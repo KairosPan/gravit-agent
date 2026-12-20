@@ -1,12 +1,13 @@
 // face/client/js/reducers/markets.js — Markets on the face: what the host layer (host/markets.js) brings in — the Account's
 // explore reads by tab and the search's, the quotes of the rows in view and of the market a page follows, a page's candles and
 // its base's compare rows, the Account keys starred and what each old us:/crypto: star was found as; the A shares' quotes, their
-// search hits' prices and China's state, the Account's too — and the screen's own view of it: the tab, the sort, the query, a
-// page's range
-import { ACCOUNT_TAB_IDS, ACCOUNT_SORT_IDS, CANDLE_RANGES, MARKET_SCOPE_IDS, marketScopeOf, marketSourceOf, moreSourcesOf, marketCategoryIds, isAccountKey } from '../host/market-view.js';
+// search hits' prices and China's state, the Account's too — and the screen's own view of it: the tab, its Region, Form and
+// Source and the popover open, the sort, the query, a page's range
+import { ACCOUNT_SORT_IDS, CANDLE_RANGES, MARKET_TABS, REGIONS, onLocal, isAccountKey, formsInView, formsOfSource, mainFormsOf, isSourceOf, computeFixed } from '../host/market-view.js';
 import { number } from '../wire/market-model.js';
-import { DESK_TAB } from '../host/desk-view.js';
-import { chinaProviderOf, isCnKey } from '../wire/china.js';
+import { isCnKey } from '../wire/china.js';
+import { LOCAL_VENUES, localProviderOf, venueOfMarket, isLocalKey } from '../wire/local.js';
+import { isComputeKey } from '../wire/compute.js';
 
 const mk = (s, patch) => ({ ...s, markets: { ...s.markets, ...patch } });
 const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -16,15 +17,24 @@ const IDLE = { status: 'idle', data: null, at: null };
 // slice's do
 const keyed = (s, field, key, patch) => mk(s, { [field]: { ...s.markets[field], [key]: { ...IDLE, ...own(s.markets[field], key), ...patch } } });
 const read = (s, patch) => mk(s, { results: { ...s.markets.results, ...patch } });
-// the explore reads: All's and each kind's own; the tabs: those, China, Watching, All results and the Desk
-const EXPLORED = new Set(ACCOUNT_TAB_IDS);
-const TABS = new Set([...EXPLORED, 'china', 'watching', 'results', DESK_TAB]);
+// the explore reads, one a tab (the Watchlist's the unscoped read), each kept with the query it was asked with
+const EXPLORED = new Set(MARKET_TABS);
 // a market's history: an A share's (cn: and its six digits, never another cn: id) or another Account key's, at one of the
 // candle ranges
-const charted = (id, range) => (isCnKey(id) || (isAccountKey(id) && !String(id).startsWith('cn:'))) && CANDLE_RANGES.includes(range);
-// the China ranking's two sorts
+const charted = (id, range) => (isLocalKey(id) || isComputeKey(id) || (isAccountKey(id) && !String(id).startsWith('cn:'))) && CANDLE_RANGES.includes(range);
+// a local ranking's two sorts
 const RANKED = new Set(['volume', 'movers']);
 const rank = (s, patch) => mk(s, { rank: { ...s.markets.rank, ...patch } });
+// a ranking's answer for a query other than the one last asked (a region left behind, landing late: Review Focus 5) lands nowhere;
+// one that names no query lands as China A's always did
+const overtaken = (s, query) => typeof query === 'string' && typeof s.markets.rank?.query === 'string' && s.markets.rank.query !== query;
+const asked = query => (typeof query === 'string' ? { query } : {});
+// a venue's state, its provider the only one of that venue: the others kept, in LOCAL_VENUES's order
+function provided(s, venue, status) {
+  const others = (Array.isArray(s.markets.providers) ? s.markets.providers : []).filter(p => venueOfMarket(p?.market) !== venue);
+  const order = p => LOCAL_VENUES.indexOf(venueOfMarket(p?.market) ?? '');
+  return mk(s, { providers: [...others, ...localProviderOf(venue, status)].sort((a, b) => order(a) - order(b)) });
+}
 const named = v => typeof v === 'string' && v !== '';
 // what the market says of its leverage — the most it takes and the margin modes it sets — kept only where it says them (the Leverage
 // sheet bounds its field by them)
@@ -44,6 +54,7 @@ const depth = (s, id, part, patch) => {
   const page = own(s.markets.depth, id);
   return mk(s, { depth: { ...s.markets.depth, [id]: { ...(isRecord(page) ? page : {}), [part]: { ...DEPTH_IDLE, ...own(page, part), ...patch } } } });
 };
+const CHAIN_IDLE = { status: 'idle', query: null, data: null, at: null, message: null };
 // a tab starts from Most traded, as Linqi's does
 const onTab = tab => ({ tab, sort: 'volume' });
 
@@ -51,24 +62,63 @@ export const reducers = {
   marketSourcesLoading: s => mk(s, { sources: { ...IDLE, ...s.markets.sources, status: 'loading', message: null } }),
   marketSourcesLoaded: (s, { data, at } = {}) => mk(s, { sources: { status: 'ready', data, at, message: null } }),
   marketSourcesFailed: (s, { at, message = null } = {}) => mk(s, { sources: { ...IDLE, ...s.markets.sources, status: 'error', at, message } }),
+  // an option chain's page (spec 2026-11-22 §5.4): its read by the query last asked — an answer or a failure for a query other than
+  // that one (an expiry or a venue left behind, landing late: Review Focus 5) lands nowhere; a failed read keeps the chain it had,
+  // with the market's sentence when it refused (`message`, else null); leaving the page drops it and the picks made on it
+  chainLoading: (s, { query } = {}) => (named(query) ? mk(s, { chain: { ...CHAIN_IDLE, ...s.markets.chain, status: 'loading', query } }) : s),
+  chainLoaded: (s, { query, data, at = null } = {}) => (named(query) && s.markets.chain?.query === query && isRecord(data)
+    ? mk(s, { chain: { status: 'ready', query, data, at, message: null } }) : s),
+  chainFailed: (s, { query, at = null, message = null } = {}) => (named(query) && s.markets.chain?.query === query
+    ? mk(s, { chain: { ...CHAIN_IDLE, ...s.markets.chain, status: 'error', at, message } }) : s),
+  chainDropped: s => (s.markets.chain?.query == null && s.markets.chainPick == null ? s : mk(s, { chain: { ...CHAIN_IDLE }, chainPick: null })),
+  // a venue or an expiry picked on a chain's page, for its underlying: a venue picked goes back to that venue's nearest expiry
+  chainPicked(s, { underlying, venue, expiry } = {}) {
+    if (!named(underlying)) return s;
+    const was = s.markets.chainPick?.underlying === underlying ? s.markets.chainPick : { underlying, venue: null, expiry: null };
+    if (named(venue) && venue !== was.venue) return mk(s, { chainPick: { underlying, venue, expiry: null } });
+    if (named(expiry) && expiry !== was.expiry) return mk(s, { chainPick: { ...was, expiry } });
+    return s;
+  },
+  // an index's quote (spec 2026-11-22-markets-compute §5, wire/compute.js computeQuoteOf's), by its key: a failed read keeps the quote it
+  // had, with the market's sentence when it refused (`message`, else null)
+  computeQuoteLoading: (s, { id } = {}) => (isComputeKey(id) ? keyed(s, 'computeQuotes', id, { status: 'loading' }) : s),
+  computeQuoteLoaded: (s, { id, data, at = null } = {}) => (isComputeKey(id) && isRecord(data) ? keyed(s, 'computeQuotes', id, { status: 'ready', data, at, message: null }) : s),
+  computeQuoteFailed: (s, { id, at = null, message = null } = {}) => (isComputeKey(id) ? keyed(s, 'computeQuotes', id, { status: 'error', at, message }) : s),
+  // a search's option rows (explore?asset=crypto|stocks&form=option&q=…, the market's: one read an asset), kept with the query they
+  // answer; another query's rows go
+  optionHitsLoaded(s, { q, asset, data = null } = {}) {
+    if (typeof q !== 'string' || !['crypto', 'stocks'].includes(asset)) return s;
+    const kept = s.markets.optionHits?.q === q ? s.markets.optionHits : { q, crypto: null, stocks: null };
+    return mk(s, { optionHits: { ...kept, [asset]: data } });
+  },
+
   // the A shares: the cn watchlist as stored; their quotes by cn id (the Account's, host/markets.js merges them) and the state of
   // that read; China's state as the Account says it (its ranking's status, or a refused quote's), the only setter of the
   // providers; the prices a search's A-share hits carry, by cn id
   watchlistLoaded: (s, { items, error }) => mk(s, { watchlist: items, watchError: error }),
   quotesUpdated: (s, { quotes, connection }) => mk(s, { quotes, connection }),
-  chinaStatusUpdated: (s, { status } = {}) => mk(s, { providers: chinaProviderOf(status) }),
+  chinaStatusUpdated: (s, { status } = {}) => provided(s, 'china', status),
+  // a local venue's state (Hong Kong, Korea, Taiwan, the indices; China's too), from its ranking or a refused quote
+  localStatusUpdated: (s, { venue, status } = {}) => (LOCAL_VENUES.includes(venue) ? provided(s, venue, status) : s),
   hitQuotesLoaded: (s, { quotes } = {}) => mk(s, { hitQuotes: isRecord(quotes) ? quotes : {} }),
 
-  // the Account's explore reads by tab (`all` is explore?limit=200, a kind's its own explore?tab=<kind>&limit=200), and the
-  // search's (explore?q=): a failed read keeps its rows, with the Account's sentence when it refused (`message`, else null)
+  // the explore reads by tab (market-view.js exploreQueryOf's, kept with the query asked), and the search's (explore?q=): a
+  // failed read keeps its rows, with the Account's sentence when it refused (`message`, else null)
   exploreLoading: (s, { tab } = {}) => (EXPLORED.has(tab) ? keyed(s, 'explore', tab, { status: 'loading' }) : s),
-  exploreLoaded: (s, { tab, data, at } = {}) => (EXPLORED.has(tab) ? keyed(s, 'explore', tab, { status: 'ready', data, at, message: null }) : s),
-  exploreFailed: (s, { tab, at, message = null } = {}) => (EXPLORED.has(tab) ? keyed(s, 'explore', tab, { status: 'error', at, message }) : s),
-  // the China tab's ranking (the Account's explore?tab=china, as rankOf keeps it), by the sort it was read for: a failed read keeps
-  // its rows
-  rankLoading: (s, { sort } = {}) => (RANKED.has(sort) ? rank(s, { status: 'loading', sort }) : s),
-  rankLoaded: (s, { sort, data, at } = {}) => (RANKED.has(sort) ? rank(s, { status: 'ready', sort, data, at, message: null }) : s),
-  rankFailed: (s, { sort, at, message = null } = {}) => (RANKED.has(sort) ? rank(s, { status: 'error', sort, at, message }) : s),
+  exploreLoaded: (s, { tab, data, at, query = null } = {}) => (EXPLORED.has(tab) ? keyed(s, 'explore', tab, { status: 'ready', data, at, message: null, query }) : s),
+  // a failed read for the query kept keeps its rows; one for another query drops them, so no rows of other filters are drawn
+  exploreFailed(s, { tab, at, message = null, query } = {}) {
+    if (!EXPLORED.has(tab)) return s;
+    const kept = own(s.markets.explore, tab);
+    const other = typeof query === 'string' && own(kept, 'query') !== query;
+    return keyed(s, 'explore', tab, { status: 'error', at, message, ...(other ? { data: null, query } : {}) });
+  },
+  // a region's own ranking — Stocks › China A, Hong Kong, Korea, Taiwan, Indices on Spot (explore?asset=…&form=spot&region=…, as
+  // wire/local.js localRankOf keeps it) — by the sort and the query it was read for: a failed read keeps its rows; an answer for a
+  // query other than the one last asked is dropped
+  rankLoading: (s, { sort, query } = {}) => (RANKED.has(sort) ? rank(s, { status: 'loading', sort, ...asked(query) }) : s),
+  rankLoaded: (s, { sort, data, at, query } = {}) => (RANKED.has(sort) && !overtaken(s, query) ? rank(s, { status: 'ready', sort, data, at, message: null }) : s),
+  rankFailed: (s, { sort, at, message = null, query } = {}) => (RANKED.has(sort) && !overtaken(s, query) ? rank(s, { status: 'error', sort, at, message }) : s),
   resultsLoading: s => read(s, { status: 'loading' }),
   resultsLoaded: (s, { data, at } = {}) => read(s, { status: 'ready', data, at, message: null }),
   resultsFailed: (s, { at, message = null } = {}) => read(s, { status: 'error', at, message }),
@@ -167,43 +217,60 @@ export const reducers = {
     return mk(s, { asked });
   },
 
-  // the Account's tabs, Watching and All results; a tab starts from Most traded
-  setMarketsScope(s, scope) {
-    if (!MARKET_SCOPE_IDS.includes(scope) || (scope === marketScopeOf(s.markets) && !marketSourceOf(s.markets))) return s;
-    return mk(s, {
-      scope, source: '', ...onTab('all'), q: '', explore: {}, results: { ...IDLE },
-      rank: { ...IDLE, sort: 'volume', message: null },
-    });
-  },
-  // Choosing another source's category is one transition: the host asks only that final source and tab.
-  setMarketsLocation(s, { scope, source = '', tab = 'all' } = {}) {
-    if (!MARKET_SCOPE_IDS.includes(scope) || !marketCategoryIds(scope).includes(tab)) return s;
-    if (source && (scope !== 'more' || tab === 'china' || !moreSourcesOf(s.markets).some(item => item.id === source))) return s;
-    if (scope === marketScopeOf(s.markets) && source === marketSourceOf(s.markets)) return reducers.setMarketsTab(s, tab);
-    return mk(s, {
-      scope, source, ...onTab(tab), q: '', explore: {}, results: { ...IDLE },
-      rank: { ...IDLE, sort: 'volume', message: null },
-    });
-  },
+  // Markets by underlying (spec 2026-11-19 G1–G6): a tab starts from Most traded, US, every Form, its main sources, no popover
+  // open, and ends a search; a region pick goes back to the main sources (on China A to Spot alone); a Form the main sources
+  // do not carry switches Source to All sources (G4); a Source whose sources do not carry the Form set clears it
   setMarketsTab(s, tab) {
-    if (!TABS.has(tab) || tab === s.markets.tab || (tab === 'china' && marketSourceOf(s.markets))) return s;
-    // Watching reads across every source. Its broad answer must never stand in for a focused source's next list.
-    const leavingWatch = s.markets.tab === 'watching' && MARKET_SCOPE_IDS.includes(s.markets.scope);
-    return mk(s, { ...onTab(tab), ...(leavingWatch ? { explore: {} } : {}) });
+    // the tab already open, no search: as it is, its filters kept
+    if (!MARKET_TABS.includes(tab) || (tab === s.markets.tab && blank(s.markets.q))) return s;
+    return mk(s, { ...onTab(tab), region: 'us', form: '', source: 'main', open: null, q: '', results: { ...IDLE }, optionHits: { q: '', crypto: null, stocks: null } });
   },
+  setMarketsRegion(s, id) {
+    const m = s.markets;
+    if (!['stocks', 'indices'].includes(m.tab) || !REGIONS[m.tab].includes(id)) return s;
+    const next = { ...m, region: id, source: 'main', open: null };
+    return mk(s, { region: id, source: 'main', open: null, form: formsInView(next).includes(m.form) ? m.form : '' });
+  },
+  setMarketsForm(s, id) {
+    const m = s.markets;
+    if (m.tab === 'watchlist' || (id !== '' && !formsInView(m).includes(id))) return s;
+    // the options view's one fixed Source ('options') is left behind with it
+    const was = m.source === 'options' ? 'main' : m.source;
+    let source = id !== '' && was === 'main' && !mainFormsOf({ ...m, source: was, form: id === 'option' ? '' : m.form }).includes(id) ? 'all' : was;
+    // a view on a region's own read has one fixed source: a family picked before does not wait to reappear
+    // and so has Compute on Spot or with no form (spec 2026-11-22-markets-compute §5)
+    if (onLocal({ ...m, form: id }) || id === 'option' || computeFixed({ ...m, form: id })) source = 'main';
+    return mk(s, { form: id, source, open: null });
+  },
+  setMarketsSource(s, v) {
+    const m = s.markets;
+    if (m.tab === 'watchlist' || !isSourceOf(m, v)) return s;
+    const form = m.form && !formsOfSource({ ...m, source: v }).includes(m.form) ? '' : m.form;
+    return mk(s, { source: v, form, open: null });
+  },
+  // a filter's popover opened by its name, a second press (or null) closing it
+  openMarketsFilter(s, name) {
+    const open = ['region', 'form', 'source'].includes(name) && s.markets.open !== name ? name : null;
+    return open === s.markets.open ? s : mk(s, { open });
+  },
+  // a chip removed: the Form back to all, the Source back to Main (with a Form the main sources do not carry)
+  clearMarketsChip(s, kind) {
+    if (kind === 'form') return s.markets.form ? mk(s, { form: '', ...(s.markets.source === 'options' ? { source: 'main' } : {}) }) : s;
+    if (kind === 'source') return s.markets.source !== 'main' ? reducers.setMarketsSource(s, 'main') : s;
+    return s;
+  },
+  // the empty table's button (§5.3): the main sources and every Form, the region kept (G2)
+  marketsBackToMain: s => mk(s, { source: 'main', form: '', open: null }),
   // a sort by its id (the seg's data-value); its word is the renderer's
   setMarketsSort(s, v) {
     return ACCOUNT_SORT_IDS.includes(v) && v !== s.markets.sort ? mk(s, { sort: v }) : s;
   },
-  // a query typed from nothing opens All results; cleared there, it goes back to All; cleared anywhere, the search's read goes
+  // the query typed (G5): the tab and its filters stay as they are, for Back to <tab>; cleared, the search's read goes
   setMarketsQuery(s, q) {
     const v = String(q ?? '');
     const m = s.markets;
     if (v === m.q) return s;
-    const was = !blank(m.q);
-    const is = !blank(v);
-    if (is && !was) return mk(s, { q: v, ...(m.tab === 'results' ? {} : onTab('results')) });
-    if (was && !is) return mk(s, { q: v, results: { ...IDLE }, ...(m.tab === 'results' ? onTab('all') : {}) });
-    return mk(s, { q: v });
+    // a search closes a filter's popover (the filters are not drawn while it shows), so Back to <tab> finds it closed
+    return blank(v) && !blank(m.q) ? mk(s, { q: v, results: { ...IDLE }, optionHits: { q: '', crypto: null, stocks: null } }) : mk(s, blank(v) ? { q: v } : { q: v, open: null });
   },
 };

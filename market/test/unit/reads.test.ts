@@ -6,7 +6,7 @@ import { isRefusal, type Refusal } from "../../src/core/errors.ts";
 import type { ExchangeClient, OpenExchange } from "../../src/live/exchange.ts";
 import { exchangeTickers, kalshiPublic, polymarketPublic, PUBLIC_HOSTS } from "../../src/live/public-markets.ts";
 import type { Http } from "../../src/live/types.ts";
-import { CHINA_SEARCH_WAIT_MS, historyAsk, marketReads, mountReads, NEWS_PER_SYMBOL, type CandlesView } from "../../src/reads.ts";
+import { CHINA_SEARCH_WAIT_MS, COIN_CHANGE_WAIT_MS, COMPUTE_EVENT_KEEP_MS, COMPUTE_EVENT_WAIT_MS, historyAsk, marketReads, mountReads, NEWS_PER_SYMBOL, OPTION_LIST_WAIT_MS, type CandlesView } from "../../src/reads.ts";
 import type { Headline, NewsSource } from "../../src/live/news.ts";
 import { CHINA_NOTE, chinaSource, type ChinaHistory, type ChinaMarket, type ChinaRead, type ChinaSource, type ChinaStatus } from "../../src/live/china.ts";
 import type { CnHttp, CnReply } from "../../src/live/cn-http.ts";
@@ -17,7 +17,10 @@ import { INTERVAL_MS, type Candle, type CandleInterval, type CandlePage, type Ca
 import { no } from "../../src/refuse.ts";
 import { startMarketServer, type MarketServerHandle } from "../../src/server.ts";
 import type { Listing, PublicSource } from "../../src/live/public-markets.ts";
-import { fakeChina, fakeHub, fakeSource, listing } from "../fakes.ts";
+import { HK_NOTE } from "../../src/live/hongkong.ts";
+import { chainOf, fakeChina, fakeCryptoOptions, fakeHub, fakeIndices, fakeLocal, fakeOrnn, fakeSource, fakeUsOptions, listing, READ_AT } from "../fakes.ts";
+import { OPTION_QUOTE_KEEP_MS } from "../../src/core.ts";
+import { usOptions, type UsQuote } from "../../src/live/options-us.ts";
 
 const servers: MarketServerHandle[] = [];
 afterEach(async () => {
@@ -214,7 +217,7 @@ describe("the market's refusals say nothing of an account", () => {
   it("a pair that is not China's, in quotes: E_VENUE_RAIL_CLOSED, priced in explore", async () => {
     const { get } = await market();
     const [pub] = (await get("/api/quotes?pairs=fake|BTC/USDT")).body.quotes as Array<Record<string, any>>;
-    expect(pub!.refusal).toMatchObject({ code: "E_VENUE_RAIL_CLOSED", venue: "fake", message: '"fake" is priced in explore: the market quotes A shares only (venue "china")' });
+    expect(pub!.refusal).toMatchObject({ code: "E_VENUE_RAIL_CLOSED", venue: "fake", message: '"fake" is priced in explore: the market quotes A shares (venue "china"), Hong Kong, Korean and Taiwanese shares (hk, kr, tw), the cash indices (ix) and Ornn\'s compute indices (ornn)' });
   });
 
   it("China not read: its sentence unchanged, its code the market's", async () => {
@@ -330,7 +333,7 @@ describe("a public market's price history: windows and memory", () => {
   const HOUR = 60 * MIN;
   const DAY = 24 * HOUR;
   const NOW = Date.parse("2026-10-17T07:03:30Z");
-  const view = (r: CandlesView | ChinaHistory | Refusal): CandlesView => {
+  const view = (r: Awaited<ReturnType<ReturnType<typeof marketReads>["candles"]>>): CandlesView => {
     if (isRefusal(r)) throw new Error(`refused: ${r.code} ${r.message}`);
     if (!("interval" in r)) throw new Error("an A share's history, not a market's bars");
     return r;
@@ -505,7 +508,7 @@ describe("China in the market's reads", () => {
 
     // ---- the recording stand-in ---------------------------------------------------------------------------------------------------------
   const cnRow = (symbol: string, name: string, price: number): ExploreItem => ({
-    key: `cn:${symbol}`, kind: "ashare", name, base: symbol, currency: "CNY", price, quoteFrom: "Tencent", tabs: ["china"],
+    key: `cn:${symbol}`, kind: "ashare", name, base: symbol, currency: "CNY", asset: "stocks", form: "spot", region: "cn", price, quoteFrom: "Tencent", tabs: ["china"],
     at: [{ venue: "china", venueName: "Tencent", symbol, connected: false, canTrade: false, public: true, price, quoteFrom: "Tencent" }],
   });
   const LIVE: ChinaStatus = { state: "live", said: "Tencent · answering", at: "2026-11-02T02:40:00.000Z" };
@@ -685,7 +688,7 @@ describe("China in the market's reads", () => {
       expect(s.calls.quotes).toEqual([["600519", "688981", "000002"]]);
       expect(got.map((r) => [r.venue, r.symbol, r.market ? "market" : r.refusal!.message])).toEqual([
         ["china", "600519", "market"],
-        ["nowhere", "BTC/USDT", '"nowhere" is priced in explore: the market quotes A shares only (venue "china")'],
+        ["nowhere", "BTC/USDT", '"nowhere" is priced in explore: the market quotes A shares (venue "china"), Hong Kong, Korean and Taiwanese shares (hk, kr, tw), the cash indices (ix) and Ornn\'s compute indices (ornn)'],
         ["china", "688981", "market"],
         ["china", "60051", "an A share is its six digits"],
         ["china", "000002", "no A-share quote for 000002"],
@@ -905,5 +908,769 @@ describe("the market's headline read, GET /api/news", () => {
     const r = await fetch(`${srv.url}/api/news?symbols=INTC`);
     expect(r.status).toBe(409);
     expect(((await r.json()) as { refusal: { code: string } }).refusal.code).toBe("E_MARKET_UNKNOWN_SOURCE");
+  });
+});
+
+describe("the old params' answers, pinned before markets-by-underlying", () => {
+  /** one fixed stand-in source set: a Hyperliquid perp, two trade.xyz perps, a Cboe stock, a Robinhood token, a Kalshi and a Polymarket
+   * event, and a pre-IPO company; names are not pinned (the perp rows are renamed by G7), only each row's key and tabs */
+  const PM = `0x${"ab".repeat(32)}`;
+  const later = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const at = (id: string, kind: PublicSource["kind"], rows: Listing[], connectTo = id): PublicSource => ({
+    ...fakeSource({ id }), kind, connectTo, connector: `live:exchange:${connectTo}`, listings: async () => rows.map((r) => ({ ...r })),
+  });
+  const SOURCES = (): PublicSource[] => [
+    at("hyperliquid", "exchange", [listing("BTC", 62_000, { kind: "perp", base: "BTC", quote: "USDC", category: "crypto" })]),
+    at("trade-xyz", "exchange", [
+      listing("xyz:NVDA", 180, { kind: "perp", base: "xyz:NVDA", quote: "USDC", category: "stocks" }),
+      listing("xyz:SP500", 6_500, { kind: "perp", base: "xyz:SP500", quote: "USDC", category: "indices" }),
+    ]),
+    at("cboe", "stocks", [listing("NVDA", 181, { kind: "stock", base: "NVDA", quote: "USD" })]),
+    at("robinhood-stock-tokens", "tokens", [listing("NVDA", 181, { kind: "token", base: "NVDA", quote: "USD" })]),
+    at("kalshi", "events", [listing("KXFEDDECISION-26DEC-H0:YES", 0.9, { kind: "event", base: "YES", quote: "USD", outcome: "Yes", category: "Economics", closeTime: later, group: { id: "KXFEDDECISION-26DEC-H0", title: "Fed holds in December?" } })]),
+    at("polymarket", "events", [listing(`${PM}:Yes`, 0.4, { kind: "event", base: "Yes", quote: "USDC", outcome: "Yes", category: "Crypto", closeTime: later, group: { id: PM, title: "Bitcoin above 100k?" } })]),
+    at("okx-preipo", "exchange", [listing("ANTHROPIC/USDT:USDT", 204, { kind: "perp", base: "ANTHROPIC", category: "Pre-IPO", group: { id: "preipo:anthropic", title: "Anthropic" }, implied: { perPoint: 1e10, unit: "OKX's unit", usd: 2_040_000_000_000 } })], "okx"),
+  ];
+  const keysAndTabs = (body: Record<string, any>) => ({ items: body.items.map((i: ExploreItem) => [i.key, i.tabs]), tabs: body.tabs });
+
+  const ALL_TABS = [{ id: "all", label: "All", count: 8 }, { id: "crypto", label: "Crypto", count: 1 }, { id: "stocks", label: "Stocks", count: 2 }, { id: "indices", label: "Indices", count: 1 }, { id: "rwas", label: "RWAs", count: 1 }, { id: "perps", label: "Perps", count: 3 }, { id: "preipo", label: "Pre-IPO", count: 1 }, { id: "predictions", label: "Predictions", count: 2 }];
+  const PINNED: Array<[string, { items: Array<[string, string[]]>; tabs: Array<{ id: string; label: string; count: number }> }]> = [
+    ["tab=predictions", { items: [["kalshi:KXFEDDECISION-26DEC-H0", ["all", "predictions"]], [`pm:${PM}`, ["all", "predictions"]]], tabs: ALL_TABS }],
+    ["tab=perps&limit=5", { items: [["perp:BTC", ["all", "perps", "crypto"]], ["perp:xyz:NVDA", ["all", "perps", "stocks"]], ["perp:xyz:SP500", ["all", "perps", "indices"]]], tabs: ALL_TABS }],
+    ["scope=xyz&tab=stocks", { items: [["perp:xyz:NVDA", ["all", "perps", "stocks"]]], tabs: [{ id: "all", label: "All", count: 2 }, { id: "stocks", label: "Stocks", count: 1 }, { id: "indices", label: "Indices", count: 1 }, { id: "perps", label: "Perps", count: 2 }] }],
+    ["scope=more&source=cboe", { items: [["stock:NVDA", ["all", "stocks"]]], tabs: [{ id: "all", label: "All", count: 1 }, { id: "stocks", label: "Stocks", count: 1 }] }],
+    ["q=nv", { items: [["perp:xyz:NVDA", ["all", "perps", "stocks"]], ["stock:NVDA", ["all", "stocks"]], ["rwa:NVDA", ["all", "rwas"]]], tabs: [{ id: "all", label: "All", count: 3 }, { id: "stocks", label: "Stocks", count: 2 }, { id: "rwas", label: "RWAs", count: 1 }, { id: "perps", label: "Perps", count: 1 }] }],
+    ["key=stock:NVDA", { items: [["stock:NVDA", ["all", "stocks"]]], tabs: [{ id: "all", label: "All", count: 1 }, { id: "stocks", label: "Stocks", count: 1 }] }],
+  ];
+
+  it.each(PINNED)("%s", async (query, want) => {
+    const { get } = await market({ sources: SOURCES() });
+    const got = await get(`/api/explore?${query}`);
+    expect(got.status).toBe(200);
+    expect(keysAndTabs(got.body)).toEqual(want);
+  });
+});
+
+describe("explore by underlying", () => {
+  /** a stand-in source that records each listings ask and answers its rows whatever the limit (as a one-call universe read does) */
+  const src = (id: string, rows: Listing[], kind: PublicSource["kind"] = "exchange", asked: Array<[string, number]> = []): PublicSource => ({
+    ...fakeSource({ id }), kind, listings: async ({ limit }) => { asked.push([id, limit]); return rows.map((r) => ({ ...r })); },
+  });
+  const perp = (base: string, category: string, volumeUsd24h: number, extra: Partial<Listing> = {}): Listing =>
+    listing(`${base}-PERP`, 10, { kind: "perp", base, quote: "USDC", category, volumeUsd24h, ...extra });
+  const keys = (body: Record<string, any>) => body.items.map((i: ExploreItem) => i.key);
+
+  it("reads only the listed sources, raised to 200 each", async () => {
+    const asked: Array<[string, number]> = [];
+    const { get } = await market({ sources: ["hyperliquid-preipo", "trade-xyz", "kalshi", "okx"].map((id) => src(id, [], "exchange", asked)) });
+    const got = await get("/api/explore?source=hyperliquid-preipo,trade-xyz");
+    expect(got.status).toBe(200);
+    expect(asked).toEqual([["hyperliquid-preipo", 200], ["trade-xyz", 200]]);
+  });
+
+  it("reads every source at 40 with no source", async () => {
+    const asked: Array<[string, number]> = [];
+    const { get } = await market({ sources: ["hyperliquid", "kalshi", "okx"].map((id) => src(id, [], "exchange", asked)) });
+    expect((await get("/api/explore?asset=crypto")).status).toBe(200);
+    expect(asked).toEqual([["hyperliquid", 40], ["kalshi", 40], ["okx", 40]]);
+  });
+
+  it("returns a narrow class past a 200-row source", async () => {
+    const rows = [...Array.from({ length: 260 }, (_, i) => perp(`C${i}`, "crypto", 1e9 - i)), perp("EUR", "fx", 1), perp("JPY", "fx", 2)];
+    const { get } = await market({ sources: [src("hyperliquid", rows)] });
+    const got = await get("/api/explore?asset=fx&limit=200");
+    expect(got.status).toBe(200);
+    expect(keys(got.body)).toEqual(["perp:JPY", "perp:EUR"]);
+  });
+
+  it("strips xyz: listings from hyperliquid-preipo when trade-xyz is listed too", async () => {
+    const pre = (symbol: string, slug: string, title: string): Listing =>
+      listing(symbol, 100, { kind: "perp", base: symbol, quote: "USDC", category: "Pre-IPO", group: { id: `preipo:${slug}`, title }, implied: { perPoint: 1e9, unit: "a $1B unit", usd: 100e9 } });
+    const legacy = src("hyperliquid-preipo", [pre("xyz:SPACEX", "spacex", "SpaceX"), pre("vntl:OPENAI", "openai", "OpenAI")]);
+    const xyz = src("trade-xyz", [pre("xyz:SPACEX", "spacex", "SpaceX")]);
+    const { get } = await market({ sources: [legacy, xyz] });
+    const got = await get("/api/explore?source=hyperliquid-preipo,trade-xyz&asset=preipo");
+    const lines = Object.fromEntries(got.body.items.map((i: ExploreItem) => [i.key, i.at.map((a) => [a.venue, a.symbol])]));
+    expect(lines).toEqual({ "preipo:spacex": [["trade-xyz", "xyz:SPACEX"]], "preipo:openai": [["hyperliquid-preipo", "vntl:OPENAI"]] });
+    // hyperliquid-preipo alone keeps its legacy line, as before
+    const alone = await get("/api/explore?source=hyperliquid-preipo&asset=preipo");
+    expect(keys(alone.body).sort()).toEqual(["preipo:openai", "preipo:spacex"]);
+  });
+
+  it("is the China read for asset=stocks&region=cn", async () => {
+    const read: ChinaRead = { sort: "volume", total: 5577, asOf: "2026-11-19T07:00:00.000Z", session: { phase: "closed", lastSession: "2026-11-18" } as ChinaRead["session"], status: { state: "live", said: "Tencent · answering" } as ChinaStatus };
+    const row = (await fakeChina().search("600519")) as ExploreItem[];
+    const ranks: string[] = [];
+    const china = { ...fakeChina(), rank: async (sort: "volume" | "movers") => { ranks.push(sort); return { items: row, read: { ...read, sort } }; } };
+    const reads = marketReads(createMarketCore({ sources: [fakeSource({ id: "okx" })], china }));
+    for (const query of [{ asset: "stocks", region: "cn" }, { region: "cn" }, { asset: "stocks", form: "spot", region: "cn" }]) {
+      const got = await reads.explore(query);
+      if (isRefusal(got)) throw new Error(got.message);
+      expect(got.items.map((i) => i.key)).toEqual(["cn:600519"]);
+      expect(got.tabs).toEqual([{ id: "china", label: "China", count: 5577 }]);
+      expect(got.china?.total).toBe(5577);
+    }
+    expect(ranks).toEqual(["volume", "volume", "volume"]);
+    expect(await reads.explore({ asset: "stocks", region: "cn", sort: "closing" })).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "China is sorted by volume or movers" });
+  });
+
+  it("answers no rows for region=cn with another asset", async () => {
+    const { get } = await market({ sources: [src("hyperliquid", [perp("BTC", "crypto", 1e9)])] });
+    for (const query of ["asset=crypto&region=cn", "asset=stocks&form=perp&region=cn"]) {
+      const got = await get(`/api/explore?${query}`);
+      expect(got.status, query).toBe(200);
+      expect([got.body.items, got.body.tabs, got.body.movers, got.body.mostTraded]).toEqual([[], [], [], []]);
+    }
+  });
+
+  it("refuses a source with region=cn", async () => {
+    const { get } = await market({ sources: [src("cboe", [])] });
+    const got = await get("/api/explore?source=cboe&asset=stocks&region=cn");
+    expect(got.status).toBe(409);
+    expect(got.body.refusal).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "China is not part of a selected public source" });
+  });
+
+  it("refuses mixing the old navigation with the new", async () => {
+    const asked: Array<[string, number]> = [];
+    const { get } = await market({ sources: ["kalshi", "polymarket"].map((id) => src(id, [], "events", asked)) });
+    for (const query of ["tab=perps&asset=crypto", "scope=xyz&form=perp", "source=kalshi,polymarket&scope=more", "tab=china&region=cn"]) {
+      const got = await get(`/api/explore?${query}`);
+      expect(got.status, query).toBe(400);
+      expect(got.body.error).toContain("ask one way or the other");
+    }
+    expect(asked).toEqual([]);
+    // the read says the same as a refusal
+    const reads = marketReads(createMarketCore({ sources: [src("kalshi", [])] }));
+    expect(await reads.explore({ tab: "perps", asset: "crypto" })).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: expect.stringContaining("ask one way or the other") });
+  });
+
+  it("validates the source list id by id", async () => {
+    const asked: Array<[string, number]> = [];
+    const ids = ["kalshi", "polymarket", ...Array.from({ length: 11 }, (_, i) => `s${i}`)];
+    const { get } = await market({ sources: ids.map((id) => src(id, [], "events", asked)) });
+    const nope = await get("/api/explore?source=kalshi,nope");
+    expect(nope.status).toBe(409);
+    expect(nope.body.refusal).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: expect.stringContaining('"nope"') });
+    expect((await get("/api/explore?source=kalshi,,polymarket")).status).toBe(409);
+    expect((await get("/api/explore?source=kalshi,polymarket,")).status).toBe(409);
+    expect(asked).toEqual([]);
+    expect((await get(`/api/explore?source=${encodeURIComponent("kalshi, polymarket")}`)).status).toBe(200);
+    expect(asked.map(([id]) => id)).toEqual(["kalshi", "polymarket"]);
+    // a duplicate is dropped: kalshi asked once (a fresh market, so no listing is already kept)
+    const once: Array<[string, number]> = [];
+    const fresh = await market({ sources: ids.map((id) => src(id, [], "events", once)) });
+    expect((await fresh.get("/api/explore?source=kalshi,kalshi&asset=macro")).status).toBe(200);
+    expect(once).toEqual([["kalshi", 200]]);
+    asked.length = 0;
+    const thirteen = await get(`/api/explore?source=${ids.join(",")}`);
+    expect(thirteen.status).toBe(409);
+    expect(thirteen.body.refusal.message).toContain("at most 12");
+    const long = await get(`/api/explore?source=kalshi,${"x".repeat(395)}`);
+    expect(`kalshi,${"x".repeat(395)}`).toHaveLength(402);
+    expect(long.status).toBe(409);
+    expect(long.body.refusal.message).toContain("400 characters");
+    expect(asked).toEqual([]);
+  });
+
+  it("refuses an unknown asset, form or region", async () => {
+    const { get } = await market();
+    for (const [query, words] of [["asset=bonds", "crypto, stocks, indices, commodities, compute, fx, preipo, macro"], ["form=swap", "spot, perp, token, event, option"], ["region=mars", "us, cn, hk, jp, kr, tw, in, eu"]]) {
+      const got = await get(`/api/explore?${query}`);
+      expect(got.status, query).toBe(409);
+      expect(got.body.refusal).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: expect.stringContaining(words!) });
+    }
+  });
+
+  it("keeps the new params apart in the 30-second keep", async () => {
+    const asked: Array<[string, number]> = [];
+    const { get } = await market({ sources: [src("hyperliquid", [perp("BTC", "crypto", 1e9), perp("EUR", "fx", 1e7)], "exchange", asked)] });
+    const crypto = await get("/api/explore?asset=crypto");
+    const fx = await get("/api/explore?asset=fx");
+    expect([keys(crypto.body), keys(fx.body)]).toEqual([["perp:BTC"], ["perp:EUR"]]);
+    expect(keys((await get("/api/explore?form=perp")).body)).toEqual(["perp:BTC", "perp:EUR"]);
+    expect(keys((await get("/api/explore?asset=crypto")).body)).toEqual(["perp:BTC"]);
+  });
+
+  it("searches as today with q and no new params", async () => {
+    const china = fakeChina();
+    const search = vi.fn(china.search);
+    const reads = marketReads(createMarketCore({ sources: [fakeSource({ id: "okx" })], china: { ...china, search } }));
+    const today = await reads.explore({ q: "600519" });
+    expect(isRefusal(today) ? today : today.items.map((i) => i.key)).toEqual(["cn:600519"]);
+    expect(search).toHaveBeenCalledOnce();
+    // with a new param the search is the dollar rows' alone
+    const crypto = await reads.explore({ q: "600519", asset: "crypto" });
+    expect(isRefusal(crypto) ? crypto : crypto.items).toEqual([]);
+    expect(search).toHaveBeenCalledOnce();
+  });
+});
+
+/** THE LOCAL REGIONS IN THE MARKET'S READS: Hong Kong, Korea and Taiwan's rankings, searches, quotes and charts, and the world's cash indices,
+ * each over its fake (fakes.ts) — routed by underlying, beside the generic path that answers every other region and form */
+describe("the local regions and the world's indices in the market's reads", () => {
+  const answered = <T,>(v: T | Refusal): T => { if (isRefusal(v)) throw new Error(`refused: ${v.code} ${v.message}`); return v; };
+  const refused = (v: unknown): Refusal => { if (!isRefusal(v)) throw new Error(`answered: ${JSON.stringify(v).slice(0, 160)}`); return v; };
+  const src = (id: string, rows: Listing[]): PublicSource => ({ ...fakeSource({ id }), listings: async () => rows.map((r) => ({ ...r })) });
+  const perp = (base: string, category: string, volumeUsd24h: number): Listing => listing(`${base}-PERP`, 10, { kind: "perp", base, quote: "USDC", category, volumeUsd24h });
+  function regions(o: { sources?: PublicSource[] } = {}) {
+    const hk = fakeLocal("hk"), kr = fakeLocal("kr"), tw = fakeLocal("tw"), ix = fakeIndices();
+    const reads = marketReads(createMarketCore({ sources: o.sources ?? [fakeSource({ id: "okx" })], china: fakeChina(), hk: hk.source, kr: kr.source, tw: tw.source, indices: ix.source }));
+    return { reads, hk, kr, tw, ix };
+  }
+  const NAMES = { hk: ["Hong Kong", "hk:00700", "Tencent"], kr: ["Korea", "kr:005930", "Naver"], tw: ["Taiwan", "tw:2330", "TWSE"] } as const;
+
+  it("region hk, kr or tw on Stocks Spot (or with neither named) is that source's ranking, with its read", async () => {
+    for (const venue of ["hk", "kr", "tw"] as const) {
+      const r = regions();
+      const [label, key] = NAMES[venue];
+      for (const query of [{ region: venue }, { asset: "stocks", region: venue }, { asset: "stocks", form: "spot", region: venue }]) {
+        const got = answered(await r.reads.explore(query));
+        expect(got.items.map((i) => i.key)).toEqual([key]);
+        expect(got.tabs).toEqual([{ id: venue, label, count: 200 }]);
+        expect(got.local).toMatchObject({ venue, region: venue, sort: "volume", total: 200 });
+        expect(got.china).toBeUndefined();
+      }
+      answered(await r.reads.explore({ region: venue, sort: "movers" }));
+      expect(r[venue].calls.rank).toEqual(["volume", "volume", "volume", "movers"]);
+    }
+  });
+
+  it("a search on a local region is that source's hits alone", async () => {
+    const r = regions();
+    const got = answered(await r.reads.explore({ asset: "stocks", region: "hk", q: "tencent" }));
+    expect(got.items.map((i) => i.key)).toEqual(["hk:00700"]);
+    expect(got.tabs).toEqual([{ id: "hk", label: "Hong Kong", count: 1 }]);
+    expect([r.hk.calls.search, r.hk.calls.rank, r.kr.calls.search]).toEqual([["tencent"], [], []]);
+  });
+
+  it("refuses a source beside a local region, and the closing sort", async () => {
+    const r = regions();
+    expect(refused(await r.reads.explore({ asset: "stocks", region: "hk", source: "okx" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Hong Kong is not part of a selected public source" });
+    expect(refused(await r.reads.explore({ region: "kr", sort: "closing" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Korea is sorted by volume or movers" });
+    expect(r.kr.calls.rank).toEqual([]);
+  });
+
+  it("a local region the market does not read is refused in its words", async () => {
+    const reads = marketReads(createMarketCore({ sources: [] }));
+    expect(refused(await reads.explore({ region: "tw" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Taiwan is not read by this market" });
+    expect(refused(await reads.explore({ asset: "indices", form: "spot", region: "jp" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "The cash indices are not read by this market" });
+  });
+
+  it("asset=indices&form=spot is the region's cash indices, any region", async () => {
+    const r = regions();
+    const jp = answered(await r.reads.explore({ asset: "indices", form: "spot", region: "jp" }));
+    expect(jp.items.map((i) => i.key)).toEqual(["ix:jp:n225"]);
+    expect(jp.tabs).toEqual([{ id: "indices", label: "Indices", count: 1 }]);
+    expect(jp.local).toMatchObject({ venue: "ix", region: "jp", total: 1 });
+    const us = answered(await r.reads.explore({ asset: "indices", form: "spot", region: "us", sort: "movers" }));
+    expect(us.items.map((i) => i.key)).toEqual(["ix:us:spx"]);
+    expect(r.ix.calls.levels).toEqual([["jp", "volume"], ["us", "movers"]]);
+  });
+
+  it("every other region and form is the generic path: Korea's perps at trade.xyz, no Japanese spot shares, China's perps", async () => {
+    const r = regions({ sources: [src("trade-xyz", [perp("xyz:SMSN", "stocks", 1e7), perp("xyz:CAMBRICON", "stocks", 1e7), perp("BTC", "crypto", 1e9)])] });
+    const kr = answered(await r.reads.explore({ asset: "stocks", form: "perp", region: "kr", source: "trade-xyz" }));
+    expect(kr.items.map((i) => i.key)).toEqual(["perp:xyz:SMSN"]);
+    expect(kr.local).toBeUndefined();
+    const jp = answered(await r.reads.explore({ asset: "stocks", form: "spot", region: "jp" }));
+    expect(jp.items).toEqual([]);
+    const cn = answered(await r.reads.explore({ asset: "stocks", form: "perp", region: "cn", source: "trade-xyz" }));
+    expect(cn.items.map((i) => i.key)).toEqual(["perp:xyz:CAMBRICON"]);
+    expect([r.hk.calls.rank, r.kr.calls.rank, r.tw.calls.rank, r.ix.calls.levels]).toEqual([[], [], [], []]);
+  });
+
+  it("China's answer keeps china and carries local, venue china", async () => {
+    const read: ChinaRead = { sort: "volume", total: 5577, asOf: "2026-11-19T07:00:00.000Z", session: { phase: "closed", lastSession: "2026-11-18" } as ChinaRead["session"], status: { state: "live", said: "Tencent · answering" } as ChinaStatus };
+    const row = (await fakeChina().search("600519")) as ExploreItem[];
+    const china = { ...fakeChina(), rank: async (sort: "volume" | "movers") => ({ items: row, read: { ...read, sort } }) };
+    const reads = marketReads(createMarketCore({ sources: [], china }));
+    const got = answered(await reads.explore({ asset: "stocks", region: "cn" }));
+    expect(got.china).toMatchObject({ sort: "volume", total: 5577 });
+    expect(got.local).toEqual({ venue: "china", region: "cn", sort: "volume", total: 5577, asOf: read.asOf, session: read.session, status: read.status, note: CHINA_NOTE });
+  });
+
+  it("a search on All asks China, Hong Kong, Korea and Taiwan; a late Korea is in missing, the others answered", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const hk = fakeLocal("hk", { search: async () => [shareOf("hk", "00700")] });
+      const kr = fakeLocal("kr", { search: () => new Promise<never>(() => {}) });
+      const tw = fakeLocal("tw", { search: async () => no("E_VENUE_UNREACHABLE", { venue: "tw", message: "TWSE's search did not answer" }) });
+      const reads = marketReads(createMarketCore({ sources: [fakeSource({ id: "okx" })], china: fakeChina(), hk: hk.source, kr: kr.source, tw: tw.source }));
+      const asked = reads.explore({ q: "600519" });
+      await vi.advanceTimersByTimeAsync(CHINA_SEARCH_WAIT_MS + 10);
+      const x = answered(await asked);
+      expect(x.items.map((i) => i.key)).toEqual(["cn:600519", "hk:00700"]);
+      expect(x.missing).toEqual([
+        expect.objectContaining({ venue: "kr", venueName: "Naver", connected: false, why: "Naver did not answer in 4 seconds" }),
+        expect.objectContaining({ venue: "tw", venueName: "TWSE", connected: false, why: "TWSE's search did not answer" }),
+      ]);
+      expect([hk.calls.search, kr.calls.search, tw.calls.search]).toEqual([["600519"], ["600519"], ["600519"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("quotes: Hong Kong, Korea, Taiwan and the indices, one read per venue; a bad code refused per pair", async () => {
+    const r = regions();
+    const got = answered(await r.reads.quotes([{ venue: "hk", symbol: "700" }, { venue: "hk", symbol: "abc" }, { venue: "ix", symbol: "jp:n225" }, { venue: "kr", symbol: "005930" }, { venue: "tw", symbol: "2330" }, { venue: "ix", symbol: "jp:nope" }, { venue: "kr", symbol: "12" }]));
+    expect(got[0]).toMatchObject({ venue: "hk", symbol: "00700", market: { symbol: "00700", currency: "HKD" } });
+    expect(got[1]).toMatchObject({ venue: "hk", symbol: "abc", refusal: { code: "E_MARKET_BAD_REQUEST", message: "a Hong Kong share is its code, up to five digits" } });
+    expect(got[2]).toMatchObject({ venue: "ix", symbol: "jp:n225", market: { symbol: "jp:n225", price: 38_000 } });
+    expect(got[3]).toMatchObject({ venue: "kr", symbol: "005930", market: { currency: "KRW" } });
+    expect(got[4]).toMatchObject({ venue: "tw", symbol: "2330", market: { currency: "TWD" } });
+    expect(got[5]).toMatchObject({ venue: "ix", refusal: { code: "E_MARKET_BAD_REQUEST", message: "an index is <region>:<id> from the market's list (jp:n225)" } });
+    expect(got[6]).toMatchObject({ venue: "kr", refusal: { code: "E_MARKET_BAD_REQUEST", message: "a Korean share is its code, six digits or letters" } });
+    expect([r.hk.calls.quotes, r.kr.calls.quotes, r.tw.calls.quotes, r.ix.calls.quotes]).toEqual([[["00700"]], [["005930"]], [["2330"]], [["jp:n225"]]]);
+  });
+
+  it("candles: hk, kr, tw and ix by range only, as china", async () => {
+    const r = regions();
+    expect(answered(await r.reads.candles("hk", "00700", "", { range: "1M" }))).toMatchObject({ venue: "hk", symbol: "00700", range: "1M" });
+    expect(answered(await r.reads.candles("ix", "jp:n225", "", { range: "1Y" }))).toMatchObject({ venue: "ix", symbol: "jp:n225", range: "1Y" });
+    expect(refused(await r.reads.candles("kr", "005930", "", { range: "1M", before: "1700000000000" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "a Korean share's history is read by range" });
+    expect(refused(await r.reads.candles("tw", "2330", "", { range: "2Y" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: expect.stringContaining("a range is one of") });
+    expect(refused(await marketReads(createMarketCore({ sources: [] })).candles("hk", "00700", "", { range: "1M" }))).toMatchObject({ message: "Hong Kong is not read by this market" });
+    expect([r.hk.calls.history, r.ix.calls.history, r.kr.calls.history, r.tw.calls.history]).toEqual([[["00700", "1M"]], [["jp:n225", "1Y"]], [], []]);
+  });
+
+  it("candles: the symbol is the venue's own code (padded, upper-cased, an index's case dropped); a non-code is refused in its words", async () => {
+    const r = regions();
+    expect(answered(await r.reads.candles("hk", "700", "", { range: "1M" }))).toMatchObject({ symbol: "00700" });
+    expect(answered(await r.reads.candles("ix", "JP:N225", "", { range: "1Y" }))).toMatchObject({ symbol: "jp:n225" });
+    answered(await r.reads.candles("kr", "0126z0", "", { range: "1M" }));
+    expect(refused(await r.reads.candles("tw", "x", "", { range: "1M" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "a Taiwan share is its code, four to six digits or letters" });
+    expect(refused(await r.reads.candles("ix", "jp:nope", "", { range: "1Y" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "an index is <region>:<id> from the market's list (jp:n225)" });
+    expect([r.hk.calls.history, r.ix.calls.history, r.kr.calls.history, r.tw.calls.history]).toEqual([[["00700", "1M"]], [["jp:n225", "1Y"]], [["0126Z0", "1M"]], []]);
+  });
+
+  it("a local ranking's notes say each thing once: Hong Kong's read note is its venue note", async () => {
+    const hk = fakeLocal("hk", { rank: async (sort) => ({ items: [], read: { venue: "hk", region: "hk", sort, total: 0, asOf: "2026-11-20T08:00:00.000Z",
+      session: { phase: "closed", lastSession: "2026-11-20" } as never, status: { state: "live", said: "Tencent · answering" }, note: HK_NOTE } }) });
+    const reads = marketReads(createMarketCore({ sources: [], hk: hk.source }));
+    expect(answered(await reads.explore({ region: "hk" })).notes).toEqual([HK_NOTE]);
+  });
+});
+
+/** one share as a local source's search finds it */
+function shareOf(venue: "hk" | "kr" | "tw", code: string): ExploreItem {
+  return { key: `${venue}:${code}`, kind: "share", name: code, base: code, asset: "stocks", form: "spot", region: venue, quoteFrom: "x", tabs: [], at: [] } as unknown as ExploreItem;
+}
+
+/** OPTION CHAINS IN THE MARKET'S READS: explore's form=option rows (crypto and US), GET /api/options, and the US line's quote the US option
+ * list is priced by — each over its fake (fakes.ts) */
+describe("option chains in the market's reads", () => {
+  const answered = <T,>(v: T | Refusal): T => { if (isRefusal(v)) throw new Error(`refused: ${v.code} ${v.message}`); return v; };
+  const refused = (v: unknown): Refusal => { if (!isRefusal(v)) throw new Error(`answered: ${JSON.stringify(v).slice(0, 160)}`); return v; };
+  /** a coin source whose BTC row moved 2.5 % in a day; ETH's row gives no change, SOL is not listed */
+  const coins = (): PublicSource => ({ ...fakeSource({ id: "okx" }), listings: async () => [listing("BTC/USDT", 62_000, { changePct24h: 2.5 }), listing("ETH/USDT", 3_000)] });
+  function options(o: { crypto?: ReturnType<typeof fakeCryptoOptions>; us?: ReturnType<typeof fakeUsOptions>; none?: boolean } = {}) {
+    const crypto = o.crypto ?? fakeCryptoOptions();
+    const us = o.us ?? fakeUsOptions();
+    const core = createMarketCore({ sources: [coins()], ...(o.none ? {} : { cryptoOptions: crypto.source, usOptions: us.source }) });
+    return { reads: marketReads(core), crypto, us, core };
+  }
+
+  it("form=option with asset=crypto lists the crypto rows by summed volume (USD), each change the coin's own row's", async () => {
+    const r = options();
+    const got = answered(await r.reads.explore({ asset: "crypto", form: "option" }));
+    expect(got.items.map((i) => i.key)).toEqual(["opt:BTC", "opt:ETH", "opt:SOL"]);
+    expect(got.items.every((i) => i.kind === "optionChain" && i.form === "option" && i.asset === "crypto")).toBe(true);
+    const [btc, eth, sol] = got.items;
+    expect(btc!.changePct24h).toBe(2.5);
+    expect(eth!.changePct24h).toBeUndefined();
+    expect(sol!.changePct24h).toBeUndefined();
+    expect(btc!.option).toMatchObject({ volumeUsd: 5e8, atmIv: 45 });
+    expect(btc!.at.every((a) => a.canTrade === false && a.connected === false && a.public === true)).toBe(true);
+    expect([r.crypto.calls.summaries, r.us.calls.summaries]).toEqual([1, 0]);
+    expect(got.notes.some((n) => n.startsWith("Crypto options:"))).toBe(true);
+  });
+
+  it("form=option with asset=stocks and region us, or no region, lists the US rows", async () => {
+    for (const query of [{ asset: "stocks", form: "option", region: "us" }, { asset: "stocks", form: "option" }]) {
+      const r = options();
+      const got = answered(await r.reads.explore(query));
+      expect(got.items.map((i) => i.key)).toEqual(["opt:SPY", "opt:AAPL"]);
+      expect(got.items.every((i) => i.asset === "stocks" && i.region === "us" && i.option?.nearestOnly === true)).toBe(true);
+      expect([r.crypto.calls.summaries, r.us.calls.summaries]).toEqual([0, 1]);
+    }
+  });
+
+  it("form=option without an asset is refused (a mixed sort would compare dollars with contracts); with any other asset or region, no rows and no source asked", async () => {
+    const both = options();
+    for (const query of [{ form: "option" }, { form: "option", region: "us" }]) {
+      expect(refused(await both.reads.explore(query))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Options name an asset: crypto (Deribit, OKX) or stocks (Nasdaq's US underlyings)" });
+    }
+    expect([both.crypto.calls.summaries, both.us.calls.summaries]).toEqual([0, 0]);
+    for (const query of [{ asset: "indices", form: "option" }, { asset: "stocks", form: "option", region: "hk" }, { asset: "crypto", form: "option", region: "us" }, { asset: "stocks", form: "option", region: "cn" }]) {
+      const r = options();
+      expect(answered(await r.reads.explore(query)).items, JSON.stringify(query)).toEqual([]);
+      expect([r.crypto.calls.summaries, r.us.calls.summaries]).toEqual([0, 0]);
+    }
+  });
+
+  it("q matches the listed underlyings only; key keeps one row", async () => {
+    const r = options();
+    expect(answered(await r.reads.explore({ asset: "crypto", form: "option", q: "et" })).items.map((i) => i.key)).toEqual(["opt:ETH"]);
+    expect(answered(await r.reads.explore({ asset: "stocks", form: "option", q: "AAP" })).items.map((i) => i.key)).toEqual(["opt:AAPL"]);
+    expect(answered(await r.reads.explore({ asset: "stocks", form: "option", q: "TSLA" })).items).toEqual([]);
+    expect(answered(await r.reads.explore({ asset: "stocks", form: "option", key: "opt:SPY" })).items.map((i) => i.key)).toEqual(["opt:SPY"]);
+  });
+
+  it("a search that matches none of the ten US underlyings never asks the US source (its queue starts only for one of the ten)", async () => {
+    const r = options();
+    expect(answered(await r.reads.explore({ asset: "stocks", form: "option", q: "600519" })).items).toEqual([]);
+    expect(answered(await r.reads.explore({ asset: "stocks", form: "option", q: "PLTR" })).items).toEqual([]);
+    expect(r.us.calls.summaries).toBe(0);
+    answered(await r.reads.explore({ asset: "stocks", form: "option", q: "goog" }));
+    expect(r.us.calls.summaries).toBe(1);
+  });
+
+  it("a search that names one of the ten finds its row on a cold start: no figures yet, the list read in part said", async () => {
+    // the real US source over a Nasdaq that has not answered yet
+    const core = createMarketCore({ sources: [coins()], usOptions: (quote) => usOptions({ http: () => new Promise(() => {}), quote, pace: async () => {} }) });
+    const got = answered(await marketReads(core).explore({ asset: "stocks", form: "option", q: "nvda" }));
+    expect(got.items.map((i) => i.key)).toEqual(["opt:NVDA"]);
+    expect(got.items[0]!.option).toMatchObject({ nearestExpiry: null, volume: null, openInterest: null, nearestOnly: true });
+    expect(got.notes).toContain("US options: 0 of 10 read");
+  });
+
+  it("the list's waits fit inside the face's 10 s explore abort: the sources' and then the coin changes'", () => {
+    expect(OPTION_LIST_WAIT_MS + COIN_CHANGE_WAIT_MS).toBeLessThan(10_000);
+  });
+
+  it("movers sorts by the size of the underlying's day change, a row with none last; limit cuts after", async () => {
+    const r = options();
+    expect(answered(await r.reads.explore({ asset: "stocks", form: "option", sort: "movers" })).items.map((i) => i.key)).toEqual(["opt:AAPL", "opt:SPY"]);
+    expect(answered(await r.reads.explore({ asset: "crypto", form: "option", sort: "movers" })).items.map((i) => i.key)).toEqual(["opt:BTC", "opt:ETH", "opt:SOL"]);
+    expect(answered(await r.reads.explore({ asset: "crypto", form: "option", limit: 2 })).items).toHaveLength(2);
+  });
+
+  it("option rows never appear in all, another form or a tab", async () => {
+    const r = options();
+    for (const query of [{}, { asset: "crypto" }, { asset: "crypto", form: "spot" }, { tab: "crypto" }, { q: "BTC" }, { asset: "stocks", region: "us" }]) {
+      const got = answered(await r.reads.explore(query));
+      expect(got.items.some((i) => i.kind === "optionChain"), JSON.stringify(query)).toBe(false);
+    }
+    expect([r.crypto.calls.summaries, r.us.calls.summaries]).toEqual([0, 0]);
+  });
+
+  it("a source's partial, note and stale pass through; a refusal is a missing venue, the other side answered", async () => {
+    const us = fakeUsOptions({ summaries: async () => ({ items: [], asOf: new Date(READ_AT).toISOString(), partial: true, stale: true, note: "3 of 10 read" }) });
+    const crypto = fakeCryptoOptions({ summaries: async () => no("E_VENUE_UNREACHABLE", { venue: "deribit", message: "Deribit is not answering: its options cannot be read now" }) });
+    const r = options({ us, crypto });
+    const got = answered(await r.reads.explore({ asset: "stocks", form: "option" }));
+    expect(got.items).toEqual([]);
+    expect(got.stale).toBe(true);
+    expect(got.notes).toContain("US options: 3 of 10 read");
+    const off = answered(await r.reads.explore({ asset: "crypto", form: "option" }));
+    expect(off.missing).toEqual([{ venue: "deribit", venueName: "Deribit", connected: false, why: "Deribit is not answering: its options cannot be read now", code: "E_VENUE_UNREACHABLE" }]);
+    const fine = options();
+    expect(answered(await fine.reads.explore({ asset: "stocks", form: "option" })).stale).toBeUndefined();
+  });
+
+  it("refuses the closing sort, a source list, and options the market does not read", async () => {
+    const r = options();
+    expect(refused(await r.reads.explore({ asset: "crypto", form: "option", sort: "closing" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Options are sorted by volume or movers" });
+    expect(refused(await r.reads.explore({ form: "option", source: "okx" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Options are not part of a selected public source" });
+    expect(refused(await options({ none: true }).reads.explore({ asset: "crypto", form: "option" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Options are not read by this market" });
+  });
+
+  it("options(): one chain at each venue, the expiry passed on", async () => {
+    const r = options();
+    expect(answered(await r.reads.options({ underlying: "btc", venue: "deribit" }))).toMatchObject({ underlying: "BTC", venue: "deribit", expiry: "2026-11-27" });
+    expect(answered(await r.reads.options({ underlying: "ETH", venue: "okx", expiry: "2026-12-25" }))).toMatchObject({ underlying: "ETH", venue: "okx", expiry: "2026-12-25" });
+    expect(answered(await r.reads.options({ underlying: "BRK.B", venue: "nasdaq" }))).toMatchObject({ underlying: "BRK.B", venue: "nasdaq" });
+    expect(r.crypto.calls.chain).toEqual([["BTC", "deribit", undefined], ["ETH", "okx", "2026-12-25"]]);
+    expect(r.us.calls.chain).toEqual([["BRK.B", undefined]]);
+  });
+
+  it("options(): each refusal in the market's words, no source asked", async () => {
+    const r = options();
+    const cases: Array<[{ underlying: string; venue: string; expiry?: string }, string]> = [
+      [{ underlying: "BTC", venue: "bybit" }, "an option venue is deribit, okx or nasdaq"],
+      [{ underlying: "BTC", venue: "nasdaq" }, "BTC is a coin: its options are read at deribit or okx"],
+      [{ underlying: "AAPL", venue: "deribit" }, "AAPL is a US share: its options are read at nasdaq"],
+      [{ underlying: "BTC", venue: "deribit", expiry: "27NOV26" }, "an expiry is a date, YYYY-MM-DD"],
+      [{ underlying: "AAPL1", venue: "nasdaq" }, "a US ticker is 1 to 6 letters or dots (BRK.B)"],
+      [{ underlying: "TOOLONG", venue: "nasdaq" }, "a US ticker is 1 to 6 letters or dots (BRK.B)"],
+      [{ underlying: "", venue: "deribit" }, "an option chain names its underlying: a coin (BTC) or a US ticker (AAPL)"],
+    ];
+    for (const [ask, message] of cases) expect(refused(await r.reads.options(ask)), JSON.stringify(ask)).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message });
+    expect([r.crypto.calls.chain, r.us.calls.chain]).toEqual([[], []]);
+    expect(refused(await options({ none: true }).reads.options({ underlying: "BTC", venue: "deribit" }))).toMatchObject({ message: "Crypto options are not read by this market" });
+    expect(refused(await options({ none: true }).reads.options({ underlying: "AAPL", venue: "nasdaq" }))).toMatchObject({ message: "US options are not read by this market" });
+  });
+
+  it("GET /api/options answers {ok, value} per venue, a refusal 409, a doubled name 400", async () => {
+    const crypto = fakeCryptoOptions({ chain: async (u, v, e) => (u === "XRP" ? no("E_ACCOUNT_BAD_ACTION", { venue: v, message: "Deribit lists no XRP options" }) : chainOf(u, v, e)) });
+    const core = createMarketCore({ sources: [], cryptoOptions: crypto.source, usOptions: fakeUsOptions().source });
+    const srv = await startMarketServer({ port: 0, mount: (app) => mountReads(app, core, marketReads(core)) });
+    servers.push(srv);
+    const get = async (path: string) => { const x = await fetch(`${srv.url}${path}`); return { status: x.status, body: (await x.json()) as Record<string, any> }; };
+    for (const [venue, underlying] of [["deribit", "BTC"], ["okx", "ETH"], ["nasdaq", "AAPL"]]) {
+      const a = await get(`/api/options?underlying=${underlying}&venue=${venue}&expiry=2026-12-25`);
+      expect(a.status).toBe(200);
+      expect(a.body).toMatchObject({ ok: true, value: { underlying, venue, expiry: "2026-12-25" } });
+    }
+    const unknown = await get("/api/options?underlying=BTC&venue=binance");
+    expect(unknown).toMatchObject({ status: 409, body: { ok: false, refusal: { code: "E_MARKET_BAD_REQUEST", message: "an option venue is deribit, okx or nasdaq" } } });
+    const theirs = await get("/api/options?underlying=XRP&venue=deribit");
+    expect(theirs).toMatchObject({ status: 409, body: { ok: false, refusal: { code: "E_ACCOUNT_BAD_ACTION", message: "Deribit lists no XRP options" } } });
+    expect((await get("/api/options?underlying=BTC&venue=deribit&venue=okx")).status).toBe(400);
+    expect((await get(`/api/options?underlying=${"B".repeat(40)}&venue=deribit`)).status).toBe(409);
+  });
+
+  it("the US option list's quote is the US stocks line, kept 20 s at least; a refusal or no line is no quote", async () => {
+    let asked = 0;
+    let answer: unknown = { ...listing("AAPL", 230, { quote: "USD", changePct24h: 1.5, quoteFrom: "Nasdaq · real time" }) };
+    const stocks: PublicSource = { ...fakeSource({ id: "stocks" }), name: "US stocks", kind: "stocks", line: async () => { asked++; return answer as Listing; } };
+    let quote: UsQuote | undefined;
+    createMarketCore({ sources: [stocks], usOptions: (q) => { quote = q; return fakeUsOptions().source; } });
+    expect(OPTION_QUOTE_KEEP_MS).toBeGreaterThanOrEqual(20_000);
+    expect(await quote!("AAPL")).toEqual({ price: 230, changePct: 1.5, quoteFrom: "Nasdaq · real time" });
+    expect(await quote!("AAPL")).toEqual({ price: 230, changePct: 1.5, quoteFrom: "Nasdaq · real time" });
+    expect(asked).toBe(1);
+    answer = no("E_VENUE_UNREACHABLE", { venue: "stocks", message: "Cboe refused this place" });
+    expect(await quote!("MSFT")).toBeNull();
+    let none: UsQuote | undefined;
+    createMarketCore({ sources: [fakeSource()], usOptions: (q) => { none = q; return fakeUsOptions().source; } });
+    expect(await none!("AAPL")).toBeNull();
+  });
+});
+
+/** COMPUTE IN THE MARKET'S READS: Ornn's indices on Compute Spot, the events on them (the market's own search for "Ornn" over the event
+ * sources, kept ten minutes, only the rows classOf calls compute), both with no form, and their quotes and charts — each over its fake */
+describe("compute in the market's reads", () => {
+  const answered = <T,>(v: T | Refusal): T => { if (isRefusal(v)) throw new Error(`refused: ${v.code} ${v.message}`); return v; };
+  const refused = (v: unknown): Refusal => { if (!isRefusal(v)) throw new Error(`answered: ${JSON.stringify(v).slice(0, 160)}`); return v; };
+  const later = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const H100Q = "Will the Ornn H100 Index hit $2.25 (LOW) by December 31, 2026?";
+  const SERIESB = "Will Ornn raise a Series B in 2026?";
+  const event = (n: number, title: string, category: string): Listing => {
+    const id = `0x${String(n).repeat(64).slice(0, 64)}`;
+    return listing(`${id}:Yes`, 0.4, { kind: "event", base: "Yes", quote: "USDC", outcome: "Yes", category, closeTime: later, group: { id, title }, name: `${title} Yes` });
+  };
+  /** an event venue that records each search and finds the two Ornn questions and one other */
+  function events(o: { listings?: (q: string) => Promise<Listing[]> } = {}) {
+    const asked: string[] = [];
+    const rows = [event(1, H100Q, "Crypto"), event(2, SERIESB, "Business"), event(3, "Will Bitcoin reach $150k in 2026?", "Crypto")];
+    const source: PublicSource = {
+      ...fakeSource({ id: "polymarket" }), name: "Polymarket", kind: "events", connectTo: "polymarket", connector: "live:exchange:polymarket",
+      listings: async ({ q }) => {
+        asked.push(q ?? "");
+        if (o.listings) return o.listings(q ?? "");
+        const Q = (q ?? "").toLowerCase();
+        return rows.filter((r) => !Q || (r.group?.title ?? "").toLowerCase().includes(Q)).map((r) => ({ ...r }));
+      },
+    };
+    return { source, asked };
+  }
+  function computeMarket(o: { ornn?: ReturnType<typeof fakeOrnn> | null; events?: ReturnType<typeof events> } = {}) {
+    const ornn = o.ornn === null ? undefined : (o.ornn ?? fakeOrnn());
+    const ev = o.events ?? events();
+    const reads = marketReads(createMarketCore({ sources: [fakeSource({ id: "okx" }), ev.source], ...(ornn ? { ornn: ornn.source } : {}) }));
+    return { reads, ornn, ev };
+  }
+  const names = (x: { items: ExploreItem[] }) => x.items.map((i) => i.name);
+
+  it("asset=compute&form=spot is Ornn's rows, by volume or movers, never the event search", async () => {
+    const r = computeMarket();
+    const got = answered(await r.reads.explore({ asset: "compute", form: "spot" }));
+    expect(got.items.map((i) => i.key)).toEqual(["cmp:h100", "cmp:tok-anthropic"]);
+    expect(got.items[0]).toMatchObject({ unit: "$/GPU·hr", asset: "compute", form: "spot" });
+    expect(got.tabs).toEqual([{ id: "compute", label: "Compute", count: 2 }]);
+    expect(got.notes[0]).toMatch(/^Compute: Ornn's/);
+    expect(got.missing).toEqual([]);
+    const movers = answered(await r.reads.explore({ asset: "compute", form: "spot", sort: "movers", limit: 1 }));
+    expect(movers.items.map((i) => i.key)).toEqual(["cmp:tok-anthropic"]);
+    expect(r.ornn!.calls.rows).toEqual(["volume", "movers"]);
+    expect(r.ev.asked).toEqual([]);
+  });
+
+  it("refuses the closing sort and a source list beside Compute's indices, and says when Compute is not read", async () => {
+    const r = computeMarket();
+    expect(refused(await r.reads.explore({ asset: "compute", form: "spot", sort: "closing" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Compute's indices are sorted by volume or movers" });
+    expect(refused(await r.reads.explore({ asset: "compute", form: "spot", source: "okx" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Compute's indices are not part of a selected public source" });
+    expect(refused(await r.reads.explore({ asset: "compute", source: "okx,polymarket" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Compute's indices are not part of a selected public source" });
+    expect(r.ornn!.calls.rows).toEqual([]);
+    const none = computeMarket({ ornn: null });
+    expect(refused(await none.reads.explore({ asset: "compute", form: "spot" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: "Compute's indices are not read by this market" });
+  });
+
+  it("asset=compute&form=event asks the market's search for Ornn and keeps only the rows classOf calls compute, kept ten minutes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const r = computeMarket();
+      const got = answered(await r.reads.explore({ asset: "compute", form: "event" }));
+      expect(names(got)).toEqual([H100Q]);
+      expect(got.items[0]).toMatchObject({ kind: "event", asset: "compute", form: "event" });
+      expect(got.tabs).toEqual([{ id: "compute", label: "Compute", count: 1 }]);
+      expect(r.ev.asked).toEqual(["Ornn"]);
+      expect(r.ornn!.calls.rows).toEqual([]);
+      // a search within the kept answer, another limit: the same one search
+      expect(names(answered(await r.reads.explore({ asset: "compute", form: "event", q: "h100", limit: 5 })))).toEqual([H100Q]);
+      expect(names(answered(await r.reads.explore({ asset: "compute", form: "event", q: "rtx" })))).toEqual([]);
+      vi.setSystemTime(Date.now() + COMPUTE_EVENT_KEEP_MS - 1_000);
+      answered(await r.reads.explore({ asset: "compute", form: "event" }));
+      expect(r.ev.asked).toEqual(["Ornn"]);
+      vi.setSystemTime(Date.now() + 2_000);
+      answered(await r.reads.explore({ asset: "compute", form: "event" }));
+      expect(r.ev.asked).toEqual(["Ornn", "Ornn"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asset=compute&form=event with a source list searches only those sources", async () => {
+    const r = computeMarket();
+    expect(answered(await r.reads.explore({ asset: "compute", form: "event", source: "okx" })).items).toEqual([]);
+    expect(r.ev.asked).toEqual([]);
+    expect(names(answered(await r.reads.explore({ asset: "compute", form: "event", source: "polymarket" })))).toEqual([H100Q]);
+    expect(r.ev.asked).toEqual(["Ornn"]);
+  });
+
+  it("one search per source list, whatever the sort or form: sort toggles and the formless view share it, each ask sorted its own way", async () => {
+    const B200Q = "Will the Ornn B200 Index hit $5 by June 30, 2026?";
+    const soon = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    const rows = [
+      // the H100 question: busier, closing later; the B200 one: quieter, closing sooner
+      { ...event(1, H100Q, "Crypto"), volumeUsd24h: 5e6 },
+      { ...event(4, B200Q, "Crypto"), volumeUsd24h: 1e5, closeTime: soon },
+    ];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const r = computeMarket({ events: events({ listings: async (q) => (q === "Ornn" ? rows.map((x) => ({ ...x })) : []) }) });
+      // each ask past the source's own 20-second keep of a listing and the explore's 30 seconds: only the search's keep can share it
+      const later = (): void => { vi.setSystemTime(Date.now() + 31_000); };
+      expect(names(answered(await r.reads.explore({ asset: "compute", form: "event", sort: "volume" })))).toEqual([H100Q, B200Q]);
+      later();
+      expect(names(answered(await r.reads.explore({ asset: "compute", form: "event", sort: "closing" })))).toEqual([B200Q, H100Q]);
+      later();
+      expect(names(answered(await r.reads.explore({ asset: "compute", form: "event", sort: "movers" })))).toHaveLength(2);
+      later();
+      expect(names(answered(await r.reads.explore({ asset: "compute", form: "event" })))).toEqual([H100Q, B200Q]);
+      // the formless view searches the event sources; a source list naming exactly those is the same search
+      later();
+      answered(await r.reads.explore({ asset: "compute" }));
+      later();
+      answered(await r.reads.explore({ asset: "compute", form: "event", source: "polymarket" }));
+      expect(r.ev.asked).toEqual(["Ornn"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asset=compute with no form is the spot rows, then the events", async () => {
+    const r = computeMarket();
+    const got = answered(await r.reads.explore({ asset: "compute" }));
+    expect(got.items.map((i) => i.form)).toEqual(["spot", "spot", "event"]);
+    expect(names(got)).toEqual(["H100 SXM", "Anthropic tokens", H100Q]);
+    expect(got.tabs).toEqual([{ id: "compute", label: "Compute", count: 3 }]);
+    expect(answered(await r.reads.explore({ asset: "compute", limit: 2 })).items.map((i) => i.form)).toEqual(["spot", "spot"]);
+    expect(refused(await r.reads.explore({ asset: "compute", sort: "closing" }))).toMatchObject({ message: "Compute's indices are sorted by volume or movers" });
+    expect(r.ev.asked).toEqual(["Ornn"]);
+  });
+
+  it("a late event search is in missing and the spot rows answer; a refused Ornn is in missing and the events answer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const slow = computeMarket({ events: events({ listings: () => new Promise<never>(() => {}) }) });
+      const asked = slow.reads.explore({ asset: "compute" });
+      await vi.advanceTimersByTimeAsync(COMPUTE_EVENT_WAIT_MS + 10);
+      const x = answered(await asked);
+      expect(x.items.map((i) => i.key)).toEqual(["cmp:h100", "cmp:tok-anthropic"]);
+      // the search's own per-venue wait (exploreAcross, 4 s): no event venue answered, so the search is refused, said in missing with the
+      // venue's words, and never kept
+      expect(x.missing).toEqual([expect.objectContaining({ venue: "compute-events", venueName: "The search for Ornn's events", connected: false, code: "E_VENUE_UNREACHABLE",
+        why: expect.stringMatching(/^No event venue answered the search for Ornn: Polymarket did not answer/) })]);
+    } finally {
+      vi.useRealTimers();
+    }
+    // a search no venue answered is not kept: the next ask searches again
+    let tries = 0;
+    const flaky = computeMarket({ events: events({ listings: async (q) => { tries += 1; if (tries === 1) throw new Error("socket hang up"); return q === "Ornn" ? [event(1, H100Q, "Crypto")] : []; } }) });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      expect(answered(await flaky.reads.explore({ asset: "compute", form: "event" })).missing).toEqual([expect.objectContaining({ venue: "compute-events", code: "E_VENUE_UNREACHABLE" })]);
+      // past the source's own short hold of a failed read (20 s), well inside the ten-minute keep of an answered search
+      vi.setSystemTime(Date.now() + 30_000);
+      expect(names(answered(await flaky.reads.explore({ asset: "compute", form: "event" })))).toEqual([H100Q]);
+      expect(flaky.ev.asked).toEqual(["Ornn", "Ornn"]);
+    } finally {
+      vi.useRealTimers();
+    }
+    const down = computeMarket({ ornn: fakeOrnn({ rows: async () => no("E_VENUE_UNREACHABLE", { venue: "ornn", message: "Ornn is not answering: its indices cannot be read now" }) }) });
+    const y = answered(await down.reads.explore({ asset: "compute" }));
+    expect(names(y)).toEqual([H100Q]);
+    expect(y.missing).toEqual([expect.objectContaining({ venue: "ornn", venueName: "Ornn", connected: false, why: "Ornn is not answering: its indices cannot be read now", code: "E_VENUE_UNREACHABLE" })]);
+    expect(refused(await down.reads.explore({ asset: "compute", form: "spot" }))).toMatchObject({ code: "E_VENUE_UNREACHABLE" });
+    const unread = computeMarket({ ornn: null });
+    const z = answered(await unread.reads.explore({ asset: "compute" }));
+    expect(names(z)).toEqual([H100Q]);
+    expect(z.missing).toEqual([expect.objectContaining({ venue: "ornn", why: "Compute's indices are not read by this market" })]);
+    expect(names(answered(await unread.reads.explore({ asset: "compute", form: "event" })))).toEqual([H100Q]);
+  });
+
+  it("the search for Ornn is asked only on Compute: never for another asset, a region or a form Compute has not", async () => {
+    const r = computeMarket();
+    answered(await r.reads.explore({ asset: "macro", form: "event" }));
+    answered(await r.reads.explore({ asset: "crypto", form: "spot" }));
+    expect(answered(await r.reads.explore({ asset: "compute", region: "us" })).items).toEqual([]);
+    expect(answered(await r.reads.explore({ asset: "compute", form: "perp" })).items).toEqual([]);
+    expect(r.ev.asked.filter((q) => q === "Ornn")).toEqual([]);
+    expect(r.ornn!.calls.rows).toEqual([]);
+  });
+
+  it("an Ornn question found by a search on All is compute, never macro", async () => {
+    const r = computeMarket();
+    const all = answered(await r.reads.explore({ q: "Ornn" }));
+    expect(all.items.find((i) => i.name === H100Q)).toMatchObject({ asset: "compute", form: "event" });
+    expect(all.items.find((i) => i.name === SERIESB)).toMatchObject({ asset: "macro", form: "event" });
+  });
+
+  it("quotes: ornn|<id> is Ornn's quote, an unknown id refused in the market's words", async () => {
+    const r = computeMarket();
+    const got = answered(await r.reads.quotes([{ venue: "ornn", symbol: "h100" }, { venue: "ornn", symbol: "H100" }, { venue: "ornn", symbol: "tok-anthropic" }, { venue: "ornn", symbol: "h999" }]));
+    expect(got[0]).toMatchObject({ venue: "ornn", symbol: "h100", market: { symbol: "h100", price: 2.89, unit: "$/GPU·hr", quoteFrom: "Ornn · settle 2026-11-21" } });
+    expect(got[1]).toMatchObject({ venue: "ornn", symbol: "h100", market: { symbol: "h100" } });
+    expect(got[2]).toMatchObject({ venue: "ornn", symbol: "tok-anthropic", market: {} });
+    expect(got[3]).toMatchObject({ venue: "ornn", symbol: "h999", refusal: { code: "E_MARKET_BAD_REQUEST", venue: "ornn", message: expect.stringMatching(/^an Ornn index is one of a100, b200, .*tok-open$/) } });
+    expect(r.ornn!.calls.quote).toEqual(["h100", "tok-anthropic"]);
+    const refusedQuote = computeMarket({ ornn: fakeOrnn({ quote: async () => no("E_VENUE_UNREACHABLE", { venue: "ornn", message: "Ornn is not answering" }) }) });
+    expect(answered(await refusedQuote.reads.quotes([{ venue: "ornn", symbol: "h100" }]))[0]).toMatchObject({ refusal: { code: "E_VENUE_UNREACHABLE" } });
+    const none = computeMarket({ ornn: null });
+    expect(answered(await none.reads.quotes([{ venue: "ornn", symbol: "h100" }]))[0]).toMatchObject({ refusal: { code: "E_MARKET_BAD_REQUEST", message: "Compute's indices are not read by this market" } });
+  });
+
+  it("candles: venue ornn by range only; an unknown id, a page or a bad range refused in the market's words", async () => {
+    const r = computeMarket();
+    expect(answered(await r.reads.candles("ornn", "h100", "", { range: "3M" }))).toMatchObject({ venue: "ornn", venueName: "Ornn", symbol: "h100", range: "3M" });
+    expect(answered(await r.reads.candles("ornn", "TOK-OPEN", "", { range: "1M" }))).toMatchObject({ symbol: "tok-open" });
+    expect(refused(await r.reads.candles("ornn", "h100", "", { range: "1M", before: "1700000000000" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", venue: "ornn", message: "an Ornn index's history is read by range" });
+    expect(refused(await r.reads.candles("ornn", "h100", "", { range: "2Y" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: expect.stringContaining("a range is one of") });
+    expect(refused(await r.reads.candles("ornn", "h999", "", { range: "1M" }))).toMatchObject({ code: "E_MARKET_BAD_REQUEST", message: expect.stringMatching(/^an Ornn index is one of /) });
+    expect(r.ornn!.calls.history).toEqual([["h100", "3M"], ["tok-open", "1M"]]);
+    expect(refused(await computeMarket({ ornn: null }).reads.candles("ornn", "h100", "", { range: "1M" }))).toMatchObject({ message: "Compute's indices are not read by this market" });
+  });
+
+  it("over HTTP: /api/explore?asset=compute, /api/quotes?pairs=ornn|h100 and /api/candles?venue=ornn", async () => {
+    const ornn = fakeOrnn();
+    const core = createMarketCore({ sources: [fakeSource()], ornn: ornn.source });
+    const srv = await startMarketServer({ port: 0, mount: (app) => mountReads(app, core, marketReads(core)) });
+    servers.push(srv);
+    const get = async (path: string) => { const res = await fetch(`${srv.url}${path}`); return { status: res.status, body: (await res.json()) as Record<string, any> }; };
+    const ex = await get("/api/explore?asset=compute&form=spot");
+    expect(ex.status).toBe(200);
+    expect(ex.body.items.map((i: ExploreItem) => i.key)).toEqual(["cmp:h100", "cmp:tok-anthropic"]);
+    const q = await get("/api/quotes?pairs=ornn|h100,ornn|nope");
+    expect(q.status).toBe(200);
+    expect(q.body.quotes[0]).toMatchObject({ venue: "ornn", symbol: "h100", market: { price: 2.89 } });
+    expect(q.body.quotes[1].refusal.message).toMatch(/^an Ornn index is one of/);
+    const c = await get("/api/candles?venue=ornn&symbol=h100&range=1M");
+    expect(c.status).toBe(200);
+    expect(c.body).toMatchObject({ ok: true, venue: "ornn", symbol: "h100", range: "1M" });
+    const page = await get("/api/candles?venue=ornn&symbol=h100&range=1M&before=1700000000000");
+    expect(page.status).toBe(409);
+    expect(page.body.refusal.message).toBe("an Ornn index's history is read by range");
   });
 });

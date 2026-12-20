@@ -89,9 +89,11 @@
  * @property {string} [said] - telegram bubbles: a reply's own words, apart from the context it replies to.
  * @property {string} [order] - desk-line `schedule`: the standing order that fired.
  * @property {string} [firing] - desk-line `schedule`: the firing's key.
- * @property {string} [date] - desk-line `schedule`: the trading date it fired for.
+ * @property {string} [date] - desk-line `schedule`: the trading date it fired for; `routine`: the New York date it ran on.
  * @property {string} [alert] - desk-line `alert`: the alert's id.
  * @property {string} [symbol] - desk-line `alert`: the symbol it is about.
+ * @property {string} [routine] - desk-line `routine`: the routine's id.
+ * @property {string} [key] - desk-line `routine`: the run's key.
  * @property {Array<Record<string, unknown>>} [attachments] - operator bubbles, present only when the message
  *   holds one: `{type:'image', attachmentId, mediaType, bytes, width, height, name?, offloaded?: true}` or
  *   `{type:'file', attachmentId, name, bytes}`, in the message's order.
@@ -126,7 +128,7 @@
  * @property {string} [form] - the wire `source.form`, when present; subagent messages retain
  *   `relay` (report) or `notice` (settlement), distinct from their rendered `line`.
  * @property {string[]} [mention] - operator bubbles: the roster ids the operator's `@` addressed.
- * @property {string} [line] - room-line: `round-end`; desk-line: `schedule` or `alert`;
+ * @property {string} [line] - room-line: `round-end`; desk-line: `schedule`, `alert` or `routine`;
  *   subagent-message: `report` or `settled`.
  * @property {string} [childSessionId] - subagent-message: the source's explicit senderSessionId,
  *   never inferred from text or replaced by this parent session's id.
@@ -139,10 +141,10 @@
  */
 
 /** The desk's own message kinds (src/desk-session.ts `DeskMessageSource`): the
- * operator's phone, and the face's clock and watch. Each is drawn in its own
- * shape - a phone message as the operator's bubble, a firing or an alert as a
- * desk line - never as an injected context row. */
-const DESK_KINDS = new Set(["telegram", "schedule", "alert"]);
+ * operator's phone, and the face's clock, watch and routines. Each is drawn in
+ * its own shape - a phone message as the operator's bubble, a firing, an alert
+ * or a routine's report as a desk line - never as an injected context row. */
+const DESK_KINDS = new Set(["telegram", "schedule", "alert", "routine"]);
 
 /**
  * Whether a user-role message's source kind is an INJECTION: words the
@@ -312,7 +314,7 @@ function bubble(role, message, base, interrupted) {
       ...(summary === undefined ? {} : { summary }),
     };
   }
-  // only the operator's own words carry their attachments: never Gravit's, a room's, a desk line's or a context row's
+  // only the operator's own words carry their attachments: never gravit's, a room's, a desk line's or a context row's
   const attachments = role === "operator" && !isInjectedSource(kind) && kind !== "schedule" && kind !== "alert"
     ? blocksAttachments(isObject(message) ? message.content : undefined) : [];
   if (text === "" && thinking === "" && attachments.length === 0) return ignore();
@@ -342,12 +344,13 @@ function bubble(role, message, base, interrupted) {
     }
   }
   /* The desk's sources (src/desk-session.ts `DeskMessageSource`). A firing of
-   * the face's clock (`schedule`) or an alert of its watch (`alert`) is the
+   * the face's clock (`schedule`), an alert of its watch (`alert`) or a
+   * routine's report (`routine`, src/conversation.ts noteMessage) is the
    * face's words, no operator's: a desk LINE, as a round's end is a room line,
    * carrying its own fields. A phone message (`telegram`) is the operator's own
    * words: the generic operator bubble below, plus who sent it from where.
    * Every field is kept only in the shape the face writes it, never guessed. */
-  if (role === "operator" && (kind === "schedule" || kind === "alert")) {
+  if (role === "operator" && (kind === "schedule" || kind === "alert" || kind === "routine")) {
     return { ...base, kind: "desk-line", line: kind, text, ...pick(src, DESK_LINE_FIELDS[kind], isId) };
   }
   const mention = kind === "user" && Array.isArray(src.mention) ? src.mention.filter((m) => typeof m === "string") : undefined;
@@ -383,17 +386,33 @@ const CONTEXT_HEAD = "the message this replies to:"; // en-kept: the face's wire
 
 /** A phone reply's own words (src/desk-conversation.ts `phoneContent`): a text that replies to an alert is three text
  * parts - the provenance line, the context headed {@link CONTEXT_HEAD}, then the operator's words - kept here as `said`,
- * since the joined text no longer says where the context ends. Any other shape keeps nothing.
+ * since the joined text no longer says where the context ends. Texts the conversation folded into one message
+ * (src/conversation.ts THE PHONE: the source's `texts`, each with its count of parts) keep each text's own words, in
+ * order, a blank line apart - its one part after its provenance line, or a reply's third part. Any other shape keeps
+ * nothing.
  * @param {unknown} message @returns {{said?: string}} */
 function phoneSaid(message) {
   const parts = isObject(message) && Array.isArray(message.content) ? message.content.filter((b) => isObject(b) && b.type === "text" && typeof b.text === "string") : [];
+  const texts = isObject(message) && isObject(message.source) && Array.isArray(message.source.texts) ? message.source.texts : [];
+  const counts = texts.map((t) => (isObject(t) && Number.isSafeInteger(t.parts) && t.parts > 0 ? t.parts : 0));
+  if (texts.length > 1 && !counts.includes(0) && counts.reduce((n, c) => n + c, 0) === parts.length) {
+    let from = 0;
+    const words = counts.map((count) => {
+      const own = parts.slice(from, from += count);
+      if (count === 3 && own[1].text.startsWith(`${CONTEXT_HEAD}\n`)) return own[2].text.trim();
+      const text = own[own.length - 1].text;
+      return count === 1 && text.includes("\n") ? text.slice(text.indexOf("\n") + 1) : text;
+    });
+    return { said: words.join("\n\n") };
+  }
   if (parts.length !== 3 || !parts[1].text.startsWith(`${CONTEXT_HEAD}\n`)) return {};
   return { said: parts[2].text.trim() };
 }
 
 /** A desk line's fields by its kind: a firing's standing order, its key and
- * the trading date it fires for; an alert's id and its symbol - strings. */
-const DESK_LINE_FIELDS = { schedule: ["order", "firing", "date"], alert: ["alert", "symbol"] };
+ * the trading date it fires for; an alert's id and its symbol; a routine's id,
+ * its run's key and the New York date it ran on - strings. */
+const DESK_LINE_FIELDS = { schedule: ["order", "firing", "date"], alert: ["alert", "symbol"], routine: ["routine", "key", "date"] };
 
 /** The named fields of `src` that `keep` accepts, and only those - a field
  * missing or malformed is left out, never `undefined`.
