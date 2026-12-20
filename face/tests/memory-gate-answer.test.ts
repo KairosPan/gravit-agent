@@ -1208,6 +1208,18 @@ test("followAnswers: an asked for a kept callId, then its decided, calls answere
   assert.deepEqual(calls, [["answered", "c-1", "rejected", "s-1"]], "a decided is paired once");
 });
 
+test("followAnswers: a fence counts as a staged card only on the seat's live order", () => {
+  const ctx = fakeCtx();
+  const { gate, calls } = fakeGate(["c-1", "c-2"]);
+  followAnswers(ctx, gate);
+  const reason = reasonWithStaged("line", { wouldBe: "card", id: "card-1", hash: "0xabc" });
+  ctx.emit("session/event", { id: "s-1" }, { type: "approval/asked", data: { id: "ap-1", callId: "c-1", toolName: ORDER, reason } });
+  ctx.emit("session/event", { id: "s-1" }, decided("ap-1", "allowed-once"));
+  ctx.emit("session/event", { id: "s-1" }, { type: "approval/asked", data: { id: "ap-2", callId: "c-2", toolName: BATCH, reason } });
+  ctx.emit("session/event", { id: "s-1" }, decided("ap-2", "allowed-once"));
+  assert.deepEqual(calls, [["answered", "c-1", "allowed-once", "s-1", true], ["answered", "c-2", "allowed-once", "s-1"]]);
+});
+
 test("followAnswers: a staged buy uses the check's fresh position, never the shares its signature just bought", async () => {
   for (const [wait, expected] of [[GATE_POSITION_FRESH_MS, "registered: buy"], [GATE_POSITION_FRESH_MS + 1, POSITION_UNREAD]] as const) {
     const r = rig();

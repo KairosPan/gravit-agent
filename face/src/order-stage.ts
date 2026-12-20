@@ -71,9 +71,13 @@ export function reasonWithStaged(reason: string, staged: StagedPayload | undefin
   return `${reason}\n<<<staged ${JSON.stringify(staged)}>>>`;
 }
 
-/** Only a staged Guard card can have been signed before Gate 2's answer arrives. */
-export function hasStagedCard(reason: unknown): boolean {
-  return typeof reason === "string" && reason.includes("\n<<<staged {") && reason.endsWith("}>>>");
+/**
+ * Only a staged Guard card can have been signed before Gate 2's answer arrives, and only the seat's live order is staged:
+ * any other gate's reason may carry model text with real newlines, so a fence there is text, never a card.
+ */
+export function hasStagedCard(reason: unknown, toolName: unknown): boolean {
+  return typeof toolName === "string" && isLiveOrderTool(toolName) &&
+    typeof reason === "string" && reason.includes("\n<<<staged {") && reason.endsWith("}>>>");
 }
 
 async function postAccount(accountUrl: string, path: string, body: unknown): Promise<Record<string, unknown>> {
